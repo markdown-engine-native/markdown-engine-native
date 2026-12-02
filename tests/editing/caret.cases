@@ -57,3 +57,87 @@ before:
 keys: <M-Right><M-Right>
 after:
 你好 world‸
+
+=== 段落末尾回车，后面隔着空行还有一段：光标到新的一行，打字接在这一段下面
+ref: Obsidian：回车就是换行，新行紧挨着上一段
+before:
+a‸
+
+b
+keys: <Enter>x
+after:
+a
+x‸
+
+b
+
+=== 标题末尾回车，后面隔着空行还有一段：新起一行
+before:
+# A‸
+
+one
+keys: <Enter>x
+after:
+# A
+x‸
+
+one
+
+=== 连按两次回车：光标一直往下
+before:
+a‸
+
+b
+keys: <Enter><Enter>x
+after:
+a
+
+x‸
+
+b
+
+=== 两个空行之间：上一段末尾右移，到紧挨着它的空行
+before:
+a‸
+
+
+b
+keys: <Right>
+after:
+a
+‸
+
+b
+
+=== 两个空行，下一段开头退格：只删掉一个空行
+before:
+a
+
+
+‸b
+keys: <BS>
+after:
+a
+
+‸b
+
+=== 两个空行，上一段末尾删除：只删掉一个空行
+before:
+a‸
+
+
+b
+keys: <Del>
+after:
+a‸
+
+b
+
+=== 一个空行，下一段开头退格：两段合成一段（不变）
+before:
+a
+
+‸b
+keys: <BS>
+after:
+a‸b

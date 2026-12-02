@@ -895,6 +895,101 @@ pub unsafe extern "C" fn md_y_of(e: *mut Engine, pos: u32) -> f32 {
 }
 
 // ---------------------------------------------------------------------------
+// Folding headings (see fold.rs)
+// ---------------------------------------------------------------------------
+
+/// The pointer moved to a document point (negative: it left the view). True when the fold arrow
+/// shown changed: draw again. Clicking an arrow is handled by `md_mouse_down`.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_hover(e: *mut Engine, x: f32, y: f32) -> bool {
+    guard(move || unsafe { &mut *e }.set_hover(x, y))
+}
+
+/// Folds (`fold`) the innermost section holding the caret, or opens the folded heading the caret
+/// is on. True when something changed.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_fold_at_caret(e: *mut Engine, fold: bool) -> bool {
+    guard(move || unsafe { &mut *e }.fold_at_caret(fold))
+}
+
+/// Folds every foldable heading, or opens them all.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_fold_all(e: *mut Engine, fold: bool) {
+    guard(move || unsafe { &mut *e }.fold_all(fold))
+}
+
+/// Increases when the user folds or opens a section (an arrow, a command, the selection moving
+/// into a folded section); not when the host calls `md_set_folds`.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_fold_revision(e: *const Engine) -> u64 {
+    guard(move || unsafe { &*e }.fold_revision)
+}
+
+/// The folded headings as UTF-16 positions of their lines: writes up to `cap` into `out` and
+/// returns how many there are (call with `cap` 0 to ask).
+///
+/// # Safety
+/// `e` valid; `out` writable for `cap` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_folds(e: *const Engine, out: *mut u32, cap: usize) -> usize {
+    guard(move || {
+        let e = unsafe { &*e };
+        let pos = crate::text::u8_to_u16_sorted(e.source(), e.folds());
+        for (k, p) in pos.iter().take(cap).enumerate() {
+            unsafe { *out.add(k) = *p as u32 };
+        }
+        pos.len()
+    })
+}
+
+/// Folds exactly these headings (UTF-16 positions on their lines; others open). Positions that
+/// are not on a foldable heading are ignored.
+///
+/// # Safety
+/// `e` valid; `positions` readable for `n` values.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_folds(e: *mut Engine, positions: *const u32, n: usize) {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let raw: &[u32] = if n == 0 || positions.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(positions, n) } };
+        let starts: Vec<usize> = raw
+            .iter()
+            .map(|&p| {
+                let b = crate::text::u16_to_u8(e.source(), p as usize);
+                e.source()[..b].rfind('\n').map_or(0, |i| i + 1)
+            })
+            .collect();
+        e.set_folds(&starts);
+    })
+}
+
+/// Opens the sections that hide a UTF-16 position (before scrolling to a heading in them). True
+/// when one opened.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_unfold_at(e: *mut Engine, pos: u32) -> bool {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let p = crate::text::u16_to_u8(e.source(), pos as usize);
+        e.unfold_at(p)
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Custom blocks (see custom.rs): fenced blocks of registered languages, drawn by the host.
 // ---------------------------------------------------------------------------
 

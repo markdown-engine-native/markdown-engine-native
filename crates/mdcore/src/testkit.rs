@@ -18,13 +18,15 @@
 //! newline. Keys: `<Enter> <S-Enter> <Tab> <S-Tab> <BS> <Del> <M-BS> <Left> <Right> <Up> <Down>
 //! <Home> <End> <M-Left> <M-Right> <DocStart> <DocEnd>` (prefix `S-` to extend the selection
 //! where it makes sense), `<Marked:…> <Commit:…> <Paste:…>` (input method / paste; `\n` is a
-//! newline), `<Undo> <Redo> <SelectAll>`, `<TableOp:11>` (a table operation, `edit::table_op`); anything else is typed one character at a time
+//! newline), `<Undo> <Redo> <SelectAll>`, `<TableOp:11>` (a table operation, `edit::table_op`), `<Fold> <Unfold>`
+//! (⌘⌥[ / ⌘⌥]: fold the section the caret is in, open the folded heading it is on); anything else is typed one character at a time
 //! (`\<` types `<`).
 //!
 //! `options:` `auto_pair=off`, `reveal=off`; `images=200x100` answers every image source with
 //! that natural size (as the host would after loading it), `images=missing` reports each as
 //! not loadable. Without it, images stay unanswered (placeholders). `custom=anim:80` registers
 //! the fence language `anim` as a custom block and answers every measurement with 80 pt.
+//! `fold=all` folds every heading before the keys, `fold=2` the second heading of the outline.
 //!
 //! Besides comparing the result, every step checks invariants (see `check`): the caret has a
 //! rectangle, rests on a caret stop and does not overlap a paragraph it is not part of; undoing
@@ -63,6 +65,8 @@ pub enum Key {
     Paste(String),
     /// A table operation (`edit::table_op` code).
     TableOp(u32),
+    /// Fold (true) / open the section at the caret.
+    Fold(bool),
     Undo,
     Redo,
     SelectAll,
@@ -163,6 +167,8 @@ pub fn parse_keys(s: &str) -> Result<Vec<Key>, String> {
             ("Undo", None) => Key::Undo,
             ("Redo", None) => Key::Redo,
             ("SelectAll", None) => Key::SelectAll,
+            ("Fold", None) => Key::Fold(true),
+            ("Unfold", None) => Key::Fold(false),
             _ => return Err(format!("unknown key <{raw}>")),
         });
     }
@@ -354,6 +360,9 @@ fn apply(e: &mut Engine, k: &Key) {
         Key::TableOp(op) => {
             e.table_op(*op);
         }
+        Key::Fold(f) => {
+            e.fold_at_caret(*f);
+        }
         Key::Char(c) => e.insert_text(&c.to_string(), None),
     }
 }
@@ -403,6 +412,15 @@ pub fn run_case(case: &Case) -> Outcome {
     e.set_text(text.clone());
     e.layout(WIDTH);
     serve_images(&mut e, &case.options);
+    match case.options.iter().find(|(k, _)| k == "fold").map(|(_, v)| v.as_str()) {
+        Some("all") => e.fold_all(true),
+        Some(n) => {
+            if let Some(h) = n.parse::<usize>().ok().and_then(|n| e.outline().get(n.wrapping_sub(1)).cloned()) {
+                e.set_folds(&[h.range.start]);
+            }
+        }
+        None => {}
+    }
     e.set_selection(a, f);
     if (e.ed.anchor, e.ed.focus) != (a, f) {
         problems.push(format!(
@@ -429,6 +447,8 @@ pub fn run_case(case: &Case) -> Outcome {
     let inc_height = e.doc_height();
     let mut fresh = configured(&case.options);
     fresh.set_text(e.source().to_string());
+    let folds = e.folds().to_vec();
+    fresh.set_folds(&folds);
     fresh.layout(WIDTH);
     serve_images(&mut fresh, &case.options);
     fresh.set_selection(sel_a, sel_f);

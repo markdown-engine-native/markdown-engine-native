@@ -94,6 +94,8 @@ fn corpus_never_panics() {
             e.editable = true;
             e.set_text(text.clone());
             e.layout(500.0);
+            e.fold_all(true);
+            e.layout(500.0);
             for j in 0..6 {
                 let src = e.source().to_string();
                 let p = floor_char(&src, (src.len() * (j * 2 + 1)) / 12);
@@ -105,6 +107,7 @@ fn corpus_never_panics() {
                 e.command(cmd::TAB);
                 e.command(cmd::SELECT_ALL);
                 e.command(cmd::RIGHT);
+                e.fold_at_caret(j % 2 == 1);
             }
             while e.undo() {}
             e.paint(0.0, 1e7);

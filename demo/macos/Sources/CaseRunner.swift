@@ -17,7 +17,7 @@ enum CaseRunner {
         case enter, shiftEnter, tab, shiftTab, backspace, delete, wordBackspace
         case left(Bool), right(Bool), up(Bool), down(Bool), home(Bool), end(Bool)
         case wordLeft(Bool), wordRight(Bool), docStart(Bool), docEnd(Bool)
-        case marked(String), commit(String), paste(String), undo, redo, selectAll, tableOp(Int)
+        case marked(String), commit(String), paste(String), undo, redo, selectAll, tableOp(Int), fold(Bool)
         case char(Character)
     }
 
@@ -82,6 +82,8 @@ enum CaseRunner {
             case ("Redo", nil): keys.append(.redo)
             case ("SelectAll", nil): keys.append(.selectAll)
             case ("TableOp", let a?): keys.append(.tableOp(Int(a.trimmingCharacters(in: .whitespaces)) ?? 0))
+            case ("Fold", nil): keys.append(.fold(true))
+            case ("Unfold", nil): keys.append(.fold(false))
             default: throw NSError(domain: "cases", code: 2, userInfo: [NSLocalizedDescriptionKey: "unknown key <\(raw)>"])
             }
         }
@@ -227,6 +229,15 @@ enum CaseRunner {
         window.contentView = scroll
         view.refresh()
         window.makeFirstResponder(view)
+        // `fold=all` / `fold=N` (the Nth heading of the outline), as mdcore::testkit does.
+        if let f = c.options["fold"] {
+            if f == "all" {
+                engine.foldAll(true)
+            } else if let n = Int(f), n >= 1, n <= engine.outline().count {
+                engine.folds = [engine.outline()[n - 1].position]
+            }
+            view.refresh()
+        }
         engine.selectedRange = sel
         if engine.selectedRange != sel {
             problems.append("`before` puts the caret where it cannot be: wanted \(marked(text, sel).debugDescription), got \(marked(text, engine.selectedRange).debugDescription)")
@@ -268,6 +279,13 @@ enum CaseRunner {
             case .selectAll: view.selectAll(nil)
             case .tableOp(let op):
                 if engine.tableOp(op) { view.engineDidChange() }
+            case .fold(let f):
+                // ⌘⌥[ / ⌘⌥] through the view's key equivalents.
+                if let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0,
+                                             windowNumber: window.windowNumber, context: nil, characters: f ? "[" : "]",
+                                             charactersIgnoringModifiers: f ? "[" : "]", isARepeat: false, keyCode: f ? 33 : 30) {
+                    _ = view.performKeyEquivalent(with: ev)
+                }
             case .char(let ch): key(String(ch), 0)
             }
             if engine.caretRect == nil {

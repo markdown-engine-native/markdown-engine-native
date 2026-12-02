@@ -329,6 +329,15 @@ pub struct Engine {
     /// That bar after the last layout: height, items and buttons (relative to the text column top).
     pub(crate) bar: Option<(f32, Vec<Item>, Vec<Target>)>,
     pub(crate) bar_y: f32,
+    /// Folded headings (line starts of top-level headings; see fold.rs).
+    pub(crate) folds: Vec<usize>,
+    /// What the folds hide (source ranges), and whether the caret stops were cut to match.
+    pub(crate) hidden: Vec<R>,
+    pub(crate) stops_filtered: bool,
+    /// The heading under the pointer (its line start): its fold arrow is shown.
+    pub(crate) fold_hover: Option<usize>,
+    /// Increases when the user folds or opens a section (the host may keep the state).
+    pub fold_revision: u64,
 }
 
 /// Page geometry (points). A negative value means automatic: left / right 6 % of the width
@@ -394,6 +403,11 @@ impl Engine {
             properties_bar: false,
             bar: None,
             bar_y: 0.0,
+            folds: Vec::new(),
+            hidden: Vec::new(),
+            stops_filtered: false,
+            fold_hover: None,
+            fold_revision: 0,
         };
         e.stats.init_ms = ms(t0);
         e
@@ -435,6 +449,9 @@ impl Engine {
     /// Replaces the whole document; the selection goes to the start and the history is cleared.
     pub fn set_text(&mut self, text: String) {
         self.text = text;
+        // Another document: nothing folded (the host may set its folds again).
+        self.folds.clear();
+        self.fold_hover = None;
         self.reparse();
         self.ed = EditState::default();
         // The caret starts after the front matter, so its source is not shown on opening.
@@ -461,6 +478,8 @@ impl Engine {
         self.stats.chars = self.text.chars().count() as u32;
         self.stats.parse_ms = ms(t0);
         self.stats.blocks = self.doc.blocks.len() as u32;
+        self.stops_filtered = false;
+        self.apply_folds();
     }
 
     pub fn source(&self) -> &str {
@@ -501,6 +520,9 @@ impl Engine {
         let t0 = Instant::now();
         self.last_width = width;
         self.generation += 1;
+        self.unfold_selection();
+        let hidden = self.hidden.clone();
+        let folded_away = Arc::new(blank_block(&[], 0, true, 0.0, 0.0, 0.0));
         self.stats.blocks_reused = 0;
         self.stats.paras_shaped = 0;
         self.stats.paras_rebroken = 0;
@@ -536,11 +558,18 @@ impl Engine {
         }
         let mut placed = Vec::with_capacity(n);
         let mut live = HashSet::with_capacity(n);
+        // The last block shown (blocks in a folded section take no room and no gap).
+        let mut prev: Option<usize> = None;
         for (k, b) in blocks.iter().enumerate() {
-            let blank = matches!(b.kind, BlockKind::Blank { .. });
-            if k > 0 && !blank && !matches!(blocks[k - 1].kind, BlockKind::Blank { .. }) && !self.hidden(&text, b) {
-                y += if both_link_defs(&blocks[k - 1], b) { base * 0.15 } else { self.gap_before(b) };
+            if hidden.iter().any(|h| h.start <= b.range.start && b.range.end <= h.end) {
+                placed.push(Placed { y, src: b.range.clone(), block: folded_away.clone() });
+                continue;
             }
+            let blank = matches!(b.kind, BlockKind::Blank { .. });
+            if let Some(j) = prev.filter(|&j| !blank && !matches!(blocks[j].kind, BlockKind::Blank { .. }) && !self.hidden(&text, b)) {
+                y += if both_link_defs(&blocks[j], b) { base * 0.15 } else { self.gap_before(b) };
+            }
+            prev = Some(k);
             let laid = if let BlockKind::Blank { lines, sep } = &b.kind {
                 let gap = if k + 1 < n && !self.gap_taken(&text, &blocks, k) { self.gap_before(&blocks[k + 1]) } else { 0.0 };
                 Arc::new(blank_block(lines, b.range.start, !sep, gap, line_h, content_w))
@@ -671,6 +700,7 @@ impl Engine {
                 self.paint_buf.push(it, self.content_x, p.y);
             }
         }
+        self.paint_folds(y0, y1);
         if let Some(f) = &self.ed.find {
             let end = self.placed[start..].iter().take_while(|p| p.y <= y1).last().map_or(0, |p| p.src.end);
             let vs = self.placed.get(start).map_or(0, |p| p.src.start);
@@ -2281,14 +2311,12 @@ fn no_line_start(c: char) -> bool {
 fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f32) -> LaidBlock {
     let k = lines.len();
     let height = if edge { k as f32 * line_h } else { gap + (k.saturating_sub(1)) as f32 * line_h };
+    // Between two blocks the last line is the gap; the lines before it are full lines.
     let targets = lines
         .iter()
         .enumerate()
-        .filter(|(j, _)| edge || *j > 0)
-        .map(|(j, l)| {
-            let y = if edge { j as f32 * line_h } else { gap + (j - 1) as f32 * line_h };
-            Target { src: l.start - base..l.end - base, x: 0.0, y, w, h: line_h, kind: TargetKind::Line }
-        })
+        .filter(|(j, _)| edge || *j + 1 < k)
+        .map(|(j, l)| Target { src: l.start - base..l.end - base, x: 0.0, y: j as f32 * line_h, w, h: line_h, kind: TargetKind::Line })
         .collect();
     LaidBlock {
         height,

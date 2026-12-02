@@ -79,6 +79,18 @@ enum Snapshot {
             _ = engine.layout(width: width)
             engine.selectedRange = NSRange(location: caret, length: 0)
         }
+        // --fold <text>: fold the heading whose line holds this text; --hover <text>: the arrow of that heading.
+        func utf16(_ needle: String) -> Int? {
+            engine.source.range(of: needle).map { engine.source.utf16.distance(from: engine.source.startIndex, to: $0.lowerBound) }
+        }
+        if let needle = value(args, "--fold"), let p = utf16(needle) {
+            engine.folds = [p]
+        }
+        if args.contains("--fold-all") { engine.foldAll(true) }
+        _ = engine.layout(width: width)
+        if let needle = value(args, "--hover"), let p = utf16(needle) {
+            _ = engine.setHover(CGPoint(x: width / 2, y: engine.y(of: p) + 4))
+        }
         var docHeight = engine.layout(width: width)
         if images.serve() || customs.serve() { docHeight = engine.layout(width: width) }
         var from = fromArg

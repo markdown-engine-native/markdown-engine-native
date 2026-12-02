@@ -391,6 +391,7 @@ impl Engine {
         }
         let before = (self.ed.anchor, self.ed.focus);
         let removed = self.text[r.clone()].to_string();
+        self.shift_folds(r.start, r.len(), with);
         self.text.replace_range(r.clone(), with);
         let now = Instant::now();
         let merge = typing
@@ -408,6 +409,8 @@ impl Engine {
         }
         self.ed.redo.clear();
         self.reparse();
+        // An edit that leaves the caret in a folded section (Enter at a folded heading's end) opens it.
+        self.open_folds_at(caret);
         let caret = self.snap(caret, 0);
         self.ed.anchor = caret;
         self.ed.focus = caret;
@@ -429,6 +432,7 @@ impl Engine {
             return false;
         }
         let Some(c) = self.ed.undo.pop() else { return false };
+        self.shift_folds(c.at, c.inserted.len(), &c.removed);
         self.text.replace_range(c.at..c.at + c.inserted.len(), &c.removed);
         self.reparse();
         (self.ed.anchor, self.ed.focus) = c.sel_before;
@@ -443,6 +447,7 @@ impl Engine {
             return false;
         }
         let Some(c) = self.ed.redo.pop() else { return false };
+        self.shift_folds(c.at, c.removed.len(), &c.inserted);
         self.text.replace_range(c.at..c.at + c.removed.len(), &c.inserted);
         self.reparse();
         (self.ed.anchor, self.ed.focus) = c.sel_after;
@@ -600,6 +605,11 @@ impl Engine {
             if let Some(u) = marker {
                 return self.replace(u.clone(), "", u.start, false);
             }
+        }
+        // At a line start after two or more empty lines: one empty line goes (the last of them
+        // is a gap, not a caret position, so snapping would take them all).
+        if !word && self.text[..f].ends_with("\n\n\n") {
+            return self.replace(f - 1..f, "", f - 1, false);
         }
         let q = if word { prev_word(&self.text, f) } else { prev_grapheme(&self.text, f) };
         if q == f {
@@ -1336,6 +1346,13 @@ impl Engine {
     // -----------------------------------------------------------------------
 
     pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
+        // A heading's fold arrow, or the ⋯ of a folded one.
+        if let Some(h) = self.fold_target_at(x, y) {
+            if clicks == 1 && !shift {
+                self.toggle_fold(h);
+            }
+            return;
+        }
         // Properties panel buttons (collapse, add, delete).
         if let Some(code) = self.button_at(x, y) {
             if clicks == 1 && !shift {
@@ -1477,6 +1494,7 @@ impl Engine {
         if let Some(m) = self.ed.marked.take() {
             let target = repl.map(|(a, l)| self.u16_range(a, l)).unwrap_or(m);
             let (at, orig, sel_before) = self.ed.compose.take().unwrap_or((target.start, String::new(), (self.ed.anchor, self.ed.focus)));
+            self.shift_folds(target.start, target.len(), &s);
             self.text.replace_range(target.clone(), &s);
             let caret = target.start + s.len();
             if at <= caret {
@@ -1535,6 +1553,7 @@ impl Engine {
         if self.ed.compose.is_none() {
             self.ed.compose = Some((target.start, self.text[target.clone()].to_string(), (self.ed.anchor, self.ed.focus)));
         }
+        self.shift_folds(target.start, target.len(), s);
         self.text.replace_range(target.clone(), s);
         self.reparse();
         if s.is_empty() {
@@ -1814,14 +1833,14 @@ mod tests {
         e.command(cmd::NEWLINE);
         type_str(&mut e, "out");
         assert_eq!(e.source(), "> a\n\nout");
-        // One blank line between two items only separates them (no caret stop); a second one
-        // is a full line the caret can sit on.
+        // One blank line between two items only separates them (no caret stop); with a second one
+        // the first is a full line the caret can sit on (the last one stays the gap).
         let mut e = engine("- a\n\n- b");
         e.set_selection(4, 4);
         assert_eq!(e.ed.focus, 3);
         let mut e = engine("- a\n\n\n- b");
-        e.set_selection(5, 5);
-        assert_eq!(e.ed.focus, 5);
+        e.set_selection(4, 4);
+        assert_eq!(e.ed.focus, 4);
         assert!(e.caret().is_some());
         // Tab renumbers: a new nested level starts at 1; Shift-Tab continues the outer numbering.
         let mut e = engine("1. a\n2. b\n3. c");

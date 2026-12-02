@@ -151,9 +151,10 @@ pub enum BlockKind {
     /// Raw HTML lines (`<div>`, `<details>`, `<table>`, a comment …), ended by a blank line (or by
     /// `-->`, `</pre>` … for those). `comment`: it starts with `<!--`.
     Html { lines: Vec<R>, comment: bool },
-    /// One or more empty lines. `sep`: between two blocks of the same container, where the first
-    /// line only separates them (drawn as the ordinary gap, not a caret stop); the further lines
-    /// are full lines the caret can sit on. At the start / end of a container every line is one.
+    /// One or more empty lines. `sep`: between two blocks of the same container, where the last
+    /// line (next to the following block) only separates them (drawn as the ordinary gap, not a
+    /// caret stop); the lines before it are full lines the caret can sit on, so the new line Enter
+    /// makes at the end of a block is one. At the start / end of a container every line is one.
     Blank { lines: Vec<R>, sep: bool },
 }
 
@@ -588,7 +589,7 @@ pub fn block_stops(b: &Block, out: &mut Vec<R>) {
                 out.extend(r.cells.iter().map(|c| c.content.clone()));
             }
         }
-        BlockKind::Blank { lines, sep } => out.extend(lines.iter().skip(usize::from(*sep)).cloned()),
+        BlockKind::Blank { lines, sep } => out.extend(lines.iter().take(lines.len() - usize::from(*sep)).cloned()),
         BlockKind::Footnote { marker, children, .. } => {
             out.push(marker.clone());
             children.iter().for_each(|c| block_stops(c, out));

@@ -95,6 +95,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     public var onAppearanceChange: ((MarkdownEditorView) -> Void)?
     /// The user collapsed / expanded the properties panel (keep it; set `propertiesCollapsed` on other documents).
     public var onPropertiesCollapsedChange: ((Bool) -> Void)?
+    /// The user folded or opened a heading's section (an arrow, ⌘⌥[ / ⌘⌥], the menu, or the selection
+    /// moving into a folded section): the folded headings as UTF-16 positions, to keep and set back
+    /// through `engine.folds` after `setText`.
+    public var onFoldChange: (([Int]) -> Void)?
 
     /// The properties panel shows only its header.
     public var propertiesCollapsed: Bool {
@@ -129,6 +133,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     private var caretOn = true
     private var blink: Timer?
     private var lastRevision: UInt64 = 0
+    private var lastFoldRevision: UInt64 = 0
     private var lastSelection = NSRange(location: 0, length: 0)
     private var misspelled: [NSRange] = []
     /// Set while a key event is being handled, so one key is never handled twice.
@@ -203,6 +208,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         engine.wikiReset()
         customBlocks?.removeViews()
         lastRevision = engine.revision
+        lastFoldRevision = engine.foldRevision
         lastSelection = engine.selectedRange
         misspelled = []
         relayout(force: true)
@@ -240,6 +246,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
 
     /// Scrolls so that a UTF-16 position (a heading) is near the top.
     public func scrollTo(position: Int) {
+        // A heading inside a folded section: open it first.
+        if engine.unfold(at: position) {
+            engineDidChange(scroll: false)
+        }
         guard let clip = enclosingScrollView?.contentView else { return }
         let y = max(0, min(engine.y(of: position) - 16, frame.height - clip.bounds.height))
         clip.scroll(to: NSPoint(x: 0, y: y))
@@ -302,6 +312,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         if sel != lastSelection {
             lastSelection = sel
             onSelectionChange?()
+        }
+        if engine.foldRevision != lastFoldRevision {
+            lastFoldRevision = engine.foldRevision
+            onFoldChange?(engine.folds)
         }
         scheduleSpellCheck()
     }
@@ -511,6 +525,12 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         case "f" where onFind != nil: onFind?(.show); return true
         case "g" where onFind != nil: onFind?(shift ? .previous : .next); return true
         case "e" where onFind != nil: onFind?(.useSelection); return true
+        case "[" where event.modifierFlags.contains(.option):
+            if engine.foldAtCaret(true) { engineDidChange() }
+            return true
+        case "]" where event.modifierFlags.contains(.option):
+            if engine.foldAtCaret(false) { engineDidChange() }
+            return true
         default: return super.performKeyEquivalent(with: event)
         }
     }
@@ -696,12 +716,19 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
                                        owner: self, userInfo: nil))
     }
 
     public override func mouseMoved(with event: NSEvent) {
-        updatePointer(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+        let p = convert(event.locationInWindow, from: nil)
+        updatePointer(at: p, flags: event.modifierFlags)
+        // The fold arrow of the heading under the pointer.
+        if engine.setHover(p) { needsDisplay = true }
+    }
+
+    public override func mouseExited(with event: NSEvent) {
+        if engine.setHover(nil) { needsDisplay = true }
     }
 
     public override func flagsChanged(with event: NSEvent) {
@@ -757,9 +784,15 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             (m ?? menu).addItem(item)
         }
         let context = engine.menuContext(at: p)
+        func addFoldItems() {
+            menu.addItem(.separator())
+            add(MDL("Fold All Headings"), #selector(foldAllHeadings(_:)))
+            add(MDL("Unfold All Headings"), #selector(unfoldAllHeadings(_:)), enabled: !engine.folds.isEmpty)
+        }
         if !engine.isEditable {
             add(MDL("Copy"), #selector(copy(_:)), enabled: engine.selectedRange.length > 0)
             add(MDL("Select All"), #selector(selectAll(_:)))
+            addFoldItems()
             return menuCustomizer.map { $0(menu, context) } ?? menu
         }
         if spellCheck, let bad = misspelled.first(where: { index >= $0.location && index <= NSMaxRange($0) }) {
@@ -805,12 +838,23 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             alignItem.submenu = sub
             menu.addItem(alignItem)
         }
+        addFoldItems()
         guard let customize = menuCustomizer else { return menu }
         return customize(menu, context)
     }
 
     @objc private func tableAction(_ sender: NSMenuItem) {
         if engine.tableOp(sender.tag) { engineDidChange() }
+    }
+
+    @objc public func foldAllHeadings(_ sender: Any?) {
+        engine.foldAll(true)
+        engineDidChange(scroll: false)
+    }
+
+    @objc public func unfoldAllHeadings(_ sender: Any?) {
+        engine.foldAll(false)
+        engineDidChange(scroll: false)
     }
 
     // MARK: Menu actions

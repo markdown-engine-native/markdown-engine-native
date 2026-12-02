@@ -68,6 +68,10 @@ fn random_markdown_never_panics() {
             // Edits at random places (snapped to characters), typing and deleting.
             if round % 3 == 0 {
                 e.layout(260.0);
+                // Some rounds edit with every heading folded.
+                if round % 2 == 0 {
+                    e.fold_all(true);
+                }
                 for &(a, b, frag) in &edits {
                     let src = e.source().to_string();
                     let (a, b) = (floor_char(&src, a % (src.len() + 1)), floor_char(&src, b % (src.len() + 1)));
@@ -78,6 +82,7 @@ fn random_markdown_never_panics() {
                     e.command(cmd::TAB);
                     e.command(cmd::LEFT | cmd::EXTEND);
                     e.command(cmd::DOWN);
+                    e.fold_at_caret(a % 2 == 0);
                     e.paint(0.0, 1e6);
                 }
             }

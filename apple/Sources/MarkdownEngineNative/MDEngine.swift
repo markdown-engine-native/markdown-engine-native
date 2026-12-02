@@ -247,6 +247,40 @@ public final class MDEngine {
         return String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self)
     }
 
+    // MARK: Folding headings
+
+    /// The pointer moved (nil: it left the view). True when the fold arrow shown changed (draw again).
+    public func setHover(_ p: CGPoint?) -> Bool {
+        md_set_hover(raw, Float(p?.x ?? -1), Float(p?.y ?? -1))
+    }
+
+    /// Folds the innermost section holding the caret (`true`), or opens the folded heading the caret is on.
+    @discardableResult public func foldAtCaret(_ fold: Bool) -> Bool { md_fold_at_caret(raw, fold) }
+
+    /// Folds every foldable heading, or opens them all.
+    public func foldAll(_ fold: Bool) { md_fold_all(raw, fold) }
+
+    /// Increases with every fold change the user makes (not when `folds` is set).
+    public var foldRevision: UInt64 { md_fold_revision(raw) }
+
+    /// Folded headings, as UTF-16 positions of their lines. Setting it is not a user change.
+    public var folds: [Int] {
+        get {
+            let n = md_folds(raw, nil, 0)
+            guard n > 0 else { return [] }
+            var buf = [UInt32](repeating: 0, count: n)
+            let m = buf.withUnsafeMutableBufferPointer { md_folds(raw, $0.baseAddress, n) }
+            return buf.prefix(min(m, n)).map { Int($0) }
+        }
+        set {
+            let v = newValue.map { UInt32(max(0, $0)) }
+            v.withUnsafeBufferPointer { md_set_folds(raw, $0.baseAddress, v.count) }
+        }
+    }
+
+    /// Opens the sections hiding a UTF-16 position (before going to a heading inside one).
+    @discardableResult public func unfold(at position: Int) -> Bool { md_unfold_at(raw, UInt32(max(0, position))) }
+
     // MARK: Outline
 
     public struct Heading: Identifiable {

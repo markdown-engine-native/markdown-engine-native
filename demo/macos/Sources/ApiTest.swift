@@ -132,6 +132,24 @@ enum ApiTest {
         view.showsEmptyPropertiesBar = false
         _ = barHeight
 
+        // Folding: a user fold is reported; the host's own setting is not; going to a heading inside opens it.
+        var folded: [[Int]] = []
+        view.onFoldChange = { folded.append($0) }
+        view.setText("# A\n\none\n\n## B\n\ntwo\n\n# C\n\nthree\n")
+        view.select(NSRange(location: 6, length: 0))
+        if let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0, windowNumber: win.windowNumber,
+                                     context: nil, characters: "[", charactersIgnoringModifiers: "[", isARepeat: false, keyCode: 33) {
+            _ = view.performKeyEquivalent(with: ev)
+        }
+        check(folded == [[0]] && engine.folds == [0], "⌘⌥[ folds the section and onFoldChange reports it (\(folded))")
+        let b = (view.text as NSString).range(of: "## B").location
+        view.scrollTo(position: b)
+        check(engine.folds.isEmpty && folded.last == [], "scrollTo(position:) into a folded section opens it")
+        engine.folds = [0]
+        view.engineDidChange()
+        check(folded.count == 2 && engine.folds == [0], "setting folds is not reported back")
+        view.onFoldChange = nil
+
         engine.setPage(top: 24, left: 24, bottom: 24, right: 24, maxWidth: 300)
         view.refresh()
         check(abs(engine.contentX - (24 + (640 - 48 - 300) / 2)) < 1, "page margins and centred column (x \(engine.contentX))")

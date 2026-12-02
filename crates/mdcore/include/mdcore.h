@@ -194,6 +194,21 @@ void md_image_reset(MdEngine *e);
 enum { MD_LINK_URL = 1, MD_LINK_WIKI = 2 };
 bool md_link_at(MdEngine *e, float x, float y, uint32_t *kind, const uint8_t **target, size_t *target_len,
                 uint32_t *start, uint32_t *len);
+// Folding headings (Obsidian): a top-level heading's section, up to the next heading of the same or a
+// higher level, can be folded. The arrow shows for the heading under the pointer (md_set_hover: true when
+// it changed, draw again; negative x / y = the pointer left) and for folded ones; md_mouse_down on an
+// arrow or a folded heading's ... toggles it. md_fold_revision increases with every user fold change
+// (not md_set_folds); md_folds / md_set_folds read / set them as UTF-16 positions of heading lines.
+// A selection moving into a folded section (find, undo, host) opens it; md_unfold_at before scrolling
+// to a heading inside one.
+bool md_set_hover(MdEngine *e, float x, float y);
+bool md_fold_at_caret(MdEngine *e, bool fold);
+void md_fold_all(MdEngine *e, bool fold);
+uint64_t md_fold_revision(const MdEngine *e);
+size_t md_folds(const MdEngine *e, uint32_t *out, size_t cap);
+void md_set_folds(MdEngine *e, const uint32_t *positions, size_t n);
+bool md_unfold_at(MdEngine *e, uint32_t pos);
+
 // Footnotes: the reference [^1] or definition label drawn at a document point. jump: UTF-16 position
 // to go to (a reference's definition text, a label's first reference); text: for a reference the
 // definition as plain text (hover text), empty for a label.

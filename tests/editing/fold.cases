@@ -1,0 +1,149 @@
+# 按标题折叠（Obsidian）：标题下面直到下一个同级或更高级标题的内容收起来。
+# 光标跳过收起的内容；⌘⌥[ 收起光标所在的节，⌘⌥] 展开光标所在的标题；选区进到收起的内容里（查找、撤销）会自动展开。
+# options: fold=1 收起大纲里的第 1 个标题，fold=all 全部收起。
+
+=== 收起后右移：从标题末尾直接到下一个标题
+ref: Obsidian：收起的内容光标进不去
+options: fold=1
+before:
+# A‸
+
+one
+
+# B
+keys: <Right>
+after:
+# A
+
+one
+
+‸# B
+
+=== 收起后从下一个标题左移：回到收起的标题末尾
+options: fold=1
+before:
+# A
+
+one
+
+‸# B
+keys: <Left>
+after:
+# A‸
+
+one
+
+# B
+
+=== ⌘⌥[ 收起光标所在的节：光标回到标题行末尾
+before:
+# A
+
+o‸ne
+
+# B
+keys: <Fold>
+after:
+# A‸
+
+one
+
+# B
+
+=== 二级标题的节只到下一个同级标题：光标在二级节里收起二级标题
+before:
+# A
+
+## B
+
+t‸wo
+
+## C
+
+three
+keys: <Fold><Right>
+after:
+# A
+
+## B
+
+two
+
+‸## C
+
+three
+
+=== ⌘⌥] 展开：右移进入原来收起的第一行
+options: fold=1
+before:
+# A‸
+
+one
+
+# B
+keys: <Unfold><Right>
+after:
+# A
+
+‸one
+
+# B
+
+=== 收起的标题末尾打字：照常输入，仍然收起（光标不跳走）
+options: fold=1
+before:
+# A‸
+
+one
+
+# B
+keys: x<Right>
+after:
+# Ax
+
+one
+
+‸# B
+
+=== 收起的标题末尾回车：展开，新起一行
+options: fold=1
+before:
+# A‸
+
+one
+keys: <Enter>x
+after:
+# A
+x‸
+
+one
+
+=== 全部收起后全选删除：收起的内容一起删掉
+options: fold=all
+before:
+# A‸
+
+one
+
+# B
+
+two
+keys: <SelectAll><BS>
+after:
+‸
+
+=== 收起的节旁边删除再撤销：文字回来，光标回到原处，节仍然收起
+options: fold=all
+before:
+# A
+
+one
+
+# B‸
+keys: <BS><Undo>!<Home><Left>
+after:
+# A‸
+
+one
+
+# B!
