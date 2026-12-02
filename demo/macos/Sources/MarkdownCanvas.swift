@@ -34,6 +34,9 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
     var onDraw: ((Double) -> Void)?
     var onTextChange: (() -> Void)?
     var onFind: ((FindAction) -> Void)?
+    /// A link was ⌘-clicked (or clicked in a read-only view). Web addresses are opened in the
+    /// browser when this is nil or returns false.
+    var onLinkClick: ((MdEngineRef.Link) -> Bool)?
 
     var spellCheck = true {
         didSet {
@@ -436,8 +439,53 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
+        // Typora: ⌘-click opens a link; a plain click puts the caret in it to edit.
+        if event.modifierFlags.contains(.command), event.clickCount == 1, let link = engine?.link(at: p) {
+            open(link)
+            return
+        }
         engine?.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
         engineDidChange()
+    }
+
+    private func open(_ link: MdEngineRef.Link) {
+        if onLinkClick?(link) == true { return }
+        guard link.kind == .url, let url = URL(string: link.target), let scheme = url.scheme?.lowercased(),
+              ["http", "https", "mailto"].contains(scheme)
+        else { NSSound.beep(); return }
+        NSWorkspace.shared.open(url)
+    }
+
+    // MARK: Pointer shape over links (⌘ held)
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        updatePointer(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+    }
+
+    override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        guard let window else { return }
+        updatePointer(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), flags: event.modifierFlags)
+    }
+
+    override func cursorUpdate(with event: NSEvent) {
+        updatePointer(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+    }
+
+    private func updatePointer(at p: CGPoint, flags: NSEvent.ModifierFlags) {
+        guard bounds.contains(p) else { return }
+        if flags.contains(.command), engine?.link(at: p) != nil {
+            NSCursor.pointingHand.set()
+        } else {
+            NSCursor.iBeam.set()
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -568,6 +616,7 @@ struct MarkdownCanvas: NSViewRepresentable {
         doc.engine = model.engine
         doc.fontCache = model.fontCache
         doc.images = model.images
+        doc.onLinkClick = { [weak model] link in model?.openLink(link) ?? false }
         model.images.onChange = { [weak doc] in doc?.relayout(force: true) }
         doc.onLayout = { [weak model] in model?.refreshStats() }
         doc.onDraw = { [weak model] ms in model?.reportDraw(ms) }

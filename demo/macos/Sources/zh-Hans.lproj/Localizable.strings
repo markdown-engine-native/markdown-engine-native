@@ -42,3 +42,6 @@
 "Align Center" = "居中";
 "Align Right" = "右对齐";
 "No Alignment" = "不指定对齐";
+"Cannot open %@" = "无法打开 %@";
+"Cannot find %@" = "找不到 %@";
+"Save the current document first" = "请先保存当前文档";

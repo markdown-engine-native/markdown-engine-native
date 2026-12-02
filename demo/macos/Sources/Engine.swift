@@ -153,6 +153,26 @@ final class MdEngineRef {
 
     func setAutoPair(_ on: Bool) { md_set_auto_pair(raw, on) }
 
+    // MARK: Links
+
+    struct Link {
+        enum Kind { case url, wiki }
+        let kind: Kind
+        /// As written: a web address, a relative path / `#heading`, or a note name (`name#heading`).
+        let target: String
+        let range: NSRange
+    }
+
+    /// The link drawn at a point in document coordinates (on its text, not just its line).
+    func link(at p: CGPoint) -> Link? {
+        var kind: UInt32 = 0, start: UInt32 = 0, len: UInt32 = 0
+        var ptr: UnsafePointer<UInt8>?
+        var n = 0
+        guard md_link_at(raw, Float(p.x), Float(p.y), &kind, &ptr, &n, &start, &len) else { return nil }
+        let target = ptr.map { String(decoding: UnsafeBufferPointer(start: $0, count: n), as: UTF8.self) } ?? ""
+        return Link(kind: kind == 2 ? .wiki : .url, target: target, range: NSRange(location: Int(start), length: Int(len)))
+    }
+
     // MARK: Images (see ImageLibrary)
 
     /// The next image source the engine met that has not been handed out yet.

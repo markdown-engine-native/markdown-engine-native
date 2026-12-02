@@ -82,12 +82,45 @@ final class DemoModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "md") ?? .plainText, .plainText]
         panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url,
-              let s = try? String(contentsOf: url, encoding: .utf8) else { return }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        load(url)
+    }
+
+    private func load(_ url: URL) {
+        guard let s = try? String(contentsOf: url, encoding: .utf8) else {
+            message = String(format: L("Cannot open %@"), url.lastPathComponent)
+            return
+        }
         images.reset(baseURL: url.deletingLastPathComponent())
         engine.setText(s)
         fileURL = url
         didLoad(title: url.lastPathComponent)
+    }
+
+    /// ⌘-click on a link. `[[name]]` and relative paths open that note from the document's
+    /// folder (Obsidian looks through the whole vault; this demo only looks next to the file).
+    /// Web addresses are left to the view (browser).
+    func openLink(_ link: MdEngineRef.Link) -> Bool {
+        var path = link.target
+        if let hash = path.firstIndex(of: "#") { path = String(path[..<hash]) }
+        path = path.removingPercentEncoding ?? path
+        if link.kind == .url {
+            if path.isEmpty || URL(string: link.target)?.scheme != nil { return false }
+        }
+        guard !path.isEmpty else { return false }
+        if (path as NSString).pathExtension.isEmpty { path += ".md" }
+        guard let folder = fileURL?.deletingLastPathComponent() ?? images.baseURL else { return false }
+        let url = URL(fileURLWithPath: path, relativeTo: folder).standardizedFileURL
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            message = String(format: L("Cannot find %@"), (path as NSString).lastPathComponent)
+            return true
+        }
+        if dirty {
+            message = L("Save the current document first")
+            return true
+        }
+        load(url)
+        return true
     }
 
     /// Saves to the opened file; a sample or new document asks where to save.

@@ -42,3 +42,6 @@
 "Align Center" = "Align Center";
 "Align Right" = "Align Right";
 "No Alignment" = "No Alignment";
+"Cannot open %@" = "Cannot open %@";
+"Cannot find %@" = "Cannot find %@";
+"Save the current document first" = "Save the current document first";

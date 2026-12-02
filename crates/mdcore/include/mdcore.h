@@ -180,6 +180,13 @@ bool md_image_url(const MdEngine *e, uint32_t id, const uint8_t **url, size_t *u
 void md_image_set_size(MdEngine *e, uint32_t id, float width, float height);
 void md_image_reset(MdEngine *e);
 
+// Links. The link drawn at a document point (on its text, not just its line); the host opens it.
+// kind 1 = web address or path as written ([t](dest), bare https:// / www. address, <...>),
+// 2 = [[name#heading|alias]] (target "name#heading"). start/len: the construct, UTF-16.
+enum { MD_LINK_URL = 1, MD_LINK_WIKI = 2 };
+bool md_link_at(MdEngine *e, float x, float y, uint32_t *kind, const uint8_t **target, size_t *target_len,
+                uint32_t *start, uint32_t *len);
+
 #ifdef __cplusplus
 }
 #endif

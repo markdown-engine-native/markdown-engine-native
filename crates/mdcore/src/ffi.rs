@@ -624,3 +624,39 @@ pub unsafe extern "C" fn md_image_set_size(e: *mut Engine, id: u32, width: f32, 
 pub unsafe extern "C" fn md_image_reset(e: *mut Engine) {
     unsafe { &mut *e }.images.reset();
 }
+
+// ---------------------------------------------------------------------------
+// Links (see links.rs): what is under the pointer; the host opens it.
+// ---------------------------------------------------------------------------
+
+/// The link drawn at document point (x, y). `kind`: 1 = web address / path (`[t](dest)`, bare
+/// or `<…>` address), 2 = `[[name#heading|alias]]` (target `name#heading`). `start`/`len`: the
+/// whole construct, UTF-16. The target stays valid until the next call on `e` that returns a string.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_link_at(
+    e: *mut Engine,
+    x: f32,
+    y: f32,
+    kind: *mut u32,
+    target: *mut *const u8,
+    target_len: *mut usize,
+    start: *mut u32,
+    len: *mut u32,
+) -> bool {
+    let e = unsafe { &mut *e };
+    let Some(hit) = e.link_at(x, y) else { return false };
+    let a = crate::text::u8_to_u16(e.source(), hit.range.start);
+    let b = crate::text::u8_to_u16(e.source(), hit.range.end);
+    e.scratch = hit.target;
+    unsafe {
+        *kind = hit.kind as u32;
+        *target = e.scratch.as_ptr();
+        *target_len = e.scratch.len();
+        *start = a as u32;
+        *len = (b - a) as u32;
+    }
+    true
+}

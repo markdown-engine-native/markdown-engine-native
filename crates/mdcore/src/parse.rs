@@ -42,6 +42,9 @@ pub enum InlineKind {
     /// written (no angle brackets or title); `size` is an Obsidian size (`![alt|300](…)`,
     /// `![[file.png|300x200]]`), 0 where not given.
     Image { alt: R, src: R, size: (u32, u32) },
+    /// A bare web address (`https://…`, `www.…`) or `<scheme:…>` / `<a@b.c>`; `url` is the
+    /// address without the angle brackets.
+    AutoLink { url: R },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -793,6 +796,7 @@ fn remap(n: &mut Inline, f: &impl Fn(usize) -> usize) {
             *alt = f(alt.start)..f(alt.end);
             *src = f(src.start)..f(src.end);
         }
+        InlineKind::AutoLink { url } => *url = f(url.start)..f(url.end),
         _ => {}
     }
 }
@@ -912,7 +916,7 @@ fn scan_link(s: &str, i: usize) -> Option<(usize, usize)> {
 
 /// The destination inside a link's parentheses `s[open..close]`: surrounding blanks, `<…>` and
 /// a trailing `"title"` / `'title'` / `(title)` removed.
-fn link_destination(s: &str, open: usize, close: usize) -> R {
+pub(crate) fn link_destination(s: &str, open: usize, close: usize) -> R {
     let inner = &s[open..close];
     let lead = inner.len() - inner.trim_start().len();
     let start = open + lead;
@@ -924,6 +928,63 @@ fn link_destination(s: &str, open: usize, close: usize) -> R {
     }
     let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
     start..start + end
+}
+
+/// `<https://…>`, `<mailto:…>` (a scheme of 2–32 characters, no blanks) or `<a@b.c>`:
+/// (address range without the brackets, end).
+fn scan_angle_autolink(s: &str, i: usize) -> Option<(R, usize)> {
+    let rest = &s[i + 1..];
+    let close = rest.find(['>', '<', ' ', '\t', '\n'])?;
+    if !rest[close..].starts_with('>') || close == 0 {
+        return None;
+    }
+    let inner = &rest[..close];
+    let scheme_ok = inner.split_once(':').is_some_and(|(sch, _)| {
+        (2..=32).contains(&sch.len())
+            && sch.starts_with(|c: char| c.is_ascii_alphabetic())
+            && sch.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-'))
+    });
+    let email_ok = !inner.contains(':')
+        && inner.split_once('@').is_some_and(|(user, host)| !user.is_empty() && host.contains('.') && !host.starts_with('.') && !host.ends_with('.'));
+    (scheme_ok || email_ok).then_some((i + 1..i + 1 + close, i + close + 2))
+}
+
+/// A bare `http://`, `https://` or `www.` address starting at `i`: its end. It runs to a blank,
+/// `<` or a non-ASCII character (Chinese text right after an address is not part of it), minus
+/// trailing punctuation and unbalanced closing parentheses (GFM).
+fn scan_bare_url(s: &str, i: usize) -> Option<usize> {
+    let rest = &s[i..];
+    let prefix = ["https://", "http://", "www."].into_iter().find(|p| rest.len() > p.len() && rest[..p.len()].eq_ignore_ascii_case(p))?;
+    let b = rest.as_bytes();
+    let mut end = b.iter().position(|&c| c.is_ascii_whitespace() || c == b'<' || c >= 0x80).unwrap_or(b.len());
+    loop {
+        let last = b[..end].last().copied();
+        match last {
+            Some(b'?' | b'!' | b'.' | b',' | b':' | b'*' | b'_' | b'~' | b'\'' | b'"' | b';') => end -= 1,
+            Some(b')') if b[..end].iter().filter(|&&c| c == b'(').count() < b[..end].iter().filter(|&&c| c == b')').count() => end -= 1,
+            _ => break,
+        }
+    }
+    let host = &rest[prefix.len()..end];
+    (!host.is_empty() && !host.starts_with('.')).then_some(i + end)
+}
+
+/// Calls `f` with every inline sequence in `blocks` (paragraphs, headings, callout titles,
+/// table cells; through quotes, callouts and lists).
+pub fn visit_inlines<'a>(blocks: &'a [Block], f: &mut impl FnMut(&'a [Inline])) {
+    for b in blocks {
+        match &b.kind {
+            BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => f(&i.nodes),
+            BlockKind::Quote { children } => visit_inlines(children, f),
+            BlockKind::Callout { title, children, .. } => {
+                f(&title.nodes);
+                visit_inlines(children, f);
+            }
+            BlockKind::List { items, .. } => items.iter().for_each(|it| visit_inlines(&it.children, f)),
+            BlockKind::Table { rows, .. } => rows.iter().for_each(|r| r.cells.iter().for_each(|c| f(&c.inlines.nodes))),
+            _ => {}
+        }
+    }
 }
 
 /// `300` or `300x200` (Obsidian image sizes).
@@ -1120,6 +1181,12 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                     None
                 }
             }
+            b'<' => scan_angle_autolink(s, i).map(|(url, end)| {
+                (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + url.start..base + url.end } }, end)
+            }),
+            b'h' | b'w' if i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'\n' | b'*' | b'_' | b'~' | b'(') || b[i - 1] >= 0x80 => {
+                scan_bare_url(s, i).map(|end| (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + i..base + end } }, end))
+            }
             b'*' | b'_' | b'~' | b'=' => {
                 let run = count_run(b, i, c);
                 match try_delim(s, i, c, run, base) {
@@ -1172,6 +1239,7 @@ mod tests {
                 InlineKind::Link { .. } => "link",
                 InlineKind::Wiki { .. } => "wiki",
                 InlineKind::Image { .. } => "image",
+                InlineKind::AutoLink { .. } => "auto",
             })
             .collect()
     }
@@ -1188,6 +1256,23 @@ mod tests {
         assert_eq!(&src[display.clone()], "w");
         assert_eq!(kinds(&parse_inlines("snake_case_name", 0)), ["text"]);
         assert_eq!(kinds(&parse_inlines("$5 and $10", 0)), ["text"]);
+    }
+
+    #[test]
+    fn autolinks() {
+        let src = "见https://e.com/a_(b)。和 www.x.org, <mailto:a@b.c> <a@b.cn> (https://p.q/r) <br> http://";
+        let n = parse_inlines(src, 0);
+        let urls: Vec<&str> = n
+            .iter()
+            .filter_map(|n| match &n.kind {
+                InlineKind::AutoLink { url } => Some(&src[url.clone()]),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(urls, ["https://e.com/a_(b)", "www.x.org", "mailto:a@b.c", "a@b.cn", "https://p.q/r"]);
+        // Inside a link's text the link wins (its children may hold the address).
+        let n = parse_inlines("[https://a.b](https://c.d)", 0);
+        assert_eq!(kinds(&n), ["link"]);
     }
 
     #[test]

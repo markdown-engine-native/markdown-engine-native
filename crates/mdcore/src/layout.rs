@@ -290,6 +290,8 @@ pub struct Engine {
     pub revision: u64,
     /// Brackets and quotes close themselves; a selection gets wrapped.
     pub auto_pair: bool,
+    /// Keeps strings handed out through the C interface alive until the next such call.
+    pub(crate) scratch: String,
 }
 
 impl Engine {
@@ -322,6 +324,7 @@ impl Engine {
             ed: EditState::default(),
             revision: 0,
             auto_pair: true,
+            scratch: String::new(),
         };
         e.stats.init_ms = ms(t0);
         e
@@ -1018,6 +1021,16 @@ impl Engine {
                         f.src(src, text.end..r.end, marker);
                     } else {
                         self.flatten(src, children, st, link, rv, f);
+                    }
+                }
+                InlineKind::AutoLink { url } => {
+                    let link = SpanState { color: self.theme.link, underline: true, ..span };
+                    if rv.marks(&r) {
+                        f.src(src, r.start..url.start, marker);
+                        f.src(src, url.clone(), link);
+                        f.src(src, url.end..r.end, marker);
+                    } else {
+                        f.src(src, url.clone(), link);
                     }
                 }
                 InlineKind::Wiki { display } => {
