@@ -216,6 +216,28 @@ fn line_prefixes(blocks: &[Block], out: &mut Vec<R>) {
     }
 }
 
+/// The document as plain text, used when the parser fails on it: one paragraph per line, no
+/// markup, so it can still be shown and edited.
+pub fn plain_document(text: &str) -> Doc {
+    let mut blocks = Vec::new();
+    for l in split_lines(text) {
+        let r = l.range();
+        blocks.push(if l.text.trim().is_empty() {
+            Block { range: r.clone(), kind: BlockKind::Blank { lines: vec![r], sep: false } }
+        } else {
+            Block {
+                range: r.clone(),
+                kind: BlockKind::Paragraph(Inlines { nodes: vec![Inline { range: r.clone(), kind: InlineKind::Text }], lines: vec![r] }),
+            }
+        });
+    }
+    let mut stops = Vec::new();
+    for b in &blocks {
+        block_stops(b, &mut stops);
+    }
+    Doc { blocks, stops, unwrap: Vec::new(), prefixes: Vec::new() }
+}
+
 pub fn block_stops(b: &Block, out: &mut Vec<R>) {
     match &b.kind {
         BlockKind::Paragraph(inl) => out.extend(inl.lines.iter().cloned()),
@@ -481,6 +503,10 @@ fn split_row(line: &str) -> Vec<R> {
 }
 
 fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
+    #[cfg(test)]
+    if lines.iter().any(|l| l.text.contains("PARSE-PANIC-TEST")) {
+        panic!("parser bug (test)");
+    }
     let mut out = Vec::new();
     let mut i = 0;
     // YAML front matter: `---` on the document's first line, closed by `---` or `...`.
@@ -996,7 +1022,10 @@ fn scan_angle_autolink(s: &str, i: usize) -> Option<(R, usize)> {
 /// trailing punctuation and unbalanced closing parentheses (GFM).
 fn scan_bare_url(s: &str, i: usize) -> Option<usize> {
     let rest = &s[i..];
-    let prefix = ["https://", "http://", "www."].into_iter().find(|p| rest.len() > p.len() && rest[..p.len()].eq_ignore_ascii_case(p))?;
+    // Compare bytes: slicing `rest` at the prefix length could land inside a Chinese character.
+    let prefix = ["https://", "http://", "www."]
+        .into_iter()
+        .find(|p| rest.len() > p.len() && rest.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes()))?;
     let b = rest.as_bytes();
     let mut end = b.iter().position(|&c| c.is_ascii_whitespace() || c == b'<' || c >= 0x80).unwrap_or(b.len());
     loop {
@@ -1007,8 +1036,12 @@ fn scan_bare_url(s: &str, i: usize) -> Option<usize> {
             _ => break,
         }
     }
+    // Trailing punctuation may have eaten into the prefix (`www.` followed by Chinese).
+    if end <= prefix.len() {
+        return None;
+    }
     let host = &rest[prefix.len()..end];
-    (!host.is_empty() && !host.starts_with('.')).then_some(i + end)
+    (!host.starts_with('.')).then_some(i + end)
 }
 
 /// Calls `f` with every inline sequence in `blocks` (paragraphs, headings, callout titles,
@@ -1312,6 +1345,15 @@ mod tests {
         // Not at the very start, or never closed: a rule.
         assert!(matches!(parse_document("x\n\n---\na: b\n---\n").blocks[2].kind, BlockKind::Rule { .. }));
         assert!(matches!(parse_document("---\na: b\n").blocks[0].kind, BlockKind::Rule { .. }));
+    }
+
+    #[test]
+    fn bare_url_check_never_cuts_a_character() {
+        // UniReader crash (v0.4.0): `w` / `h` followed within a few bytes by Chinese.
+        for s in ["只有两条 wiki 链接", "h链", "ht链接", "www链", "www.链接", "www.：", "http:链", "https:/链", "hello世界", "www.!"] {
+            let n = parse_inlines(s, 0);
+            assert!(!n.iter().any(|n| matches!(n.kind, InlineKind::AutoLink { .. })), "{s}");
+        }
     }
 
     #[test]

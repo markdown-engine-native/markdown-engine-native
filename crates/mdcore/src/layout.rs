@@ -432,7 +432,10 @@ impl Engine {
     pub(crate) fn reparse(&mut self) {
         self.revision += 1;
         let t0 = Instant::now();
-        self.doc = parse_document(&self.text);
+        // A parser bug must not take the host down: show the text plainly instead.
+        let text = &self.text;
+        self.doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_document(text)))
+            .unwrap_or_else(|_| crate::parse::plain_document(text));
         let found = self.ed.find.as_ref().map(|f| crate::edit::find_matches(&self.text, &f.query, f.case));
         if let (Some(m), Some(f)) = (found, self.ed.find.as_mut()) {
             f.matches = m;
@@ -542,7 +545,19 @@ impl Engine {
                         self.block_images.clear();
                         self.block_customs.clear();
                         self.block_wikis.clear();
-                        let (h, _) = self.layout_block(&text, b, 0.0, 0.0, content_w, ctx, &mut lx);
+                        let laid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.layout_block(&text, b, 0.0, 0.0, content_w, ctx, &mut lx)));
+                        let h = match laid {
+                            Ok((h, _)) => h,
+                            // A layout bug in this block: show its source as plain text.
+                            Err(_) => {
+                                lx = Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: b.range.start, rv };
+                                let st = self.body(ctx);
+                                let mut f = Flat::new(content_w);
+                                f.src(&text, b.range.clone(), SpanState::default());
+                                f.placeholder(b.range.start);
+                                self.place(f, &st, content_w, 0.0, 0.0, &mut lx, true).height
+                            }
+                        };
                         let mut images = std::mem::take(&mut self.block_images);
                         images.sort_unstable();
                         images.dedup();
@@ -698,6 +713,10 @@ impl Engine {
     /// Returns (height, first baseline in block coordinates).
     #[allow(clippy::too_many_arguments)]
     fn layout_block(&mut self, src: &str, b: &Block, x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        #[cfg(test)]
+        if src[b.range.clone()].contains("LAYOUT-PANIC-TEST") {
+            panic!("layout bug (test)");
+        }
         let base = self.theme.base_size;
         let rv = lx.rv;
         match &b.kind {
@@ -2196,6 +2215,27 @@ mod tests {
         e.layout(640.0);
         assert_eq!(image_cmds(&mut e).len(), 1);
         assert!(e.images.next_request().is_none());
+    }
+
+    #[test]
+    fn parser_and_layout_bugs_degrade_to_plain_text() {
+        std::panic::set_hook(Box::new(|_| {}));
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        // A layout bug in one block: that block is shown as its source, the others normally.
+        e.set_text("# H\n\n**a** LAYOUT-PANIC-TEST\n\nb".into());
+        let h = e.layout(600.0);
+        assert!(h > 50.0 && e.placed.len() >= 3);
+        let at = e.text.find("LAYOUT").unwrap();
+        e.set_selection(at, at);
+        assert!(e.caret().is_some(), "the plain block can still be edited");
+        // A parser bug: the whole document as plain paragraphs, still editable.
+        e.set_text("# H\n\nPARSE-PANIC-TEST *x*\n".into());
+        assert!(e.doc.blocks.iter().all(|b| matches!(b.kind, BlockKind::Paragraph(_) | BlockKind::Blank { .. })));
+        e.layout(600.0);
+        e.set_selection(2, 2);
+        e.insert_text("x", None);
+        let _ = std::panic::take_hook();
     }
 
     #[test]

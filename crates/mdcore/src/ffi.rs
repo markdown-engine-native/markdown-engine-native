@@ -62,6 +62,34 @@ fn rect(r: (f32, f32, f32, f32)) -> MdRect {
     MdRect { x: r.0, y: r.1, w: r.2, h: r.3 }
 }
 
+/// Every C entry point runs inside this: a panic (an engine bug) must not cross the C boundary,
+/// where it would abort the host app. The call then returns a neutral value instead (false, 0,
+/// null, nothing), and the engine keeps working with its previous state.
+fn guard<R: FfiDefault>(f: impl FnOnce() -> R) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| R::ffi_default())
+}
+
+trait FfiDefault {
+    fn ffi_default() -> Self;
+}
+
+macro_rules! ffi_default_zero {
+    ($($t:ty),*) => { $(impl FfiDefault for $t { fn ffi_default() -> Self { Default::default() } })* };
+}
+ffi_default_zero!((), bool, u32, u64, i32, i64, usize, f32);
+
+impl<T> FfiDefault for *const T {
+    fn ffi_default() -> Self {
+        std::ptr::null()
+    }
+}
+
+impl<T> FfiDefault for *mut T {
+    fn ffi_default() -> Self {
+        std::ptr::null_mut()
+    }
+}
+
 unsafe fn bytes<'a>(p: *const u8, len: usize) -> &'a [u8] {
     if len == 0 || p.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(p, len) } }
 }
@@ -79,18 +107,22 @@ pub extern "C" fn md_engine_new(dark: bool, base_size: f32) -> *mut Engine {
 /// `e` must come from `md_engine_new` and not be used afterwards.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_engine_free(e: *mut Engine) {
-    if !e.is_null() {
-        drop(unsafe { Box::from_raw(e) });
-    }
+    guard(move || {
+        if !e.is_null() {
+            drop(unsafe { Box::from_raw(e) });
+        }
+    })
 }
 
 /// # Safety
 /// `e` valid; `utf8` points to `len` readable bytes (invalid UTF-8 is replaced).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_text(e: *mut Engine, utf8: *const u8, len: usize) {
-    let e = unsafe { &mut *e };
-    e.set_text(String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned());
-    e.relayout();
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.set_text(String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned());
+        e.relayout();
+    })
 }
 
 /// Replaces the document without laying it out (call md_layout with the right width next).
@@ -99,8 +131,10 @@ pub unsafe extern "C" fn md_set_text(e: *mut Engine, utf8: *const u8, len: usize
 /// Same as `md_set_text`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_text_no_layout(e: *mut Engine, utf8: *const u8, len: usize) {
-    let e = unsafe { &mut *e };
-    e.set_text(String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned());
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.set_text(String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned());
+    })
 }
 
 /// Sets the width that edits and md_set_text lay out at, without laying out now.
@@ -109,7 +143,9 @@ pub unsafe extern "C" fn md_set_text_no_layout(e: *mut Engine, utf8: *const u8, 
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_width(e: *mut Engine, width: f32) {
-    unsafe { &mut *e }.last_width = width.max(0.0);
+    guard(move || {
+        unsafe { &mut *e }.last_width = width.max(0.0);
+    })
 }
 
 /// `n` copies of the text, every line of each later copy made unique (see `sample.rs`), as
@@ -119,10 +155,12 @@ pub unsafe extern "C" fn md_set_width(e: *mut Engine, width: f32) {
 /// Same as `md_set_text`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_text_repeated(e: *mut Engine, utf8: *const u8, len: usize, n: u32) {
-    let e = unsafe { &mut *e };
-    let one = String::from_utf8_lossy(unsafe { bytes(utf8, len) });
-    e.set_text(crate::sample::repeat_varied(&one, n as usize));
-    e.relayout();
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let one = String::from_utf8_lossy(unsafe { bytes(utf8, len) });
+        e.set_text(crate::sample::repeat_varied(&one, n as usize));
+        e.relayout();
+    })
 }
 
 /// The current source text (UTF-8, not NUL-terminated); its length goes to `out_len`.
@@ -131,16 +169,20 @@ pub unsafe extern "C" fn md_set_text_repeated(e: *mut Engine, utf8: *const u8, l
 /// `e` valid, `out_len` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_source(e: *const Engine, out_len: *mut usize) -> *const u8 {
-    let s = unsafe { &*e }.source();
-    unsafe { *out_len = s.len() };
-    s.as_ptr()
+    guard(move || {
+        let s = unsafe { &*e }.source();
+        unsafe { *out_len = s.len() };
+        s.as_ptr()
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_theme(e: *mut Engine, dark: bool, base_size: f32) {
-    unsafe { &mut *e }.set_theme(dark, base_size);
+    guard(move || {
+        unsafe { &mut *e }.set_theme(dark, base_size);
+    })
 }
 
 /// Editing on/off (caret, revealing markers under it) and whether markers are revealed at all.
@@ -149,89 +191,101 @@ pub unsafe extern "C" fn md_set_theme(e: *mut Engine, dark: bool, base_size: f32
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_editable(e: *mut Engine, editable: bool, reveal_markers: bool) {
-    let e = unsafe { &mut *e };
-    e.editable = editable;
-    e.reveal_markers = reveal_markers;
-    e.relayout();
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.editable = editable;
+        e.reveal_markers = reveal_markers;
+        e.relayout();
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_layout(e: *mut Engine, width: f32) -> f32 {
-    unsafe { &mut *e }.layout(width)
+    guard(move || {
+        unsafe { &mut *e }.layout(width)
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_doc_height(e: *const Engine) -> f32 {
-    unsafe { &*e }.doc_height()
+    guard(move || {
+        unsafe { &*e }.doc_height()
+    })
 }
 
 /// # Safety
 /// `e` valid, `out` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_paint(e: *mut Engine, y0: f32, y1: f32, out: *mut MdPaintList) {
-    let e = unsafe { &mut *e };
-    e.paint(y0, y1);
-    let b = &e.paint_buf;
-    unsafe {
-        *out = MdPaintList {
-            cmds: b.cmds.as_ptr(),
-            cmd_count: b.cmds.len(),
-            glyph_ids: b.glyph_ids.as_ptr(),
-            glyph_pos: b.glyph_pos.as_ptr(),
-            glyph_count: b.glyph_ids.len(),
-            path_ops: b.path_ops.as_ptr(),
-            path_count: b.path_ops.len(),
-        };
-    }
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.paint(y0, y1);
+        let b = &e.paint_buf;
+        unsafe {
+            *out = MdPaintList {
+                cmds: b.cmds.as_ptr(),
+                cmd_count: b.cmds.len(),
+                glyph_ids: b.glyph_ids.as_ptr(),
+                glyph_pos: b.glyph_pos.as_ptr(),
+                glyph_count: b.glyph_ids.len(),
+                path_ops: b.path_ops.as_ptr(),
+                path_count: b.path_ops.len(),
+            };
+        }
+    })
 }
 
 /// # Safety
 /// `e` valid, `out` writable. Returns false for an unknown id.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_font(e: *const Engine, id: u32, out: *mut MdFontInfo) -> bool {
-    let e = unsafe { &*e };
-    let Some(f) = e.fonts.get(id) else { return false };
-    let data = f.data.data();
-    unsafe {
-        *out = MdFontInfo {
-            data: data.as_ptr(),
-            len: data.len(),
-            index: f.index,
-            var_count: f.var_tags.len() as u32,
-            var_tags: f.var_tags.as_ptr(),
-            var_values: f.var_values.as_ptr(),
-        };
-    }
-    true
+    guard(move || {
+        let e = unsafe { &*e };
+        let Some(f) = e.fonts.get(id) else { return false };
+        let data = f.data.data();
+        unsafe {
+            *out = MdFontInfo {
+                data: data.as_ptr(),
+                len: data.len(),
+                index: f.index,
+                var_count: f.var_tags.len() as u32,
+                var_tags: f.var_tags.as_ptr(),
+                var_values: f.var_values.as_ptr(),
+            };
+        }
+        true
+    })
 }
 
 /// # Safety
 /// `e` valid, `out` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_stats(e: *const Engine, out: *mut MdStats) {
-    let e = unsafe { &*e };
-    let s = &e.stats;
-    unsafe {
-        *out = MdStats {
-            init_ms: s.init_ms,
-            parse_ms: s.parse_ms,
-            layout_ms: s.layout_ms,
-            paint_ms: s.paint_ms,
-            blocks: s.blocks,
-            blocks_reused: s.blocks_reused,
-            paras_shaped: s.paras_shaped,
-            paras_rebroken: s.paras_rebroken,
-            maths_typeset: s.maths_typeset,
-            cmds: s.cmds,
-            glyphs: s.glyphs,
-            chars: s.chars,
-            fonts: e.fonts.entries().len() as u32,
-        };
-    }
+    guard(move || {
+        let e = unsafe { &*e };
+        let s = &e.stats;
+        unsafe {
+            *out = MdStats {
+                init_ms: s.init_ms,
+                parse_ms: s.parse_ms,
+                layout_ms: s.layout_ms,
+                paint_ms: s.paint_ms,
+                blocks: s.blocks,
+                blocks_reused: s.blocks_reused,
+                paras_shaped: s.paras_shaped,
+                paras_rebroken: s.paras_rebroken,
+                maths_typeset: s.maths_typeset,
+                cmds: s.cmds,
+                glyphs: s.glyphs,
+                chars: s.chars,
+                fonts: e.fonts.entries().len() as u32,
+            };
+        }
+    })
 }
 
 /// Increases with every change of the text (edits, undo, composition).
@@ -240,14 +294,18 @@ pub unsafe extern "C" fn md_stats(e: *const Engine, out: *mut MdStats) {
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_revision(e: *const Engine) -> u64 {
-    unsafe { &*e }.revision
+    guard(move || {
+        unsafe { &*e }.revision
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_background(e: *const Engine) -> u32 {
-    unsafe { &*e }.theme.bg
+    guard(move || {
+        unsafe { &*e }.theme.bg
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -260,9 +318,11 @@ pub unsafe extern "C" fn md_background(e: *const Engine) -> u32 {
 /// `e` valid; `utf8` points to `len` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_insert_text(e: *mut Engine, utf8: *const u8, len: usize, repl_start: i64, repl_len: i64) {
-    let e = unsafe { &mut *e };
-    let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    e.insert_text(&s, repl(repl_start, repl_len));
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        e.insert_text(&s, repl(repl_start, repl_len));
+    })
 }
 
 /// The input method's in-progress text; `sel_*` is the selection inside it.
@@ -279,57 +339,69 @@ pub unsafe extern "C" fn md_set_marked_text(
     repl_start: i64,
     repl_len: i64,
 ) {
-    let e = unsafe { &mut *e };
-    let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    e.set_marked_text(&s, (sel_start as usize, sel_len as usize), repl(repl_start, repl_len));
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        e.set_marked_text(&s, (sel_start as usize, sel_len as usize), repl(repl_start, repl_len));
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_unmark_text(e: *mut Engine) {
-    unsafe { &mut *e }.unmark_text();
+    guard(move || {
+        unsafe { &mut *e }.unmark_text();
+    })
 }
 
 /// # Safety
 /// `e` valid, outputs writable. Returns false when there is no marked text.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_marked_range(e: *const Engine, start: *mut u32, len: *mut u32) -> bool {
-    match unsafe { &*e }.marked_range_u16() {
-        Some((s, l)) => {
-            unsafe {
-                *start = s as u32;
-                *len = l as u32;
+    guard(move || {
+        match unsafe { &*e }.marked_range_u16() {
+            Some((s, l)) => {
+                unsafe {
+                    *start = s as u32;
+                    *len = l as u32;
+                }
+                true
             }
-            true
+            None => false,
         }
-        None => false,
-    }
+    })
 }
 
 /// # Safety
 /// `e` valid, outputs writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_selected_range(e: *const Engine, start: *mut u32, len: *mut u32) {
-    let (s, l) = unsafe { &*e }.selected_range_u16();
-    unsafe {
-        *start = s as u32;
-        *len = l as u32;
-    }
+    guard(move || {
+        let (s, l) = unsafe { &*e }.selected_range_u16();
+        unsafe {
+            *start = s as u32;
+            *len = l as u32;
+        }
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_selected_range(e: *mut Engine, start: u32, len: u32) {
-    unsafe { &mut *e }.set_selected_range_u16(start as usize, len as usize);
+    guard(move || {
+        unsafe { &mut *e }.set_selected_range_u16(start as usize, len as usize);
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_length_u16(e: *const Engine) -> u32 {
-    crate::text::len_u16(unsafe { &*e }.source()) as u32
+    guard(move || {
+        crate::text::len_u16(unsafe { &*e }.source()) as u32
+    })
 }
 
 /// UTF-8 bytes of a UTF-16 range of the source; the UTF-16 range actually returned goes to
@@ -346,17 +418,19 @@ pub unsafe extern "C" fn md_substring(
     actual_start: *mut u32,
     actual_len: *mut u32,
 ) -> *const u8 {
-    let e = unsafe { &*e };
-    let r = e.range_u8(start as usize, len as usize);
-    let s = e.source();
-    let a = crate::text::u8_to_u16(s, r.start);
-    let b = crate::text::u8_to_u16(s, r.end);
-    unsafe {
-        *out_len = r.len();
-        *actual_start = a as u32;
-        *actual_len = (b - a) as u32;
-    }
-    s[r].as_ptr()
+    guard(move || {
+        let e = unsafe { &*e };
+        let r = e.range_u8(start as usize, len as usize);
+        let s = e.source();
+        let a = crate::text::u8_to_u16(s, r.start);
+        let b = crate::text::u8_to_u16(s, r.end);
+        unsafe {
+            *out_len = r.len();
+            *actual_start = a as u32;
+            *actual_len = (b - a) as u32;
+        }
+        s[r].as_ptr()
+    })
 }
 
 /// First rectangle (document coordinates) of a UTF-16 range; the caret rectangle when empty.
@@ -365,13 +439,15 @@ pub unsafe extern "C" fn md_substring(
 /// `e` valid, `out` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_first_rect(e: *mut Engine, start: u32, len: u32, out: *mut MdRect) -> bool {
-    match unsafe { &mut *e }.first_rect_u16(start as usize, len as usize) {
-        Some(r) => {
-            unsafe { *out = rect(r) };
-            true
+    guard(move || {
+        match unsafe { &mut *e }.first_rect_u16(start as usize, len as usize) {
+            Some(r) => {
+                unsafe { *out = rect(r) };
+                true
+            }
+            None => false,
         }
-        None => false,
-    }
+    })
 }
 
 /// UTF-16 index under a document point.
@@ -380,7 +456,9 @@ pub unsafe extern "C" fn md_first_rect(e: *mut Engine, start: u32, len: u32, out
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_index_at(e: *mut Engine, x: f32, y: f32) -> u32 {
-    unsafe { &mut *e }.index_at_u16(x, y) as u32
+    guard(move || {
+        unsafe { &mut *e }.index_at_u16(x, y) as u32
+    })
 }
 
 /// Caret rectangle (document coordinates) at the selection's focus.
@@ -389,13 +467,15 @@ pub unsafe extern "C" fn md_index_at(e: *mut Engine, x: f32, y: f32) -> u32 {
 /// `e` valid, `out` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_caret_rect(e: *mut Engine, out: *mut MdRect) -> bool {
-    match unsafe { &mut *e }.caret() {
-        Some(r) => {
-            unsafe { *out = rect(r) };
-            true
+    guard(move || {
+        match unsafe { &mut *e }.caret() {
+            Some(r) => {
+                unsafe { *out = rect(r) };
+                true
+            }
+            None => false,
         }
-        None => false,
-    }
+    })
 }
 
 /// A movement / editing command (`MD_CMD_*`, OR `MD_EXTEND` to extend the selection).
@@ -404,7 +484,9 @@ pub unsafe extern "C" fn md_caret_rect(e: *mut Engine, out: *mut MdRect) -> bool
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_command(e: *mut Engine, code: u32) {
-    unsafe { &mut *e }.command(code);
+    guard(move || {
+        unsafe { &mut *e }.command(code);
+    })
 }
 
 /// Mouse: `phase` 0 = down (with click count and Shift), 1 = drag.
@@ -413,47 +495,59 @@ pub unsafe extern "C" fn md_command(e: *mut Engine, code: u32) {
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_mouse(e: *mut Engine, phase: u32, x: f32, y: f32, clicks: u32, shift: bool) {
-    let e = unsafe { &mut *e };
-    if phase == 0 {
-        e.mouse_down(x, y, clicks, shift);
-    } else {
-        e.mouse_drag(x, y);
-    }
+    guard(move || {
+        let e = unsafe { &mut *e };
+        if phase == 0 {
+            e.mouse_down(x, y, clicks, shift);
+        } else {
+            e.mouse_drag(x, y);
+        }
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_undo(e: *mut Engine) -> bool {
-    unsafe { &mut *e }.undo()
+    guard(move || {
+        unsafe { &mut *e }.undo()
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_redo(e: *mut Engine) -> bool {
-    unsafe { &mut *e }.redo()
+    guard(move || {
+        unsafe { &mut *e }.redo()
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_can_undo(e: *const Engine) -> bool {
-    unsafe { &*e }.can_undo()
+    guard(move || {
+        unsafe { &*e }.can_undo()
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_can_redo(e: *const Engine) -> bool {
-    unsafe { &*e }.can_redo()
+    guard(move || {
+        unsafe { &*e }.can_redo()
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_auto_pair(e: *mut Engine, on: bool) {
-    unsafe { &mut *e }.auto_pair = on;
+    guard(move || {
+        unsafe { &mut *e }.auto_pair = on;
+    })
 }
 
 /// Cell holding the caret: row (0 = header), column, and the table's rows / columns.
@@ -462,18 +556,20 @@ pub unsafe extern "C" fn md_set_auto_pair(e: *mut Engine, on: bool) {
 /// `e` valid, outputs writable. False when the caret is not in a table.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_table_state(e: *const Engine, row: *mut u32, col: *mut u32, rows: *mut u32, cols: *mut u32) -> bool {
-    match unsafe { &*e }.table_state() {
-        Some((r, c, nr, nc)) => {
-            unsafe {
-                *row = r as u32;
-                *col = c as u32;
-                *rows = nr as u32;
-                *cols = nc as u32;
+    guard(move || {
+        match unsafe { &*e }.table_state() {
+            Some((r, c, nr, nc)) => {
+                unsafe {
+                    *row = r as u32;
+                    *col = c as u32;
+                    *rows = nr as u32;
+                    *cols = nc as u32;
+                }
+                true
             }
-            true
+            None => false,
         }
-        None => false,
-    }
+    })
 }
 
 /// `MD_TABLE_*` operation on the table holding the caret.
@@ -482,7 +578,9 @@ pub unsafe extern "C" fn md_table_state(e: *const Engine, row: *mut u32, col: *m
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_table_op(e: *mut Engine, op: u32) -> bool {
-    unsafe { &mut *e }.table_op(op)
+    guard(move || {
+        unsafe { &mut *e }.table_op(op)
+    })
 }
 
 /// Starts (or updates) a search; returns the number of matches. An empty query ends it.
@@ -491,16 +589,20 @@ pub unsafe extern "C" fn md_table_op(e: *mut Engine, op: u32) -> bool {
 /// `e` valid; `utf8` points to `len` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_find(e: *mut Engine, utf8: *const u8, len: usize, case_sensitive: bool) -> u32 {
-    let e = unsafe { &mut *e };
-    let q = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    e.find(&q, case_sensitive) as u32
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let q = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        e.find(&q, case_sensitive) as u32
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_find_next(e: *mut Engine, backwards: bool) -> bool {
-    unsafe { &mut *e }.find_next(backwards)
+    guard(move || {
+        unsafe { &mut *e }.find_next(backwards)
+    })
 }
 
 /// Number of matches and the index of the selected one (-1 if none is selected).
@@ -509,11 +611,13 @@ pub unsafe extern "C" fn md_find_next(e: *mut Engine, backwards: bool) -> bool {
 /// `e` valid, outputs writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_find_status(e: *const Engine, count: *mut u32, current: *mut i32) {
-    let (n, cur) = unsafe { &*e }.find_status();
-    unsafe {
-        *count = n as u32;
-        *current = cur.map_or(-1, |c| c as i32);
-    }
+    guard(move || {
+        let (n, cur) = unsafe { &*e }.find_status();
+        unsafe {
+            *count = n as u32;
+            *current = cur.map_or(-1, |c| c as i32);
+        }
+    })
 }
 
 /// Replaces the selected match (`all` = false, then selects the next) or every match.
@@ -522,16 +626,20 @@ pub unsafe extern "C" fn md_find_status(e: *const Engine, count: *mut u32, curre
 /// `e` valid; `utf8` points to `len` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_replace(e: *mut Engine, utf8: *const u8, len: usize, all: bool) -> u32 {
-    let e = unsafe { &mut *e };
-    let with = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    e.replace_found(&with, all) as u32
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let with = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        e.replace_found(&with, all) as u32
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_find_clear(e: *mut Engine) {
-    unsafe { &mut *e }.clear_find();
+    guard(move || {
+        unsafe { &mut *e }.clear_find();
+    })
 }
 
 /// Plain-prose ranges (UTF-16 start, length pairs) in the rows `y0..y1`, for spell checking.
@@ -541,20 +649,22 @@ pub unsafe extern "C" fn md_find_clear(e: *mut Engine) {
 /// `e` valid; `out` has room for `2 * cap` values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_prose_ranges(e: *const Engine, y0: f32, y1: f32, out: *mut u32, cap: usize) -> usize {
-    let e = unsafe { &*e };
-    let ranges = e.prose_ranges(y0, y1);
-    let mut pos: Vec<usize> = ranges.iter().flat_map(|r| [r.start, r.end]).collect();
-    pos.sort_unstable();
-    let u16s = crate::text::u8_to_u16_sorted(e.source(), &pos);
-    let lookup = |p: usize| u16s[pos.binary_search(&p).unwrap_or(0)];
-    for (k, r) in ranges.iter().take(cap).enumerate() {
-        let (a, b) = (lookup(r.start), lookup(r.end));
-        unsafe {
-            *out.add(2 * k) = a as u32;
-            *out.add(2 * k + 1) = (b - a) as u32;
+    guard(move || {
+        let e = unsafe { &*e };
+        let ranges = e.prose_ranges(y0, y1);
+        let mut pos: Vec<usize> = ranges.iter().flat_map(|r| [r.start, r.end]).collect();
+        pos.sort_unstable();
+        let u16s = crate::text::u8_to_u16_sorted(e.source(), &pos);
+        let lookup = |p: usize| u16s[pos.binary_search(&p).unwrap_or(0)];
+        for (k, r) in ranges.iter().take(cap).enumerate() {
+            let (a, b) = (lookup(r.start), lookup(r.end));
+            unsafe {
+                *out.add(2 * k) = a as u32;
+                *out.add(2 * k + 1) = (b - a) as u32;
+            }
         }
-    }
-    ranges.len()
+        ranges.len()
+    })
 }
 
 /// Rectangles (document coordinates) covering a UTF-16 range; at most `cap` are written.
@@ -563,13 +673,15 @@ pub unsafe extern "C" fn md_prose_ranges(e: *const Engine, y0: f32, y1: f32, out
 /// `e` valid; `out` has room for `cap` rectangles.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_range_rects(e: *mut Engine, start: u32, len: u32, out: *mut MdRect, cap: usize) -> usize {
-    let e = unsafe { &mut *e };
-    let r = e.range_u8(start as usize, len as usize);
-    let rects = e.range_rects(r.start, r.end, f32::MIN, f32::MAX);
-    for (k, x) in rects.iter().take(cap).enumerate() {
-        unsafe { *out.add(k) = rect(*x) };
-    }
-    rects.len().min(cap)
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let r = e.range_u8(start as usize, len as usize);
+        let rects = e.range_rects(r.start, r.end, f32::MIN, f32::MAX);
+        for (k, x) in rects.iter().take(cap).enumerate() {
+            unsafe { *out.add(k) = rect(*x) };
+        }
+        rects.len().min(cap)
+    })
 }
 
 /// The selected source text (Markdown), for copy.
@@ -578,9 +690,11 @@ pub unsafe extern "C" fn md_range_rects(e: *mut Engine, start: u32, len: u32, ou
 /// `e` valid, `out_len` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_selected_text(e: *const Engine, out_len: *mut usize) -> *const u8 {
-    let s = unsafe { &*e }.selected_text();
-    unsafe { *out_len = s.len() };
-    s.as_ptr()
+    guard(move || {
+        let s = unsafe { &*e }.selected_text();
+        unsafe { *out_len = s.len() };
+        s.as_ptr()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -594,16 +708,18 @@ pub unsafe extern "C" fn md_selected_text(e: *const Engine, out_len: *mut usize)
 /// `e` valid, `url`/`url_len` writable. The pointer stays valid until the next call on `e`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_image_next_request(e: *mut Engine, url: *mut *const u8, url_len: *mut usize) -> u32 {
-    match unsafe { &mut *e }.images.next_request() {
-        Some((id, u)) => {
-            unsafe {
-                *url = u.as_ptr();
-                *url_len = u.len();
+    guard(move || {
+        match unsafe { &mut *e }.images.next_request() {
+            Some((id, u)) => {
+                unsafe {
+                    *url = u.as_ptr();
+                    *url_len = u.len();
+                }
+                id + 1
             }
-            id + 1
+            None => 0,
         }
-        None => 0,
-    }
+    })
 }
 
 /// The source of image `id` as written. False for an unknown id.
@@ -612,16 +728,18 @@ pub unsafe extern "C" fn md_image_next_request(e: *mut Engine, url: *mut *const 
 /// `e` valid, `url`/`url_len` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_image_url(e: *const Engine, id: u32, url: *mut *const u8, url_len: *mut usize) -> bool {
-    match unsafe { &*e }.images.url(id) {
-        Some(u) => {
-            unsafe {
-                *url = u.as_ptr();
-                *url_len = u.len();
+    guard(move || {
+        match unsafe { &*e }.images.url(id) {
+            Some(u) => {
+                unsafe {
+                    *url = u.as_ptr();
+                    *url_len = u.len();
+                }
+                true
             }
-            true
+            None => false,
         }
-        None => false,
-    }
+    })
 }
 
 /// The host's answer for image `id`: natural size in pixels, or 0 × 0 when it cannot be loaded.
@@ -631,7 +749,9 @@ pub unsafe extern "C" fn md_image_url(e: *const Engine, id: u32, url: *mut *cons
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_image_set_size(e: *mut Engine, id: u32, width: f32, height: f32) {
-    unsafe { &mut *e }.images.set_size(id, width, height);
+    guard(move || {
+        unsafe { &mut *e }.images.set_size(id, width, height);
+    })
 }
 
 /// Forgets every image source (call when another document is opened: relative paths change
@@ -641,7 +761,9 @@ pub unsafe extern "C" fn md_image_set_size(e: *mut Engine, id: u32, width: f32, 
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_image_reset(e: *mut Engine) {
-    unsafe { &mut *e }.images.reset();
+    guard(move || {
+        unsafe { &mut *e }.images.reset();
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -665,19 +787,21 @@ pub unsafe extern "C" fn md_link_at(
     start: *mut u32,
     len: *mut u32,
 ) -> bool {
-    let e = unsafe { &mut *e };
-    let Some(hit) = e.link_at(x, y) else { return false };
-    let a = crate::text::u8_to_u16(e.source(), hit.range.start);
-    let b = crate::text::u8_to_u16(e.source(), hit.range.end);
-    e.scratch = hit.target;
-    unsafe {
-        *kind = hit.kind as u32;
-        *target = e.scratch.as_ptr();
-        *target_len = e.scratch.len();
-        *start = a as u32;
-        *len = (b - a) as u32;
-    }
-    true
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let Some(hit) = e.link_at(x, y) else { return false };
+        let a = crate::text::u8_to_u16(e.source(), hit.range.start);
+        let b = crate::text::u8_to_u16(e.source(), hit.range.end);
+        e.scratch = hit.target;
+        unsafe {
+            *kind = hit.kind as u32;
+            *target = e.scratch.as_ptr();
+            *target_len = e.scratch.len();
+            *start = a as u32;
+            *len = (b - a) as u32;
+        }
+        true
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -691,9 +815,11 @@ pub unsafe extern "C" fn md_link_at(
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_outline(e: *mut Engine) -> u32 {
-    let e = unsafe { &mut *e };
-    e.outline_cache = e.outline();
-    e.outline_cache.len() as u32
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.outline_cache = e.outline();
+        e.outline_cache.len() as u32
+    })
 }
 
 /// Heading `i` of the last md_outline: level 1–6, its text (markers removed; UTF-8, not
@@ -703,15 +829,17 @@ pub unsafe extern "C" fn md_outline(e: *mut Engine) -> u32 {
 /// `e` valid; out pointers writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_outline_item(e: *const Engine, i: u32, level: *mut u32, text: *mut *const u8, text_len: *mut usize, start: *mut u32) -> bool {
-    let e = unsafe { &*e };
-    let Some(h) = e.outline_cache.get(i as usize) else { return false };
-    unsafe {
-        *level = h.level as u32;
-        *text = h.text.as_ptr();
-        *text_len = h.text.len();
-        *start = crate::text::u8_to_u16(e.source(), h.range.start) as u32;
-    }
-    true
+    guard(move || {
+        let e = unsafe { &*e };
+        let Some(h) = e.outline_cache.get(i as usize) else { return false };
+        unsafe {
+            *level = h.level as u32;
+            *text = h.text.as_ptr();
+            *text_len = h.text.len();
+            *start = crate::text::u8_to_u16(e.source(), h.range.start) as u32;
+        }
+        true
+    })
 }
 
 /// The heading a `#fragment` points to (heading text as Obsidian writes it, or a GitHub-style
@@ -721,11 +849,13 @@ pub unsafe extern "C" fn md_outline_item(e: *const Engine, i: u32, level: *mut u
 /// `e` valid; `utf8` readable for `len` bytes; `start` writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_find_heading(e: *const Engine, utf8: *const u8, len: usize, start: *mut u32) -> bool {
-    let e = unsafe { &*e };
-    let frag = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    let Some(h) = e.find_heading(&frag) else { return false };
-    unsafe { *start = crate::text::u8_to_u16(e.source(), h.range.start) as u32 };
-    true
+    guard(move || {
+        let e = unsafe { &*e };
+        let frag = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        let Some(h) = e.find_heading(&frag) else { return false };
+        unsafe { *start = crate::text::u8_to_u16(e.source(), h.range.start) as u32 };
+        true
+    })
 }
 
 /// Top of UTF-16 position `pos` in document coordinates (to scroll a heading into view).
@@ -734,9 +864,11 @@ pub unsafe extern "C" fn md_find_heading(e: *const Engine, utf8: *const u8, len:
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_y_of(e: *mut Engine, pos: u32) -> f32 {
-    let e = unsafe { &mut *e };
-    let p = crate::text::u16_to_u8(e.source(), pos as usize);
-    e.y_of(p)
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let p = crate::text::u16_to_u8(e.source(), pos as usize);
+        e.y_of(p)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -749,8 +881,10 @@ pub unsafe extern "C" fn md_y_of(e: *mut Engine, pos: u32) -> f32 {
 /// `e` valid; `utf8` readable for `len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_custom_register(e: *mut Engine, utf8: *const u8, len: usize) {
-    let lang = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    unsafe { &mut *e }.customs.register(lang.trim());
+    guard(move || {
+        let lang = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        unsafe { &mut *e }.customs.register(lang.trim());
+    })
 }
 
 /// Unregisters every custom language (they become code blocks again).
@@ -759,7 +893,9 @@ pub unsafe extern "C" fn md_custom_register(e: *mut Engine, utf8: *const u8, len
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_custom_clear(e: *mut Engine) {
-    unsafe { &mut *e }.customs.unregister_all();
+    guard(move || {
+        unsafe { &mut *e }.customs.unregister_all();
+    })
 }
 
 /// The next custom block to measure: its id, language, source (body lines, no fences) and the
@@ -778,17 +914,19 @@ pub unsafe extern "C" fn md_custom_next_request(
     source_len: *mut usize,
     width: *mut f32,
 ) -> bool {
-    let e = unsafe { &mut *e };
-    let Some((i, entry)) = e.customs.next_request() else { return false };
-    unsafe {
-        *id = i;
-        *lang = entry.lang.as_ptr();
-        *lang_len = entry.lang.len();
-        *source = entry.source.as_ptr();
-        *source_len = entry.source.len();
-        *width = entry.width;
-    }
-    true
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let Some((i, entry)) = e.customs.next_request() else { return false };
+        unsafe {
+            *id = i;
+            *lang = entry.lang.as_ptr();
+            *lang_len = entry.lang.len();
+            *source = entry.source.as_ptr();
+            *source_len = entry.source.len();
+            *width = entry.width;
+        }
+        true
+    })
 }
 
 /// Language and source of custom block `id`.
@@ -804,14 +942,16 @@ pub unsafe extern "C" fn md_custom_info(
     source: *mut *const u8,
     source_len: *mut usize,
 ) -> bool {
-    let Some(entry) = unsafe { &*e }.customs.get(id) else { return false };
-    unsafe {
-        *lang = entry.lang.as_ptr();
-        *lang_len = entry.lang.len();
-        *source = entry.source.as_ptr();
-        *source_len = entry.source.len();
-    }
-    true
+    guard(move || {
+        let Some(entry) = unsafe { &*e }.customs.get(id) else { return false };
+        unsafe {
+            *lang = entry.lang.as_ptr();
+            *lang_len = entry.lang.len();
+            *source = entry.source.as_ptr();
+            *source_len = entry.source.len();
+        }
+        true
+    })
 }
 
 /// The host's measurement of custom block `id` at the width it was asked for.
@@ -820,7 +960,9 @@ pub unsafe extern "C" fn md_custom_info(
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_custom_set_height(e: *mut Engine, id: u32, height: f32) {
-    unsafe { &mut *e }.customs.set_height(id, height);
+    guard(move || {
+        unsafe { &mut *e }.customs.set_height(id, height);
+    })
 }
 
 #[repr(C)]
@@ -842,16 +984,18 @@ pub struct MdCustomFrame {
 /// `e` valid; `out` writable for `cap` frames (may be null when `cap` is 0).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_custom_frames(e: *const Engine, out: *mut MdCustomFrame, cap: usize) -> usize {
-    let e = unsafe { &*e };
-    let frames = e.custom_frames();
-    let pos: Vec<usize> = frames.iter().map(|f| f.src).collect();
-    let u16s = crate::text::u8_to_u16_sorted(e.source(), &pos);
-    for (k, f) in frames.iter().enumerate().take(cap) {
-        unsafe {
-            *out.add(k) = MdCustomFrame { id: f.id, source_start: u16s[k] as u32, x: f.x, y: f.y, w: f.w, h: f.h };
+    guard(move || {
+        let e = unsafe { &*e };
+        let frames = e.custom_frames();
+        let pos: Vec<usize> = frames.iter().map(|f| f.src).collect();
+        let u16s = crate::text::u8_to_u16_sorted(e.source(), &pos);
+        for (k, f) in frames.iter().enumerate().take(cap) {
+            unsafe {
+                *out.add(k) = MdCustomFrame { id: f.id, source_start: u16s[k] as u32, x: f.x, y: f.y, w: f.w, h: f.h };
+            }
         }
-    }
-    frames.len()
+        frames.len()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -865,16 +1009,18 @@ pub unsafe extern "C" fn md_custom_frames(e: *const Engine, out: *mut MdCustomFr
 /// `e` valid; out pointers writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_wiki_next_request(e: *mut Engine, target: *mut *const u8, target_len: *mut usize) -> u32 {
-    match unsafe { &mut *e }.wikis.next_request() {
-        Some((id, t)) => {
-            unsafe {
-                *target = t.as_ptr();
-                *target_len = t.len();
+    guard(move || {
+        match unsafe { &mut *e }.wikis.next_request() {
+            Some((id, t)) => {
+                unsafe {
+                    *target = t.as_ptr();
+                    *target_len = t.len();
+                }
+                id + 1
             }
-            id + 1
+            None => 0,
         }
-        None => 0,
-    }
+    })
 }
 
 /// The host's answer for target `id`: whether it exists (missing targets are drawn grey), the
@@ -893,9 +1039,11 @@ pub unsafe extern "C" fn md_wiki_set(
     tooltip: *const u8,
     tooltip_len: usize,
 ) {
-    let d = String::from_utf8_lossy(unsafe { bytes(display, display_len) }).into_owned();
-    let t = String::from_utf8_lossy(unsafe { bytes(tooltip, tooltip_len) }).into_owned();
-    unsafe { &mut *e }.wikis.set(id, exists, &d, &t);
+    guard(move || {
+        let d = String::from_utf8_lossy(unsafe { bytes(display, display_len) }).into_owned();
+        let t = String::from_utf8_lossy(unsafe { bytes(tooltip, tooltip_len) }).into_owned();
+        unsafe { &mut *e }.wikis.set(id, exists, &d, &t);
+    })
 }
 
 /// The hover text the host gave for a target (as md_link_at returns it). False when none.
@@ -904,18 +1052,20 @@ pub unsafe extern "C" fn md_wiki_set(
 /// `e` valid; `utf8` readable; out pointers writable. Valid until the next call on `e`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_wiki_tooltip(e: *const Engine, utf8: *const u8, len: usize, out: *mut *const u8, out_len: *mut usize) -> bool {
-    let e = unsafe { &*e };
-    let target = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    match e.wikis.by_target(&target) {
-        Some(crate::wiki::WikiState::Resolved { tooltip: Some(t), .. }) => {
-            unsafe {
-                *out = t.as_ptr();
-                *out_len = t.len();
+    guard(move || {
+        let e = unsafe { &*e };
+        let target = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        match e.wikis.by_target(&target) {
+            Some(crate::wiki::WikiState::Resolved { tooltip: Some(t), .. }) => {
+                unsafe {
+                    *out = t.as_ptr();
+                    *out_len = t.len();
+                }
+                true
             }
-            true
+            _ => false,
         }
-        _ => false,
-    }
+    })
 }
 
 /// Forgets every answer: all targets are asked again at the next layout (notes were created,
@@ -925,7 +1075,9 @@ pub unsafe extern "C" fn md_wiki_tooltip(e: *const Engine, utf8: *const u8, len:
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_wiki_reset(e: *mut Engine) {
-    unsafe { &mut *e }.wikis.reset();
+    guard(move || {
+        unsafe { &mut *e }.wikis.reset();
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -943,23 +1095,25 @@ thread_local! {
 /// `utf8` readable for `len` bytes; `err` / `err_len` writable or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_math_check(utf8: *const u8, len: usize, display: bool, err: *mut *const u8, err_len: *mut usize) -> bool {
-    let tex = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    match crate::math::check(&tex, display) {
-        Ok(()) => true,
-        Err(msg) => {
-            MATH_ERROR.with(|m| {
-                let mut m = m.borrow_mut();
-                *m = msg;
-                if !err.is_null() && !err_len.is_null() {
-                    unsafe {
-                        *err = m.as_ptr();
-                        *err_len = m.len();
+    guard(move || {
+        let tex = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        match crate::math::check(&tex, display) {
+            Ok(()) => true,
+            Err(msg) => {
+                MATH_ERROR.with(|m| {
+                    let mut m = m.borrow_mut();
+                    *m = msg;
+                    if !err.is_null() && !err_len.is_null() {
+                        unsafe {
+                            *err = m.as_ptr();
+                            *err_len = m.len();
+                        }
                     }
-                }
-            });
-            false
+                });
+                false
+            }
         }
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -975,7 +1129,9 @@ pub unsafe extern "C" fn md_math_check(utf8: *const u8, len: usize, display: boo
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_page(e: *mut Engine, top: f32, left: f32, bottom: f32, right: f32, max_width: f32) {
-    unsafe { &mut *e }.page = crate::layout::Page { top, left, bottom, right, max_width };
+    guard(move || {
+        unsafe { &mut *e }.page = crate::layout::Page { top, left, bottom, right, max_width };
+    })
 }
 
 /// Left edge of the text column in document coordinates (after the last md_layout).
@@ -984,7 +1140,9 @@ pub unsafe extern "C" fn md_set_page(e: *mut Engine, top: f32, left: f32, bottom
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_content_x(e: *const Engine) -> f32 {
-    unsafe { &*e }.content_x
+    guard(move || {
+        unsafe { &*e }.content_x
+    })
 }
 
 /// Frees the layout caches of an engine that is off screen (text, selection, undo and host
@@ -994,7 +1152,9 @@ pub unsafe extern "C" fn md_content_x(e: *const Engine) -> f32 {
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_purge_caches(e: *mut Engine) {
-    unsafe { &mut *e }.purge_caches();
+    guard(move || {
+        unsafe { &mut *e }.purge_caches();
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1005,21 +1165,27 @@ pub unsafe extern "C" fn md_purge_caches(e: *mut Engine) {
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_theme_set_color(e: *mut Engine, key: u32, rgba: u32) {
-    unsafe { &mut *e }.set_theme_color(key, rgba);
+    guard(move || {
+        unsafe { &mut *e }.set_theme_color(key, rgba);
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_theme_set_value(e: *mut Engine, key: u32, value: f32) {
-    unsafe { &mut *e }.set_theme_value(key, value);
+    guard(move || {
+        unsafe { &mut *e }.set_theme_value(key, value);
+    })
 }
 
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_theme_reset(e: *mut Engine) {
-    unsafe { &mut *e }.reset_theme_overrides();
+    guard(move || {
+        unsafe { &mut *e }.reset_theme_overrides();
+    })
 }
 
 /// Alignment of the caret's column, as the matching MD_TABLE_ALIGN_* code; 0 outside a table.
@@ -1028,7 +1194,9 @@ pub unsafe extern "C" fn md_theme_reset(e: *mut Engine) {
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_table_align(e: *const Engine) -> u32 {
-    unsafe { &*e }.table_align().unwrap_or(0)
+    guard(move || {
+        unsafe { &*e }.table_align().unwrap_or(0)
+    })
 }
 
 thread_local! {
@@ -1043,15 +1211,17 @@ thread_local! {
 /// `utf8` readable for `len` bytes; out pointers writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_to_html(utf8: *const u8, len: usize, out: *mut *const u8, out_len: *mut usize) {
-    let src = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    HTML_OUT.with(|h| {
-        let mut h = h.borrow_mut();
-        *h = crate::html::to_html(&src);
-        unsafe {
-            *out = h.as_ptr();
-            *out_len = h.len();
-        }
-    });
+    guard(move || {
+        let src = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        HTML_OUT.with(|h| {
+            let mut h = h.borrow_mut();
+            *h = crate::html::to_html(&src);
+            unsafe {
+                *out = h.as_ptr();
+                *out_len = h.len();
+            }
+        });
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1065,11 +1235,13 @@ pub unsafe extern "C" fn md_to_html(utf8: *const u8, len: usize, out: *mut *cons
 /// `e` valid; `utf8` readable for `len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_replace_range(e: *mut Engine, start: u32, range_len: u32, utf8: *const u8, len: usize) {
-    let e = unsafe { &mut *e };
-    let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    let a = crate::text::u16_to_u8(e.source(), start as usize);
-    let b = crate::text::u16_to_u8(e.source(), (start + range_len) as usize);
-    e.replace_range(a..b, &s);
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        let a = crate::text::u16_to_u8(e.source(), start as usize);
+        let b = crate::text::u16_to_u8(e.source(), (start + range_len) as usize);
+        e.replace_range(a..b, &s);
+    })
 }
 
 /// A custom block's view writes its source back (body lines, no fences) as one undo step.
@@ -1079,9 +1251,11 @@ pub unsafe extern "C" fn md_replace_range(e: *mut Engine, start: u32, range_len:
 /// `e` valid; `utf8` readable for `len` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_custom_replace_source(e: *mut Engine, id: u32, utf8: *const u8, len: usize) -> bool {
-    let e = unsafe { &mut *e };
-    let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-    e.replace_custom_source(id, &s)
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        e.replace_custom_source(id, &s)
+    })
 }
 
 #[repr(C)]
@@ -1100,15 +1274,30 @@ pub struct MdHighlight {
 /// `e` valid; `ranges` readable for `count` items (may be null when count is 0).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_highlights(e: *mut Engine, ranges: *const MdHighlight, count: usize) {
-    let e = unsafe { &mut *e };
-    let items = if count == 0 || ranges.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(ranges, count) } };
-    let src = e.source().to_string();
-    e.underlays = items
-        .iter()
-        .map(|h| {
-            let a = crate::text::u16_to_u8(&src, h.start as usize);
-            let b = crate::text::u16_to_u8(&src, (h.start + h.len) as usize);
-            (a..b, h.color)
-        })
-        .collect();
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let items = if count == 0 || ranges.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(ranges, count) } };
+        let src = e.source().to_string();
+        e.underlays = items
+            .iter()
+            .map(|h| {
+                let a = crate::text::u16_to_u8(&src, h.start as usize);
+                let b = crate::text::u16_to_u8(&src, (h.start + h.len) as usize);
+                (a..b, h.color)
+            })
+            .collect();
+    })
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_panic_becomes_a_neutral_value() {
+        std::panic::set_hook(Box::new(|_| {}));
+        assert_eq!(super::guard(|| -> u32 { panic!("engine bug") }), 0);
+        assert!(!super::guard(|| -> bool { panic!("engine bug") }));
+        assert!(super::guard(|| -> *const u8 { panic!("engine bug") }).is_null());
+        let _ = std::panic::take_hook();
+    }
+}
+

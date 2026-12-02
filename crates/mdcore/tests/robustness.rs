@@ -1,0 +1,91 @@
+//! Random text made of Markdown markers mixed with Chinese, full-width punctuation and emoji:
+//! parsing, layout and editing must never panic (a panic crossing the C interface aborts the host).
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use mdcore::Engine;
+use mdcore::edit::cmd;
+
+const FRAGMENTS: &[&str] = &[
+    "h", "w", "ww", "www.", "http", "https://", "http://", "链", "接", "，", "。", "（", "）", "「", "」", "😀", "é", "ﬁ",
+    "$", "$$", "\\", "[", "]", "[[", "]]", "(", ")", "!", "*", "**", "_", "~~", "==", "`", "```", "|", "<", ">", "#",
+    "## ", "- ", "1. ", "> ", "> [!note] ", "- [ ] ", "---", "\n", "\n\n", " ", "  ", "\t", "a", "x", "Ab", "12",
+    "https://a.b/c", "www.x.cn", "<a@b.c>", "<http://e.f>", "![", "](", ":", "%", "&", ";", "｜", "＄", "：", "@", "^",
+    "{", "}", "\\frac{1}{2}", "x^2", "![[a.png|30]]", "[[笔记#标题|别名]]", "| a | b |\n|---|---|\n", "```rust\n",
+    "    ", "\r\n", "—", "…", "〔", "〕", "\u{200b}", "\u{fffc}",
+];
+
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (self.0 >> 33) as usize
+    }
+}
+
+fn text(rng: &mut Lcg) -> String {
+    let n = 1 + rng.next() % 40;
+    (0..n).map(|_| FRAGMENTS[rng.next() % FRAGMENTS.len()]).collect()
+}
+
+fn floor_char(s: &str, mut i: usize) -> usize {
+    i = i.min(s.len());
+    while !s.is_char_boundary(i) {
+        i -= 1;
+    }
+    i
+}
+
+#[test]
+fn random_markdown_never_panics() {
+    use std::sync::{Arc, Mutex};
+    let last = Arc::new(Mutex::new(String::new()));
+    let sink = last.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        *sink.lock().unwrap() = format!("{}: {}", info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default(), info.payload_as_str().unwrap_or(""));
+    }));
+    let mut rng = Lcg(0x5eed);
+    let mut e = Engine::new(false, 14.0);
+    e.editable = true;
+    let mut failures: Vec<(usize, String, String)> = Vec::new();
+    for round in 0..12_000 {
+        let t = text(&mut rng);
+        let laid = round % 4 == 0;
+        let edits: Vec<(usize, usize, &str)> =
+            (0..3).map(|_| (rng.next(), rng.next(), FRAGMENTS[rng.next() % FRAGMENTS.len()])).collect();
+        let step = catch_unwind(AssertUnwindSafe(|| {
+            e.set_text(t.clone());
+            if laid {
+                e.layout(300.0);
+                e.paint(0.0, 1e6);
+            }
+            // Edits at random places (snapped to characters), typing and deleting.
+            if round % 3 == 0 {
+                e.layout(260.0);
+                for &(a, b, frag) in &edits {
+                    let src = e.source().to_string();
+                    let (a, b) = (floor_char(&src, a % (src.len() + 1)), floor_char(&src, b % (src.len() + 1)));
+                    e.set_selection(a.min(b), a.max(b));
+                    e.insert_text(frag, None);
+                    e.command(cmd::DELETE_BACK);
+                    e.command(cmd::NEWLINE);
+                    e.command(cmd::TAB);
+                    e.command(cmd::LEFT | cmd::EXTEND);
+                    e.command(cmd::DOWN);
+                    e.paint(0.0, 1e6);
+                }
+            }
+        }));
+        if step.is_err() {
+            failures.push((round, t, last.lock().unwrap().clone()));
+            e = Engine::new(false, 14.0);
+            e.editable = true;
+        }
+    }
+    let _ = std::panic::take_hook();
+    let mut places: Vec<String> = failures.iter().map(|f| f.2.split(": ").next().unwrap_or("").to_string()).collect();
+    places.sort();
+    places.dedup();
+    assert!(failures.is_empty(), "{} inputs panicked at {places:?}; first ones: {:#?}", failures.len(), &failures[..failures.len().min(4)]);
+}
