@@ -381,6 +381,10 @@ impl Engine {
     // -----------------------------------------------------------------------
 
     fn replace(&mut self, r: Range<usize>, with: &str, caret: usize, typing: bool) {
+        // Read-only: nothing changes the text (only set_text does).
+        if !self.editable {
+            return;
+        }
         let before = (self.ed.anchor, self.ed.focus);
         let removed = self.text[r.clone()].to_string();
         self.text.replace_range(r.clone(), with);
@@ -417,7 +421,7 @@ impl Engine {
     }
 
     pub fn undo(&mut self) -> bool {
-        if self.ed.marked.is_some() {
+        if self.ed.marked.is_some() || !self.editable {
             return false;
         }
         let Some(c) = self.ed.undo.pop() else { return false };
@@ -431,7 +435,7 @@ impl Engine {
     }
 
     pub fn redo(&mut self) -> bool {
-        if self.ed.marked.is_some() {
+        if self.ed.marked.is_some() || !self.editable {
             return false;
         }
         let Some(c) = self.ed.redo.pop() else { return false };
@@ -962,6 +966,9 @@ impl Engine {
     /// written out again (cell contents kept verbatim) as one undo step.
     pub fn table_op(&mut self, op: u32) -> bool {
         use table_op::*;
+        if !self.editable {
+            return false;
+        }
         let p = self.ed.focus;
         let Some(t) = self.table_at(p) else { return false };
         let Some(b) = self.doc.blocks.iter().find(|b| b.range.start <= p && p <= b.range.end) else { return false };
@@ -1090,6 +1097,9 @@ impl Engine {
 
     /// Replaces the selected match (then selects the next) or every match (one undo step).
     pub fn replace_found(&mut self, with: &str, all: bool) -> usize {
+        if !self.editable {
+            return 0;
+        }
         let Some(f) = self.ed.find.clone() else { return 0 };
         if all {
             if f.matches.is_empty() {
@@ -1255,7 +1265,7 @@ impl Engine {
     pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
         let (p, affinity, checkbox) = self.hit(x, y);
         if let Some(bx) = checkbox {
-            if clicks == 1 && !shift {
+            if clicks == 1 && !shift && self.editable {
                 let on = self.text[bx.clone()].contains(' ');
                 let (a, f) = (self.ed.anchor, self.ed.focus);
                 self.replace(bx, if on { "[x]" } else { "[ ]" }, f, false);
@@ -1335,6 +1345,9 @@ impl Engine {
 
     /// Inserts typed or committed text. `repl` (UTF-16 start, length) overrides the target.
     pub fn insert_text(&mut self, s: &str, repl: Option<(usize, usize)>) {
+        if !self.editable {
+            return;
+        }
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
         if let Some(m) = self.ed.marked.take() {
             let target = repl.map(|(a, l)| self.u16_range(a, l)).unwrap_or(m);
@@ -1383,6 +1396,9 @@ impl Engine {
 
     /// The input method's in-progress text: it goes into the source (underlined) right away.
     pub fn set_marked_text(&mut self, s: &str, sel: (usize, usize), repl: Option<(usize, usize)>) {
+        if !self.editable {
+            return;
+        }
         let target = if let Some((a, l)) = repl {
             self.u16_range(a, l)
         } else if let Some(m) = self.ed.marked.clone() {

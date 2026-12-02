@@ -606,14 +606,15 @@ impl Engine {
                 }
             }
         }
-        if self.editable {
-            let (lo, hi) = self.ed.range();
-            if lo < hi {
-                let color = with_alpha(self.theme.accent, if self.theme.dark { 0x55 } else { 0x40 });
-                for r in self.range_rects(lo, hi, y0, y1) {
-                    self.paint_buf.push(&Item::Rect { x: r.0, y: r.1, w: r.2, h: r.3, color, radius: 0.0 }, 0.0, 0.0);
-                }
+        // The selection is drawn in read-only views too (selecting to copy).
+        let (lo, hi) = self.ed.range();
+        if lo < hi {
+            let color = with_alpha(self.theme.accent, if self.theme.dark { 0x55 } else { 0x40 });
+            for r in self.range_rects(lo, hi, y0, y1) {
+                self.paint_buf.push(&Item::Rect { x: r.0, y: r.1, w: r.2, h: r.3, color, radius: 0.0 }, 0.0, 0.0);
             }
+        }
+        if self.editable {
             if let Some(m) = self.ed.marked.clone() {
                 for r in self.range_rects(m.start, m.end, y0, y1) {
                     let item = Item::Rect { x: r.0, y: r.1 + r.3 - 2.0, w: r.2, h: 1.5, color: self.theme.text, radius: 0.0 };
@@ -2150,6 +2151,38 @@ mod tests {
         e.layout(640.0);
         assert_eq!(image_cmds(&mut e).len(), 1);
         assert!(e.images.next_request().is_none());
+    }
+
+    #[test]
+    fn read_only_selects_but_never_changes_the_text() {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = false;
+        let src = "- [ ] task with words\n\n$x^2$ and **bold**";
+        e.set_text(src.into());
+        e.layout(600.0);
+        let sel_color = with_alpha(e.theme.accent, 0x40);
+        // Clicking the checkbox does not tick it.
+        let bx = e.range_rects(2, 5, 0.0, 1e6);
+        let (cx, cy) = (e.content_x + 4.0, bx.first().map_or(30.0, |r| r.1 + r.3 / 2.0));
+        e.mouse_down(cx, cy, 1, false);
+        assert_eq!(e.source(), src);
+        // Double-click selects a word, and the selection is drawn.
+        let w = src.find("words").unwrap();
+        let r = e.range_rects(w, w + 5, 0.0, 1e6)[0];
+        e.mouse_down(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0, 2, false);
+        assert_eq!(e.selected_text(), "words");
+        e.paint(0.0, 1e6);
+        assert!(e.paint_buf.cmds.iter().any(|c| c.kind == crate::paint::CMD_FILL_RECT && c.color == sel_color));
+        // Typing, deleting, undo and table / find edits do nothing.
+        e.insert_text("x", None);
+        e.command(crate::edit::cmd::DELETE_BACK);
+        assert!(!e.undo());
+        assert_eq!(e.source(), src);
+        // Nothing is revealed: the formula stays a formula even with the selection in it.
+        let f = src.find("$x").unwrap();
+        e.set_selection(f + 1, f + 1);
+        e.paint(0.0, 1e6);
+        assert!(!e.placed.iter().any(|p| p.block.places.iter().any(|pl| pl.runs.iter().any(|r| !r.atomic && r.src + r.slen > f - p.src.start && r.src <= f - p.src.start && r.slen > 3))));
     }
 
     #[test]
