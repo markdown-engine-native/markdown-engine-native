@@ -521,7 +521,8 @@ impl Engine {
         let mut y = if pg.top >= 0.0 { pg.top } else { base * 1.6 };
         // The empty properties bar (no front matter yet): its add button makes one.
         self.bar = None;
-        if self.properties_bar && self.editable && !matches!(self.doc.blocks.first().map(|b| &b.kind), Some(BlockKind::FrontMatter { .. })) {
+        // (`blocks` holds the document's blocks here: `self.doc.blocks` was moved out above.)
+        if self.properties_bar && self.editable && !matches!(blocks.first().map(|b| &b.kind), Some(BlockKind::FrontMatter { .. })) {
             let mut lx = Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: 0, rv: Reveal { caret: None, markers: false } };
             let ctx = Ctx { color: self.theme.text, depth: 0 };
             let h = self.properties_header(0.0, 0.0, content_w, ctx, true, true, false, &mut lx);

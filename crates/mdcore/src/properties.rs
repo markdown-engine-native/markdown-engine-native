@@ -238,6 +238,13 @@ mod tests {
         let (x, y) = (e.content_x + t.x + t.w / 2.0, e.bar_y + t.y + t.h / 2.0);
         e.mouse_down(x, y, 1, false);
         assert_eq!(e.source(), "---\n\n---\n\n# H\n");
+        // Now there is a panel: the empty bar goes away (not two panels).
+        e.layout(600.0);
+        assert!(e.bar.is_none(), "empty bar shown above a properties panel");
+        e.set_text("---\na: 1\n---\n\n# H\n".into());
+        e.layout(600.0);
+        assert!(e.bar.is_none(), "empty bar shown above a properties panel");
+        assert_eq!(e.placed[0].y, e.theme.base_size * 1.6, "the panel is the first thing on the page");
     }
 
     #[test]
