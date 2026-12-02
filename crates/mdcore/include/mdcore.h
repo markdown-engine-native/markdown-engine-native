@@ -239,6 +239,22 @@ bool md_math_check(const uint8_t *utf8, size_t len, bool display, const uint8_t 
 void md_set_page(MdEngine *e, float top, float left, float bottom, float right, float max_width);
 float md_content_x(const MdEngine *e);
 
+// Theme overrides on top of the light / dark theme, kept across md_set_theme; md_theme_reset drops
+// them. Colours are 0xRRGGBBAA. Values: heading size (x text size), space above a heading (x text
+// size), list indent per level (pt; 0 = by marker kind). Take effect at the next md_layout.
+enum {
+    MD_THEME_TEXT = 1, MD_THEME_MUTED = 2, MD_THEME_LINK = 3, MD_THEME_MARKER = 4,
+    MD_THEME_CODE_BLOCK_BG = 5, MD_THEME_CODE_BG = 6, MD_THEME_QUOTE_BAR = 7, MD_THEME_TABLE_BORDER = 8,
+    MD_THEME_TABLE_HEADER_BG = 9, MD_THEME_BACKGROUND = 10, MD_THEME_ACCENT = 11, MD_THEME_HIGHLIGHT_BG = 12,
+    MD_THEME_RULE = 13, MD_THEME_ERROR = 14, MD_THEME_FIND_BG = 15, MD_THEME_TABLE_STRIPE = 16,
+    MD_THEME_HEADING_SCALE_1 = 101, // ... 106 for level 6 (defaults 2.0 1.5 1.25 1.0 0.875 0.85)
+    MD_THEME_HEADING_GAP_1 = 111,   // ... 116 for level 6 (defaults 1.5 1.5 1.2 1.2 1.2 1.2)
+    MD_THEME_LIST_INDENT = 120,
+};
+void md_theme_set_color(MdEngine *e, uint32_t key, uint32_t rgba);
+void md_theme_set_value(MdEngine *e, uint32_t key, float value);
+void md_theme_reset(MdEngine *e);
+
 #ifdef __cplusplus
 }
 #endif

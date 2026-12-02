@@ -977,3 +977,28 @@ pub unsafe extern "C" fn md_content_x(e: *const Engine) -> f32 {
 pub unsafe extern "C" fn md_purge_caches(e: *mut Engine) {
     unsafe { &mut *e }.purge_caches();
 }
+
+// ---------------------------------------------------------------------------
+// Theme overrides (keys in theme.rs / mdcore.h); kept across md_set_theme
+// ---------------------------------------------------------------------------
+
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_theme_set_color(e: *mut Engine, key: u32, rgba: u32) {
+    unsafe { &mut *e }.set_theme_color(key, rgba);
+}
+
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_theme_set_value(e: *mut Engine, key: u32, value: f32) {
+    unsafe { &mut *e }.set_theme_value(key, value);
+}
+
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_theme_reset(e: *mut Engine) {
+    unsafe { &mut *e }.reset_theme_overrides();
+}

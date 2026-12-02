@@ -311,6 +311,9 @@ pub struct Engine {
     pub(crate) outline_cache: Vec<crate::outline::Heading>,
     /// Page margins and column width.
     pub page: Page,
+    /// Host theme overrides, applied on top of the light / dark theme.
+    theme_colors: Vec<(u32, u32)>,
+    theme_values: Vec<(u32, f32)>,
 }
 
 /// Page geometry (points). A negative value means automatic: left / right 6 % of the width
@@ -368,6 +371,8 @@ impl Engine {
             scratch: String::new(),
             outline_cache: Vec::new(),
             page: Page::default(),
+            theme_colors: Vec::new(),
+            theme_values: Vec::new(),
         };
         e.stats.init_ms = ms(t0);
         e
@@ -375,9 +380,35 @@ impl Engine {
 
     pub fn set_theme(&mut self, dark: bool, base_size: f32) {
         if self.theme.dark != dark || self.theme.base_size != base_size {
-            self.theme = Theme::new(dark, base_size);
-            self.theme_version += 1;
+            self.rebuild_theme(dark, base_size);
         }
+    }
+
+    fn rebuild_theme(&mut self, dark: bool, base_size: f32) {
+        self.theme = Theme::new(dark, base_size);
+        self.theme.apply(&self.theme_colors, &self.theme_values);
+        self.theme_version += 1;
+    }
+
+    /// Overrides one colour of the theme (`theme::keys`); kept across `set_theme`.
+    pub fn set_theme_color(&mut self, key: u32, rgba: u32) {
+        self.theme_colors.retain(|(k, _)| *k != key);
+        self.theme_colors.push((key, rgba));
+        self.rebuild_theme(self.theme.dark, self.theme.base_size);
+    }
+
+    /// Overrides a heading size / heading space / list indent (`theme::keys`); kept across `set_theme`.
+    pub fn set_theme_value(&mut self, key: u32, value: f32) {
+        self.theme_values.retain(|(k, _)| *k != key);
+        self.theme_values.push((key, value));
+        self.rebuild_theme(self.theme.dark, self.theme.base_size);
+    }
+
+    /// Back to the built-in light / dark theme.
+    pub fn reset_theme_overrides(&mut self) {
+        self.theme_colors.clear();
+        self.theme_values.clear();
+        self.rebuild_theme(self.theme.dark, self.theme.base_size);
     }
 
     /// Replaces the whole document; the selection goes to the start and the history is cleared.
@@ -598,7 +629,7 @@ impl Engine {
     fn gap_before(&self, b: &Block) -> f32 {
         let base = self.theme.base_size;
         match b.kind {
-            BlockKind::Heading { level, .. } => base * if level <= 2 { 1.5 } else { 1.2 },
+            BlockKind::Heading { level, .. } => base * self.theme.heading_gap[(level as usize).clamp(1, 6) - 1],
             _ => base * 0.85,
         }
     }
@@ -663,7 +694,7 @@ impl Engine {
                 (r.height, Some(y + r.first_baseline))
             }
             BlockKind::Heading { level, marker, content } => {
-                let scale: f32 = [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][(*level as usize).clamp(1, 6) - 1];
+                let scale = self.theme.heading_scale[(*level as usize).clamp(1, 6) - 1];
                 let color = if *level == 6 { self.theme.muted } else { ctx.color };
                 let st = ParaStyle { size: base * scale, color, bold: true, mono: false, line_height: 1.3, align: Align::None };
                 let mut f = Flat::new(w);
@@ -847,7 +878,15 @@ impl Engine {
     fn list(&mut self, src: &str, ordered: bool, start: u64, items: &[ListItem], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
         let base = self.theme.base_size;
         let any_task = items.iter().any(|i| i.task.is_some());
-        let indent = if ordered { base * 1.9 } else if any_task { base * 1.7 } else { base * 1.4 };
+        let indent = if self.theme.list_indent > 0.0 {
+            self.theme.list_indent
+        } else if ordered {
+            base * 1.9
+        } else if any_task {
+            base * 1.7
+        } else {
+            base * 1.4
+        };
         let inner = Ctx { color: ctx.color, depth: ctx.depth + 1 };
         let mut cy = y;
         let mut first = None;
@@ -2111,6 +2150,27 @@ mod tests {
         e.layout(640.0);
         assert_eq!(image_cmds(&mut e).len(), 1);
         assert!(e.images.next_request().is_none());
+    }
+
+    #[test]
+    fn theme_overrides_survive_theme_changes() {
+        use crate::theme::keys;
+        let mut e = Engine::new(false, 15.0);
+        e.set_text("# H\n\n- a\n- b\n".into());
+        let h0 = e.layout(600.0);
+        e.set_theme_color(keys::TEXT, 0x1F1F_21FF);
+        e.set_theme_value(keys::HEADING_SCALE_1, 1.4);
+        e.set_theme_value(keys::LIST_INDENT, 16.0);
+        let h1 = e.layout(600.0);
+        assert!(h1 < h0, "smaller heading: {h0} → {h1}");
+        e.paint(0.0, 1e6);
+        assert!(e.paint_buf.cmds.iter().any(|c| c.kind == crate::paint::CMD_GLYPHS && c.color == 0x1F1F_21FF));
+        // Switching to dark keeps the overrides; resetting drops them.
+        e.set_theme(true, 15.0);
+        assert_eq!((e.theme.text, e.theme.heading_scale[0], e.theme.list_indent), (0x1F1F_21FF, 1.4, 16.0));
+        e.reset_theme_overrides();
+        assert_eq!(e.theme.heading_scale[0], 2.0);
+        assert_ne!(e.theme.text, 0x1F1F_21FF);
     }
 
     #[test]
