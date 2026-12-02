@@ -1421,6 +1421,9 @@ impl Engine {
         let (body, mono) = (self.theme.body_family, self.theme.mono_family);
         let text = &f.text;
         let mut b = self.lcx.ranged_builder(&mut self.fcx, text, 1.0, false);
+        if !f.boxes.is_empty() {
+            b.set_line_break_override(Some(&inline_box_breaks));
+        }
         b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(if st.mono { mono } else { body }))));
         b.push_default(StyleProperty::FontSize(st.size));
         // Optical size follows the point size, as CoreText does for SF (CSS `font-optical-sizing: auto`).
@@ -1889,6 +1892,33 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
     ParaOut { height: layout.height(), first_baseline: layout.first_baseline().unwrap_or(0.0) }
 }
 
+/// Parley allows a line break around an inline box (formula, picture) by default (UAX #14 LB20),
+/// even right before a full-width comma. This keeps kinsoku there: no break before punctuation
+/// that must not start a line, nor after one that must not end it.
+fn inline_box_breaks(ctx: parley::LineBreakContext) -> Option<bool> {
+    const OBJECT: char = '\u{FFFC}';
+    if (ctx.before == OBJECT && no_line_start(ctx.after)) || (ctx.after == OBJECT && no_line_end(ctx.before)) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+/// Opening punctuation that must not end a line.
+fn no_line_end(c: char) -> bool {
+    matches!(c, '（' | '「' | '『' | '【' | '〔' | '〈' | '《' | '〖' | '〘' | '〚' | '［' | '｛' | '‘' | '“' | '(' | '[' | '{')
+}
+
+/// Characters that must not start a line (kinsoku): Chinese / Japanese closing punctuation and the
+/// ASCII ones.
+fn no_line_start(c: char) -> bool {
+    matches!(
+        c,
+        '，' | '。' | '、' | '；' | '：' | '？' | '！' | '）' | '」' | '』' | '】' | '〕' | '〉' | '》' | '〗' | '〙' | '〛' | '］' | '｝'
+            | '’' | '”' | '…' | '‥' | '・' | 'ー' | '～' | '％' | ',' | '.' | ';' | ':' | '?' | '!' | ')' | ']' | '}' | '%'
+    )
+}
+
 /// Front matter as (key, value) rows: `key: value`, list items under a key joined with commas,
 /// `[a, b]` flow lists, quotes removed. Comments and blank lines are skipped.
 fn yaml_rows(src: &str, body: &[R]) -> Vec<(String, String)> {
@@ -2166,6 +2196,31 @@ mod tests {
         e.layout(640.0);
         assert_eq!(image_cmds(&mut e).len(), 1);
         assert!(e.images.next_request().is_none());
+    }
+
+    #[test]
+    fn closing_punctuation_never_starts_a_line_after_a_formula() {
+        let mut e = Engine::new(false, 13.0);
+        e.page = Page { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0, max_width: 0.0 };
+        let src = "和行内公式 $\\lim_{n\\to\\infty} a_n = A$，中英文 mixed 排版。再来一个 $x^2$）和 $y$。";
+        e.set_text(src.into());
+        let mut bad = Vec::new();
+        for w in 120..420 {
+            e.layout(w as f32);
+            for punct in ["，", "）", "。"] {
+                let p = src.find(&format!("${punct}")).unwrap() + 1;
+                let f_start = src[..p - 1].rfind('$').unwrap();
+                let f_end = e.range_rects(f_start, p, 0.0, 1e6);
+                assert!(!f_end.is_empty(), "formula has rectangles");
+                let pr = e.range_rects(p, p + punct.len(), 0.0, 1e6);
+                if let (Some(a), Some(b)) = (f_end.last(), pr.first()) {
+                    if b.1 > a.1 + 1.0 {
+                        bad.push((w, punct));
+                    }
+                }
+            }
+        }
+        assert!(bad.is_empty(), "punctuation starts a line after a formula at widths {bad:?}");
     }
 
     #[test]
