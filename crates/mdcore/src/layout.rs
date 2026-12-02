@@ -643,7 +643,7 @@ impl Engine {
             BlockKind::Code { lang, open, close, body } if self.customs.handles(lang) => {
                 self.custom_block(src, b, lang, open, close.as_ref(), body, x, y, w, lx)
             }
-            BlockKind::Code { open, close, body, .. } => {
+            BlockKind::Code { lang, open, close, body } => {
                 let pad = base * 0.9;
                 let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
                 let reveal = rv.at(&b.range);
@@ -657,7 +657,7 @@ impl Engine {
                         lines.push((c.clone(), true));
                     }
                 }
-                self.source_box(src, &lines, open.end, &st, pad, x, y, w, lx)
+                self.source_box(src, &lines, lang, open.end, &st, pad, x, y, w, lx)
             }
             BlockKind::FrontMatter { open, body, close } => self.front_matter(src, b, open, body, close, x, y, w, ctx, lx),
             BlockKind::Math { lines, tex } => {
@@ -971,14 +971,45 @@ impl Engine {
     /// Source lines in a code-coloured box (code blocks; front matter with the caret in it).
     /// `lines`: (range, drawn in the marker colour).
     #[allow(clippy::too_many_arguments)]
-    fn source_box(&mut self, src: &str, lines: &[(R, bool)], at: usize, st: &ParaStyle, pad: f32, x: f32, y: f32, w: f32, lx: &mut Lx) -> (f32, Option<f32>) {
+    fn source_box(&mut self, src: &str, lines: &[(R, bool)], lang: &str, at: usize, st: &ParaStyle, pad: f32, x: f32, y: f32, w: f32, lx: &mut Lx) -> (f32, Option<f32>) {
         let mut f = Flat::default();
         let marker = self.marker_span();
+        // Colour the body lines as one text (block comments and strings span lines).
+        let body: Vec<&R> = lines.iter().filter(|(_, fence)| !fence).map(|(l, _)| l).collect();
+        let joined = body.iter().map(|l| &src[(*l).clone()]).collect::<Vec<_>>().join("\n");
+        let toks = crate::highlight::highlight(lang, &joined);
+        let (mut ti, mut off) = (0, 0);
         for (k, (l, fence)) in lines.iter().enumerate() {
             if k > 0 {
                 f.atomic("\n", lines[k - 1].0.end..l.start, SpanState::default());
             }
-            f.src(src, l.clone(), if *fence { marker } else { SpanState::default() });
+            if *fence {
+                f.src(src, l.clone(), marker);
+                continue;
+            }
+            // Joined offsets [off, off + len) are this line.
+            let len = l.len();
+            let mut p = 0;
+            while ti < toks.len() && toks[ti].0.start < off + len {
+                let (r, t) = (&toks[ti].0, toks[ti].1);
+                let (a, b) = (r.start.max(off) - off, r.end.min(off + len) - off);
+                if a > p {
+                    f.src(src, l.start + p..l.start + a, SpanState::default());
+                }
+                if b > a {
+                    f.src(src, l.start + a..l.start + b, SpanState { color: self.theme.syntax[t as usize], ..SpanState::default() });
+                }
+                p = p.max(b);
+                if r.end <= off + len {
+                    ti += 1;
+                } else {
+                    break;
+                }
+            }
+            if p < len {
+                f.src(src, l.start + p..l.end, SpanState::default());
+            }
+            off += len + 1;
         }
         f.placeholder(at);
         let mark = lx.items.len();
@@ -1008,7 +1039,7 @@ impl Engine {
             if let Some(c) = close {
                 lines.push((c.clone(), true));
             }
-            let (sh, fb) = self.source_box(src, &lines, open.end, &st, base * 0.9, x, y, w, lx);
+            let (sh, fb) = self.source_box(src, &lines, "", open.end, &st, base * 0.9, x, y, w, lx);
             cy += sh + base * 0.5;
             first = fb;
         }
@@ -1059,7 +1090,7 @@ impl Engine {
             let mut lines = vec![(open.clone(), true)];
             lines.extend(body.iter().map(|l| (l.clone(), false)));
             lines.push((close.clone(), true));
-            return self.source_box(src, &lines, open.end, &st, base * 0.9, x, y, w, lx);
+            return self.source_box(src, &lines, "yaml", open.end, &st, base * 0.9, x, y, w, lx);
         }
         let (pad, gap, row_gap) = (base * 0.75, base * 1.2, base * 0.35);
         let key_st = ParaStyle { size: base * 0.88, color: self.theme.muted, bold: false, mono: false, line_height: 1.45, align: Align::None };

@@ -7,6 +7,7 @@ pub mod custom;
 pub mod edit;
 pub mod ffi;
 pub mod fonts;
+pub mod highlight;
 pub mod image;
 pub mod layout;
 pub mod links;

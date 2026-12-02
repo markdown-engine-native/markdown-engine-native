@@ -24,6 +24,8 @@ pub struct Theme {
     pub marker: u32,
     /// Find matches.
     pub find_bg: u32,
+    /// Code colours, indexed by `highlight::Tok`.
+    pub syntax: [u32; crate::highlight::TOK_KINDS],
 }
 
 impl Theme {
@@ -52,6 +54,11 @@ impl Theme {
                 accent: 0x4493_F8FF,
                 marker: 0x6E76_81FF,
                 find_bg: 0xD299_2266,
+                // keyword, string, number, comment, type, function, meta, tag, attr, variable, inserted, deleted
+                syntax: [
+                    0xFF7B_72FF, 0xA5D6_FFFF, 0x79C0_FFFF, 0x8B94_9EFF, 0xFFA6_57FF, 0xD2A8_FFFF,
+                    0xD2A8_FFFF, 0x7EE7_87FF, 0x79C0_FFFF, 0xFFA6_57FF, 0x7EE7_87FF, 0xFFA1_98FF,
+                ],
             }
         } else {
             Self {
@@ -75,6 +82,10 @@ impl Theme {
                 accent: 0x0969_DAFF,
                 marker: 0x8C95_9FFF,
                 find_bg: 0xFFC1_0766,
+                syntax: [
+                    0xCF22_2EFF, 0x0A30_69FF, 0x0550_AEFF, 0x6E77_81FF, 0x9538_00FF, 0x8250_DFFF,
+                    0x6639_BAFF, 0x1163_29FF, 0x0550_AEFF, 0x9538_00FF, 0x1163_29FF, 0x8207_1EFF,
+                ],
             }
         }
     }
