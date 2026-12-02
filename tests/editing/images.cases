@@ -1,0 +1,130 @@
+# 图片：`![说明](路径)`、`![说明|宽](路径)`、Obsidian 的 `![[文件.png|宽x高]]`。
+# 光标不在图片里时只显示图片；光标在里面（包括紧挨着两头）时显示源码，单独一行的图片画在源码下一行（Obsidian 实时预览）。
+# images=200x100：假装 App 已经读到图片，原始大小 200×100；images=missing：读不到。
+
+=== 逐字输入图片语法：最后一个字符后变成图片，光标留在源码末尾
+ref: Obsidian：光标还在这一行，显示源码，图片在下面
+options: auto_pair=off images=200x100
+before:
+‸
+keys: ![a](x.png)
+after:
+![a](x.png)‸
+
+=== 从后面左移进入图片：先停在图片末尾（显示源码），再进入源码
+ref: Obsidian / Typora：光标碰到图片就显示源码
+options: images=200x100
+before:
+see ![a](x.png) h‸ere
+keys: <Left><Left><Left>
+after:
+see ![a](x.png‸) here
+
+=== 图片末尾退格：删掉右括号，不再是图片
+ref: Obsidian：源码已显示，退格删一个字符
+options: images=200x100
+before:
+![a](x.png)‸
+keys: <BS>
+after:
+![a](x.png‸
+
+=== 图片行末尾回车：下面开始新的一行
+options: images=200x100
+before:
+![a](x.png)‸
+keys: <Enter>b
+after:
+![a](x.png)
+b‸
+
+=== 上一段末尾下移：进入图片那一段
+options: images=200x100
+before:
+abc‸
+
+![a](x.png)
+keys: <Down>
+after:
+abc
+
+‸![a](x.png)
+
+=== 图片那一段下移：到下一段
+options: images=200x100
+before:
+‸![a](x.png)
+
+xyz
+keys: <Down>
+after:
+![a](x.png)
+
+‸xyz
+
+=== 读不到的图片：显示说明文字，光标照常进出
+ref: Obsidian 读不到时显示文件名 / 说明
+options: images=missing
+before:
+a ‸![cat](nope.png) b
+keys: <Right><End>
+after:
+a ![cat](nope.png) b‸
+
+=== 还没读到的图片：说明文字占位
+before:
+‸![cat](later.png)
+keys: <End>x
+after:
+![cat](later.png)x‸
+
+=== Obsidian 嵌入写法和宽度
+options: images=200x100
+before:
+‸![[pic.png|100]] 和 ![小|50](a.png)
+keys: <End>
+after:
+![[pic.png|100]] 和 ![小|50](a.png)‸
+
+=== 列表项里的图片
+options: images=200x100
+before:
+- ![a](x.png)‸
+keys: <Enter>b
+after:
+- ![a](x.png)
+- b‸
+
+=== 表格格子里的图片：全选只选这一格
+options: images=200x100
+before:
+| a | ![p](x.png)‸ |
+|---|---|
+keys: <SelectAll>
+after:
+| a | ⟦![p](x.png)⟧ |
+|---|---|
+
+=== 下一段开头上移：进入图片那一段（显示源码）
+options: images=200x100
+before:
+![a](x.png)
+
+‸xyz
+keys: <Up>
+after:
+‸![a](x.png)
+
+xyz
+
+=== 图片源码行上移：越过图片到上一段
+options: images=200x100
+before:
+abc
+
+‸![a](x.png)
+keys: <Up>
+after:
+‸abc
+
+![a](x.png)

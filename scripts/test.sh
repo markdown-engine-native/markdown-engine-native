@@ -1,0 +1,37 @@
+#!/bin/bash
+# 跑全部测试（在 Mac 上）：
+#   1. 引擎：单元测试 + tests/editing/*.cases 编辑场景（每一步都检查光标、撤销重做、重新排版一致等）
+#   2. macOS：编出演示 App，用合成的真实按键事件把同一批场景再跑一遍（按键 → 输入法 / 按键绑定 → 引擎）
+# 离线编译，先运行过一次 scripts/fetch-deps.sh。兼容 macOS 自带的 bash 3.2。
+set -uo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
+USER="$(id -un)"
+LOGNAME="$USER"
+export USER LOGNAME
+failed=0
+
+cd "$ROOT" || exit 1
+echo "== 引擎：单元测试"
+if ! cargo test --offline -p mdcore --lib --quiet 2>&1 | grep -E "test result|panicked|^error|FAILED"; then :; fi
+cargo test --offline -p mdcore --lib --quiet >/dev/null 2>&1 || failed=1
+
+echo "== 引擎：编辑场景"
+out="$(cargo test --offline -p mdcore --test editing -- --nocapture 2>&1)" || failed=1
+printf '%s\n' "$out" | grep -E "^(✗|  - |    want|    got)|^editing scenarios" | awk '!seen[$0]++'
+
+echo "== macOS：真实按键路径"
+cargo build --release --offline -p mdcore --target aarch64-apple-darwin --quiet || exit 1
+cd "$ROOT/demo/macos" || exit 1
+xcodegen generate --quiet || exit 1
+xcodebuild -project MdDemo.xcodeproj -scheme MdDemo -configuration Debug -destination 'platform=macOS' \
+  -derivedDataPath build -quiet build 2>&1 | grep -E "error|warning: " || true
+app="$ROOT/demo/macos/build/Build/Products/Debug/MdDemo.app/Contents/MacOS/MdDemo"
+out="$("$app" --cases "$ROOT/tests/editing")" || failed=1
+printf '%s\n' "$out" | grep -Ev "^✓"
+
+if [ "$failed" -ne 0 ]; then
+  echo "有测试失败"
+  exit 1
+fi
+echo "全部通过"

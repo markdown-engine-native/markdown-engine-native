@@ -1,0 +1,283 @@
+# 列表、引用、代码块里的回车 / Tab / 退格。
+# 期望以 Obsidian 和原 swift-markdown-engine（Input/MarkdownListHandler.swift 及其测试）为准；
+# 和它们不一样的地方在 ref 里写明原因。‸ 是光标，⟦…⟧ 是选区。
+
+=== 无序项末尾回车：新起一项
+ref: 原引擎 ListHandlerCodeContextTests.enterContinuesListOutsideCode
+before:
+- hello‸
+keys: <Enter>
+after:
+- hello
+- ‸
+
+=== 有序项末尾回车：编号加一
+ref: 原引擎
+before:
+1. a‸
+keys: <Enter>b
+after:
+1. a
+2. b‸
+
+=== 任务项回车：新项是未勾选的任务框
+ref: 原引擎（hasCheckbox → "[ ] "）
+before:
+- [x] done‸
+keys: <Enter>
+after:
+- [x] done
+- [ ] ‸
+
+=== 项中间回车：拆成两项
+ref: 原引擎在光标处插入新标记
+before:
+1. ab‸cd
+keys: <Enter>
+after:
+1. ab
+2. ‸cd
+
+=== 项内容开头回车：上面留下一个空项
+ref: 原引擎在光标处插入新标记
+before:
+- ‸abc
+keys: <Enter>
+after:
+- 
+- ‸abc
+
+=== 有子列表的项末尾回车：新的同级项，子列表归新项
+ref: 原引擎 / Obsidian 都在光标处插入（用户截图 1）
+before:
+1. a
+2. b‸
+   - c
+3. d
+keys: <Enter>x
+after:
+1. a
+2. b
+3. x‸
+   - c
+3. d
+
+=== 顶层最后一个空项回车：退出列表，接着输入的是独立段落
+ref: 原引擎只删掉标记；这里多补一个空行，否则按 CommonMark 接着输入的字会并回上一项（Obsidian 阅读视图也会并进去）
+before:
+- a
+- ‸
+keys: <Enter>text
+after:
+- a
+
+text‸
+
+=== 列表中间的空项回车：退出列表，光标行上下都有空行
+ref: 同上；下面也补空行，否则 "3. c" 不能打断刚输入的段落（编号不是 1）
+before:
+1. a
+2. ‸
+3. c
+keys: <Enter>
+after:
+1. a
+
+‸
+
+3. c
+
+=== 子项空项回车：提升一级
+ref: Obsidian（原引擎会把缩进和标记一起删掉，直接退出列表）
+before:
+- a
+  - b
+  - ‸
+keys: <Enter>
+after:
+- a
+  - b
+- ‸
+
+=== 子项空项连按回车：逐级提升直到退出
+ref: Obsidian
+before:
+1. a
+   - b
+     - c
+     - ‸
+2. d
+keys: <Enter><Enter><Enter>
+after:
+1. a
+   - b
+     - c
+
+‸
+
+2. d
+
+=== Shift+回车：同一项里换行，不加标记
+ref: Obsidian
+before:
+1. a‸
+keys: <S-Enter>b
+after:
+1. a
+   b‸
+
+=== 引用里回车续 >，空的引用行回车退出
+ref: 原引擎（blockquoteRegex 续行、空行退出）；退出时补空行同列表
+before:
+> a‸
+keys: <Enter>b<Enter><Enter>c
+after:
+> a
+> b
+
+c‸
+
+=== 标题末尾回车：新行是普通段落
+before:
+# T‸
+keys: <Enter>x
+after:
+# T
+x‸
+
+=== 代码块里回车：不续列表
+ref: 原引擎 ListHandlerCodeContextTests.enterDoesNotContinueListInsideFencedCode
+before:
+```
+- hello‸
+```
+keys: <Enter>
+after:
+```
+- hello
+‸
+```
+
+=== 代码块里回车：保持缩进
+before:
+```
+    x = 1‸
+```
+keys: <Enter>
+after:
+```
+    x = 1
+    ‸
+```
+
+=== 没有闭合的 ``` 行末回车：补上结束围栏
+ref: 原引擎
+before:
+```py‸
+keys: <Enter>
+after:
+```py
+‸
+```
+
+=== Tab 缩进无序项
+ref: 原引擎插入缩进（它用制表符，这里用和标记等宽的空格）
+before:
+- a
+- b‸
+keys: <Tab>
+after:
+- a
+  - b‸
+
+=== Tab 缩进有序项：新的一层从 1 开始
+ref: Typora
+before:
+1. a
+2. b
+3. c‸
+keys: <Tab>
+after:
+1. a
+2. b
+   1. c‸
+
+=== Shift-Tab：回到外层，接着外层编号
+ref: Typora
+before:
+1. a
+2. b
+   1. c‸
+keys: <S-Tab>
+after:
+1. a
+2. b
+3. c‸
+
+=== 回车后 Tab：并入下面已有的子列表，跟随那一层的标记
+ref: Typora / Obsidian 缩进后成为已有子列表的第一项（用户截图 3）
+before:
+1. a
+2. b‸
+   - c
+   - d
+keys: <Enter><Tab>x
+after:
+1. a
+2. b
+   - x‸
+   - c
+   - d
+
+=== 项内容开头退格：先去掉标记
+ref: Obsidian / Typora
+before:
+- a
+- ‸b
+keys: <BS>
+after:
+- a
+‸b
+
+=== 空项退格：整行去掉，光标回到上一行末尾
+ref: Typora 两次退格的结果合成一次；只去掉标记会留下一行看不见的空白，光标落在段落间隙里（用户截图 4）
+before:
+1. a
+2. b
+   1. ‸
+   - c
+keys: <BS>
+after:
+1. a
+2. b‸
+   - c
+
+=== 回车后 Tab 再退格：回到回车前的样子
+ref: 用户截图 3 → 4 的操作
+before:
+1. a
+2. b‸
+   - c
+keys: <Enter><Tab><BS>
+after:
+1. a
+2. b‸
+   - c
+
+=== 引用第二行开头退格：和上一行合并
+before:
+> a
+> ‸b
+keys: <BS>
+after:
+> a‸b
+
+=== 段落开头退格：和上一段合并
+ref: Typora
+before:
+a
+
+‸b
+keys: <BS>
+after:
+a‸b

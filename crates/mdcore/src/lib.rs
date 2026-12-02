@@ -1,0 +1,19 @@
+//! mdcore — demo core of the cross-platform Markdown engine.
+//!
+//! Parse → lay out (parley for text, RaTeX for math, own block / table layout) → flat draw
+//! commands for a native shell. See `docs/RESEARCH.md` for the design this spike checks.
+
+pub mod edit;
+pub mod ffi;
+pub mod fonts;
+pub mod image;
+pub mod layout;
+pub mod math;
+pub mod paint;
+pub mod parse;
+pub mod sample;
+pub mod testkit;
+pub mod text;
+pub mod theme;
+
+pub use layout::Engine;

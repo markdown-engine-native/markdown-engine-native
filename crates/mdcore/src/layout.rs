@@ -1,0 +1,1821 @@
+//! The engine: document → blocks → laid-out items, plus the geometry editing needs.
+//!
+//! - Paragraph cache: a shaped parley `Layout` per (display text, style runs, style). A width
+//!   change only re-breaks lines; it never reshapes.
+//! - Block cache: a top-level block's layout per (source text, width, theme, reveal state).
+//!   Unchanged blocks cost a hash lookup; only the block holding the caret depends on it.
+//!
+//! Every paragraph placed on screen keeps a map from its display text back to the source
+//! (`MapRun`s), so a point can be turned into a source offset and back. Markers of the construct
+//! under the caret are shown ("revealed"); elsewhere they take no space at all.
+
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::Instant;
+
+use parley::setting::Tag;
+use parley::{
+    Affinity, Alignment, AlignmentOptions, ContentWidths, Cursor, FontContext, FontFamily, FontFeature,
+    FontFeatures, FontStyle, FontVariation, FontVariations, FontWeight, InlineBox, InlineBoxKind, Layout,
+    LayoutContext, LineHeight, PositionedLayoutItem, Selection, StyleProperty, VerticalAlign,
+};
+
+use crate::edit::EditState;
+use crate::fonts::{FontRegistry, MathFonts};
+use crate::image::{ImageState, ImageStore, display_size, placeholder_label};
+use crate::math::{MathBox, typeset};
+use crate::paint::{GlyphPos, Item, PaintBuffer, PathOp};
+use crate::parse::{Align, Block, BlockKind, Cell, DelimKind, Doc, Inline, InlineKind, Inlines, ListItem, R, Row, parse_document};
+use crate::theme::{Theme, with_alpha};
+
+/// Brush carried through parley: text colour + background (inline code, highlight).
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub struct Paint {
+    pub color: u32,
+    pub bg: u32,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Stats {
+    pub init_ms: f64,
+    pub parse_ms: f64,
+    pub layout_ms: f64,
+    pub paint_ms: f64,
+    pub blocks: u32,
+    pub blocks_reused: u32,
+    pub paras_shaped: u32,
+    pub paras_rebroken: u32,
+    pub maths_typeset: u32,
+    pub cmds: u32,
+    pub glyphs: u32,
+    pub chars: u32,
+}
+
+/// Display text ↔ source. Identity runs copy source bytes; atomic runs stand for a whole source
+/// range (a formula drawn as one box, a line break that skips the next line's prefix).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MapRun {
+    pub disp: usize,
+    pub src: usize,
+    pub dlen: usize,
+    pub slen: usize,
+    pub atomic: bool,
+}
+
+/// A paragraph on screen (block-relative geometry and source offsets).
+pub struct ParaPlace {
+    pub key: u64,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub align: Align,
+    pub runs: Vec<MapRun>,
+    /// Source range covered, inclusive end.
+    pub src: R,
+    /// Height of a plain text line of this paragraph (the caret's height on lines made taller
+    /// by a picture or a tall formula).
+    pub text_h: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TargetKind {
+    /// A line the caret can sit on that is not a paragraph (blank line, formula, rule).
+    Line,
+    /// A task checkbox; `src` is the `[ ]` box.
+    Checkbox,
+}
+
+pub struct Target {
+    pub src: R,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub kind: TargetKind,
+}
+
+pub struct LaidBlock {
+    pub height: f32,
+    pub items: Vec<Item>,
+    pub paras: Vec<u64>,
+    pub places: Vec<ParaPlace>,
+    pub targets: Vec<Target>,
+    /// Images shown, and the hash of their states when laid out (stale once a size arrives).
+    pub images: Vec<u32>,
+    pub image_sig: u64,
+}
+
+/// What an inline box shows.
+#[derive(Clone)]
+pub(crate) enum BoxObj {
+    Math(Arc<MathBox>),
+    Image(u32),
+}
+
+pub(crate) struct Placed {
+    pub y: f32,
+    pub src: R,
+    pub block: Arc<LaidBlock>,
+}
+
+struct ParaEntry {
+    layout: Layout<Paint>,
+    objs: Vec<BoxObj>,
+    used: u64,
+    broken: Option<(u32, Align)>,
+}
+
+#[derive(Clone, Copy)]
+struct ParaStyle {
+    size: f32,
+    color: u32,
+    bold: bool,
+    mono: bool,
+    line_height: f32,
+    align: Align,
+}
+
+impl ParaStyle {
+    fn hash_into(&self, h: &mut DefaultHasher) {
+        self.size.to_bits().hash(h);
+        self.color.hash(h);
+        self.bold.hash(h);
+        self.mono.hash(h);
+        self.line_height.to_bits().hash(h);
+    }
+}
+
+struct ParaOut {
+    height: f32,
+    first_baseline: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Ctx {
+    color: u32,
+    depth: u32,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+struct SpanState {
+    bold: bool,
+    italic: bool,
+    mono: bool,
+    strike: bool,
+    underline: bool,
+    /// 0 = inherit the paragraph colour
+    color: u32,
+    bg: u32,
+}
+
+/// Which source positions show their markers: those of constructs containing the caret.
+#[derive(Clone, Copy)]
+pub(crate) struct Reveal {
+    pub caret: Option<usize>,
+    pub markers: bool,
+}
+
+impl Reveal {
+    fn at(&self, r: &R) -> bool {
+        self.caret.is_some_and(|c| r.start <= c && c <= r.end)
+    }
+    fn marks(&self, r: &R) -> bool {
+        self.markers && self.at(r)
+    }
+}
+
+#[derive(Default)]
+struct Flat {
+    text: String,
+    spans: Vec<(R, SpanState)>,
+    boxes: Vec<InlineBox>,
+    box_keys: Vec<u64>,
+    objs: Vec<BoxObj>,
+    runs: Vec<MapRun>,
+    /// Width available to the paragraph, for shrinking images (0 = no limit).
+    max_w: f32,
+}
+
+impl Flat {
+    fn new(max_w: f32) -> Self {
+        Flat { max_w, ..Flat::default() }
+    }
+    fn push_box(&mut self, obj: BoxObj, key: u64, r: R, span: SpanState, w: f32, h: f32, baseline: f32) {
+        let index = self.text.len();
+        self.atomic("\u{FFFC}", r, span);
+        self.boxes.push(InlineBox {
+            id: self.objs.len() as u64,
+            kind: InlineBoxKind::InFlow,
+            index,
+            width: w,
+            height: h,
+            baseline: Some(baseline),
+            vertical_align: VerticalAlign::BASELINE,
+        });
+        self.box_keys.push(key);
+        self.objs.push(obj);
+    }
+    fn src(&mut self, source: &str, r: R, st: SpanState) {
+        let d = self.text.len();
+        self.runs.push(MapRun { disp: d, src: r.start, dlen: r.len(), slen: r.len(), atomic: false });
+        if r.is_empty() {
+            return;
+        }
+        self.text.push_str(&source[r]);
+        self.spans.push((d..self.text.len(), st));
+    }
+    fn atomic(&mut self, display: &str, r: R, st: SpanState) {
+        let d = self.text.len();
+        self.text.push_str(display);
+        self.runs.push(MapRun { disp: d, src: r.start, dlen: display.len(), slen: r.len(), atomic: true });
+        self.spans.push((d..self.text.len(), st));
+    }
+    fn placeholder(&mut self, at: usize) {
+        if self.text.is_empty() {
+            self.runs.clear();
+            self.atomic(" ", at..at, SpanState::default());
+        }
+    }
+}
+
+/// Collects one top-level block's output.
+struct Lx {
+    items: Vec<Item>,
+    places: Vec<ParaPlace>,
+    targets: Vec<Target>,
+    paras: Vec<u64>,
+    base: usize,
+    rv: Reveal,
+}
+
+impl Lx {
+    fn rel(&self, r: &R) -> R {
+        r.start - self.base..r.end - self.base
+    }
+}
+
+pub struct Engine {
+    pub(crate) fcx: FontContext,
+    lcx: LayoutContext<Paint>,
+    pub fonts: FontRegistry,
+    math_fonts: MathFonts,
+    pub theme: Theme,
+    theme_version: u64,
+    pub(crate) text: String,
+    pub(crate) doc: Doc,
+    pub(crate) placed: Vec<Placed>,
+    block_cache: HashMap<u64, Arc<LaidBlock>>,
+    para_cache: HashMap<u64, ParaEntry>,
+    math_cache: HashMap<u64, Result<Arc<MathBox>, String>>,
+    /// Image sources and the sizes the host reported.
+    pub images: ImageStore,
+    /// Images met while laying out the current top-level block.
+    block_images: Vec<u32>,
+    generation: u64,
+    pub(crate) content_x: f32,
+    doc_height: f32,
+    pub(crate) last_width: f32,
+    pub paint_buf: PaintBuffer,
+    pub stats: Stats,
+    /// Show a caret and reveal the markers under it.
+    pub editable: bool,
+    /// Reveal markers (Typora / Obsidian style). Off = markers never shown; formulas still open.
+    pub reveal_markers: bool,
+    pub(crate) ed: EditState,
+    /// Increases with every change of the text.
+    pub revision: u64,
+    /// Brackets and quotes close themselves; a selection gets wrapped.
+    pub auto_pair: bool,
+}
+
+impl Engine {
+    pub fn new(dark: bool, base_size: f32) -> Self {
+        let t0 = Instant::now();
+        let fcx = FontContext::new();
+        let mut e = Self {
+            fcx,
+            lcx: LayoutContext::new(),
+            fonts: FontRegistry::default(),
+            math_fonts: MathFonts::default(),
+            theme: Theme::new(dark, base_size),
+            theme_version: 1,
+            text: String::new(),
+            doc: parse_document(""),
+            placed: Vec::new(),
+            block_cache: HashMap::new(),
+            para_cache: HashMap::new(),
+            math_cache: HashMap::new(),
+            images: ImageStore::default(),
+            block_images: Vec::new(),
+            generation: 0,
+            content_x: 0.0,
+            doc_height: 0.0,
+            last_width: 0.0,
+            paint_buf: PaintBuffer::default(),
+            stats: Stats::default(),
+            editable: false,
+            reveal_markers: true,
+            ed: EditState::default(),
+            revision: 0,
+            auto_pair: true,
+        };
+        e.stats.init_ms = ms(t0);
+        e
+    }
+
+    pub fn set_theme(&mut self, dark: bool, base_size: f32) {
+        if self.theme.dark != dark || self.theme.base_size != base_size {
+            self.theme = Theme::new(dark, base_size);
+            self.theme_version += 1;
+        }
+    }
+
+    /// Replaces the whole document; the selection goes to the start and the history is cleared.
+    pub fn set_text(&mut self, text: String) {
+        self.text = text;
+        self.reparse();
+        self.ed = EditState::default();
+        let p = self.snap(0, 1);
+        self.ed.anchor = p;
+        self.ed.focus = p;
+    }
+
+    pub(crate) fn reparse(&mut self) {
+        self.revision += 1;
+        let t0 = Instant::now();
+        self.doc = parse_document(&self.text);
+        let found = self.ed.find.as_ref().map(|f| crate::edit::find_matches(&self.text, &f.query, f.case));
+        if let (Some(m), Some(f)) = (found, self.ed.find.as_mut()) {
+            f.matches = m;
+        }
+        self.stats.chars = self.text.chars().count() as u32;
+        self.stats.parse_ms = ms(t0);
+        self.stats.blocks = self.doc.blocks.len() as u32;
+    }
+
+    pub fn source(&self) -> &str {
+        &self.text
+    }
+
+    pub fn doc_height(&self) -> f32 {
+        self.doc_height
+    }
+
+    pub(crate) fn relayout(&mut self) {
+        if self.last_width > 0.0 {
+            self.layout(self.last_width);
+        }
+    }
+
+    /// Lays out the whole document at `width` (points). Returns the document height.
+    pub fn layout(&mut self, width: f32) -> f32 {
+        let t0 = Instant::now();
+        self.last_width = width;
+        self.generation += 1;
+        self.stats.blocks_reused = 0;
+        self.stats.paras_shaped = 0;
+        self.stats.paras_rebroken = 0;
+        self.stats.maths_typeset = 0;
+
+        let pad_x = (width * 0.06).clamp(16.0, 56.0);
+        let content_w = (width - 2.0 * pad_x).max(120.0);
+        self.content_x = pad_x;
+        let base = self.theme.base_size;
+        let line_h = base * 1.65;
+        let rv = Reveal { caret: self.editable.then_some(self.ed.focus), markers: self.reveal_markers };
+        let text = std::mem::take(&mut self.text);
+        let blocks = std::mem::take(&mut self.doc.blocks);
+        let n = blocks.len();
+        let mut y = base * 1.6;
+        let mut placed = Vec::with_capacity(n);
+        let mut live = HashSet::with_capacity(n);
+        for (k, b) in blocks.iter().enumerate() {
+            let blank = matches!(b.kind, BlockKind::Blank { .. });
+            if k > 0 && !blank && !matches!(blocks[k - 1].kind, BlockKind::Blank { .. }) {
+                y += self.gap_before(b);
+            }
+            let laid = if let BlockKind::Blank { lines, sep } = &b.kind {
+                let gap = if k + 1 < n { self.gap_before(&blocks[k + 1]) } else { 0.0 };
+                Arc::new(blank_block(lines, b.range.start, !sep, gap, line_h, content_w))
+            } else {
+                let key = {
+                    let mut h = DefaultHasher::new();
+                    text[b.range.clone()].hash(&mut h);
+                    content_w.to_bits().hash(&mut h);
+                    self.theme_version.hash(&mut h);
+                    reveal_sig(b, rv).hash(&mut h);
+                    h.finish()
+                };
+                live.insert(key);
+                let cached = self.block_cache.get(&key).filter(|lb| lb.images.is_empty() || lb.image_sig == self.images.signature(&lb.images));
+                match cached {
+                    Some(lb) => {
+                        self.stats.blocks_reused += 1;
+                        for p in &lb.paras {
+                            if let Some(e) = self.para_cache.get_mut(p) {
+                                e.used = self.generation;
+                            }
+                        }
+                        lb.clone()
+                    }
+                    None => {
+                        let mut lx = Lx { items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: b.range.start, rv };
+                        let ctx = Ctx { color: self.theme.text, depth: 0 };
+                        self.block_images.clear();
+                        let (h, _) = self.layout_block(&text, b, 0.0, 0.0, content_w, ctx, &mut lx);
+                        let mut images = std::mem::take(&mut self.block_images);
+                        images.sort_unstable();
+                        images.dedup();
+                        let image_sig = self.images.signature(&images);
+                        let lb = Arc::new(LaidBlock { height: h, items: lx.items, paras: lx.paras, places: lx.places, targets: lx.targets, images, image_sig });
+                        self.block_cache.insert(key, lb.clone());
+                        lb
+                    }
+                }
+            };
+            let h = laid.height;
+            placed.push(Placed { y, src: b.range.clone(), block: laid });
+            y += h;
+        }
+        self.text = text;
+        self.doc.blocks = blocks;
+        self.block_cache.retain(|k, _| live.contains(k));
+        let gen_ = self.generation;
+        self.para_cache.retain(|_, e| e.used == gen_);
+        self.placed = placed;
+        self.doc_height = y + base * 2.0;
+        self.stats.layout_ms = ms(t0);
+        self.doc_height
+    }
+
+    /// Fills `paint_buf` with the commands of every block intersecting `y0..y1` (document space),
+    /// then the selection and the input method's marked-text underline.
+    pub fn paint(&mut self, y0: f32, y1: f32) {
+        let t0 = Instant::now();
+        self.paint_buf.clear();
+        let start = self.placed.partition_point(|p| p.y + p.block.height < y0);
+        for p in &self.placed[start..] {
+            if p.y > y1 {
+                break;
+            }
+            for it in &p.block.items {
+                self.paint_buf.push(it, self.content_x, p.y);
+            }
+        }
+        if let Some(f) = &self.ed.find {
+            let end = self.placed[start..].iter().take_while(|p| p.y <= y1).last().map_or(0, |p| p.src.end);
+            let vs = self.placed.get(start).map_or(0, |p| p.src.start);
+            let i = f.matches.partition_point(|m| m.end < vs);
+            let visible: Vec<Range<usize>> = f.matches[i..].iter().take_while(|m| m.start <= end).take(2000).cloned().collect();
+            let color = self.theme.find_bg;
+            for m in visible {
+                for r in self.range_rects(m.start, m.end, y0, y1) {
+                    self.paint_buf.push(&Item::Rect { x: r.0, y: r.1, w: r.2, h: r.3, color, radius: 2.0 }, 0.0, 0.0);
+                }
+            }
+        }
+        if self.editable {
+            let (lo, hi) = self.ed.range();
+            if lo < hi {
+                let color = with_alpha(self.theme.accent, if self.theme.dark { 0x55 } else { 0x40 });
+                for r in self.range_rects(lo, hi, y0, y1) {
+                    self.paint_buf.push(&Item::Rect { x: r.0, y: r.1, w: r.2, h: r.3, color, radius: 0.0 }, 0.0, 0.0);
+                }
+            }
+            if let Some(m) = self.ed.marked.clone() {
+                for r in self.range_rects(m.start, m.end, y0, y1) {
+                    let item = Item::Rect { x: r.0, y: r.1 + r.3 - 2.0, w: r.2, h: 1.5, color: self.theme.text, radius: 0.0 };
+                    self.paint_buf.push(&item, 0.0, 0.0);
+                }
+            }
+        }
+        self.stats.cmds = self.paint_buf.cmds.len() as u32;
+        self.stats.glyphs = self.paint_buf.glyph_ids.len() as u32;
+        self.stats.paint_ms = ms(t0);
+    }
+
+    fn gap_before(&self, b: &Block) -> f32 {
+        let base = self.theme.base_size;
+        match b.kind {
+            BlockKind::Heading { level, .. } => base * if level <= 2 { 1.5 } else { 1.2 },
+            _ => base * 0.85,
+        }
+    }
+
+    fn body(&self, ctx: Ctx) -> ParaStyle {
+        ParaStyle { size: self.theme.base_size, color: ctx.color, bold: false, mono: false, line_height: 1.65, align: Align::None }
+    }
+
+    fn marker_span(&self) -> SpanState {
+        SpanState { color: self.theme.marker, ..SpanState::default() }
+    }
+
+    // -----------------------------------------------------------------------
+    // Blocks
+    // -----------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn layout_blocks(&mut self, src: &str, blocks: &[Block], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let n = blocks.len();
+        let mut cy = y;
+        let mut first = None;
+        for (k, b) in blocks.iter().enumerate() {
+            let blank = matches!(b.kind, BlockKind::Blank { .. });
+            let prev_blank = k > 0 && matches!(blocks[k - 1].kind, BlockKind::Blank { .. });
+            if k > 0 && !blank && !prev_blank {
+                cy += self.gap_before(b) * 0.8;
+            }
+            let (h, fb) = if let BlockKind::Blank { lines, sep } = &b.kind {
+                // Empty lines inside a quote / list item (e.g. a new empty line after Enter, or an
+                // item whose first line is empty): each is a line the caret can sit on.
+                let gap = if k + 1 < n { self.gap_before(&blocks[k + 1]) * 0.8 } else { 0.0 };
+                let lb = blank_block(lines, lx.base, !sep, gap, base * 1.65, w);
+                let fb = lb.targets.first().map(|t| cy + t.y + base * 1.2);
+                for t in lb.targets {
+                    lx.targets.push(Target { x: x + t.x, y: cy + t.y, ..t });
+                }
+                (lb.height, fb)
+            } else {
+                self.layout_block(src, b, x, cy, w, ctx, lx)
+            };
+            if first.is_none() {
+                first = fb;
+            }
+            cy += h;
+        }
+        (cy - y, first)
+    }
+
+    /// Returns (height, first baseline in block coordinates).
+    #[allow(clippy::too_many_arguments)]
+    fn layout_block(&mut self, src: &str, b: &Block, x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let rv = lx.rv;
+        match &b.kind {
+            BlockKind::Paragraph(inl) => {
+                let st = self.body(ctx);
+                let mut f = Flat::new(w);
+                self.flatten(src, &inl.nodes, &st, SpanState::default(), rv, &mut f);
+                f.placeholder(b.range.start);
+                let r = self.place(f, &st, w, x, y, lx, true);
+                (r.height, Some(y + r.first_baseline))
+            }
+            BlockKind::Heading { level, marker, content } => {
+                let scale: f32 = [2.0, 1.5, 1.25, 1.0, 0.875, 0.85][(*level as usize).clamp(1, 6) - 1];
+                let color = if *level == 6 { self.theme.muted } else { ctx.color };
+                let st = ParaStyle { size: base * scale, color, bold: true, mono: false, line_height: 1.3, align: Align::None };
+                let mut f = Flat::new(w);
+                if rv.marks(&b.range) {
+                    f.src(src, marker.clone(), self.marker_span());
+                }
+                self.flatten(src, &content.nodes, &st, SpanState::default(), rv, &mut f);
+                f.placeholder(content.lines.first().map_or(marker.end, |l| l.start));
+                let r = self.place(f, &st, w, x, y, lx, true);
+                let mut h = r.height;
+                if *level <= 2 {
+                    h += base * 0.3;
+                    lx.items.push(Item::Rect { x, y: y + h, w, h: 1.0, color: self.theme.rule, radius: 0.0 });
+                    h += 1.0;
+                }
+                (h, Some(y + r.first_baseline))
+            }
+            BlockKind::Code { open, close, body, .. } => {
+                let pad = base * 0.9;
+                let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
+                let reveal = rv.at(&b.range);
+                let mut lines: Vec<(R, bool)> = Vec::new();
+                if reveal {
+                    lines.push((open.clone(), true));
+                }
+                lines.extend(body.iter().map(|l| (l.clone(), false)));
+                if reveal {
+                    if let Some(c) = close {
+                        lines.push((c.clone(), true));
+                    }
+                }
+                let mut f = Flat::default();
+                let marker = self.marker_span();
+                for (k, (l, fence)) in lines.iter().enumerate() {
+                    if k > 0 {
+                        f.atomic("\n", lines[k - 1].0.end..l.start, SpanState::default());
+                    }
+                    f.src(src, l.clone(), if *fence { marker } else { SpanState::default() });
+                }
+                f.placeholder(open.end);
+                let mark = lx.items.len();
+                let r = self.place(f, &st, (w - 2.0 * pad).max(40.0), x + pad, y + pad, lx, true);
+                let h = r.height + 2.0 * pad;
+                lx.items.insert(mark, Item::Rect { x, y, w, h, color: self.theme.code_block_bg, radius: 6.0 });
+                (h, Some(y + pad + r.first_baseline))
+            }
+            BlockKind::Math { lines, tex } => {
+                let pad = base * 0.3;
+                if rv.at(&b.range) {
+                    // Source box, rendered preview below.
+                    let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
+                    let mut f = Flat::default();
+                    for (k, l) in lines.iter().enumerate() {
+                        if k > 0 {
+                            f.atomic("\n", lines[k - 1].end..l.start, SpanState::default());
+                        }
+                        f.src(src, l.clone(), SpanState::default());
+                    }
+                    let spad = base * 0.6;
+                    let mark = lx.items.len();
+                    let r = self.place(f, &st, w - 2.0 * spad, x + spad, y + spad, lx, true);
+                    let sh = r.height + 2.0 * spad;
+                    lx.items.insert(mark, Item::Rect { x, y, w, h: sh, color: self.theme.code_block_bg, radius: 6.0 });
+                    let mut h = sh;
+                    if let Ok((_, mb)) = self.math(tex, true, base * 1.15, ctx.color) {
+                        h += pad * 2.0;
+                        let ox = x + ((w - mb.width) / 2.0).max(0.0);
+                        for it in &mb.items {
+                            lx.items.push(it.translated(ox, y + h));
+                        }
+                        h += mb.ascent + mb.descent;
+                    }
+                    (h, Some(y + spad + r.first_baseline))
+                } else {
+                    let caret_at = if lines.len() > 1 { lines[1].start } else { (lines[0].start + 2).min(lines[0].end) };
+                    let (h, fb) = match self.math(tex, true, base * 1.15, ctx.color) {
+                        Ok((_, mb)) => {
+                            let ox = x + ((w - mb.width) / 2.0).max(0.0);
+                            for it in &mb.items {
+                                lx.items.push(it.translated(ox, y + pad));
+                            }
+                            (mb.ascent + mb.descent + 2.0 * pad, Some(y + pad + mb.ascent))
+                        }
+                        Err(msg) => self.error_box(tex, &msg, x, y, w, lx),
+                    };
+                    let r = lx.rel(&(caret_at..caret_at));
+                    lx.targets.push(Target { src: r, x, y, w, h, kind: TargetKind::Line });
+                    (h, fb)
+                }
+            }
+            BlockKind::Rule { line } => {
+                if rv.at(line) {
+                    let st = ParaStyle { size: base, color: self.theme.marker, bold: false, mono: true, line_height: 1.5, align: Align::None };
+                    let mut f = Flat::default();
+                    f.src(src, line.clone(), SpanState::default());
+                    let r = self.place(f, &st, w, x, y, lx, true);
+                    (r.height, Some(y + r.first_baseline))
+                } else {
+                    let h = base * 1.2 + 2.0;
+                    lx.items.push(Item::Rect { x, y: y + base * 0.6, w, h: 2.0, color: self.theme.rule, radius: 1.0 });
+                    let r = lx.rel(line);
+                    lx.targets.push(Target { src: r, x, y, w, h, kind: TargetKind::Line });
+                    (h, None)
+                }
+            }
+            BlockKind::Quote { children } => {
+                let indent = base * 1.0;
+                let inner = Ctx { color: self.theme.muted, depth: ctx.depth };
+                let (h, fb) = self.layout_blocks(src, children, x + indent, y, w - indent, inner, lx);
+                lx.items.push(Item::Rect { x, y, w: 3.0, h, color: self.theme.quote_bar, radius: 1.5 });
+                (h, fb)
+            }
+            BlockKind::Callout { kind, header, title, line, children } => {
+                self.callout(src, kind, header, title, line, children, x, y, w, ctx, lx)
+            }
+            BlockKind::List { ordered, start, items } => self.list(src, *ordered, *start, items, x, y, w, ctx, lx),
+            BlockKind::Table { aligns, rows } => self.table(src, aligns, rows, x, y, w, ctx, lx),
+            BlockKind::Blank { .. } => (0.0, None),
+        }
+    }
+
+    fn error_box(&mut self, tex: &str, msg: &str, x: f32, y: f32, w: f32, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let pad = base * 0.6;
+        let st1 = ParaStyle { size: base * 0.85, color: self.theme.error, bold: false, mono: true, line_height: 1.4, align: Align::None };
+        let st2 = ParaStyle { size: base * 0.75, color: self.theme.muted, bold: false, mono: false, line_height: 1.4, align: Align::None };
+        let mark = lx.items.len();
+        let mut f1 = Flat::default();
+        f1.atomic(tex, 0..0, SpanState::default());
+        let r1 = self.place(f1, &st1, w - 2.0 * pad, x + pad, y + pad, lx, false);
+        let mut f2 = Flat::default();
+        f2.atomic(&format!("RaTeX: {msg}"), 0..0, SpanState::default());
+        let r2 = self.place(f2, &st2, w - 2.0 * pad, x + pad, y + pad + r1.height + 4.0, lx, false);
+        let h = r1.height + r2.height + 4.0 + 2.0 * pad;
+        lx.items.insert(mark, Item::StrokeRect { x, y, w, h, color: with_alpha(self.theme.error, 0x80), radius: 6.0, width: 1.0 });
+        lx.items.insert(mark, Item::Rect { x, y, w, h, color: with_alpha(self.theme.error, 0x14), radius: 6.0 });
+        (h, Some(y + pad + r1.first_baseline))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn callout(
+        &mut self,
+        src: &str,
+        kind: &str,
+        header: &R,
+        title: &Inlines,
+        line: &R,
+        children: &[Block],
+        x: f32,
+        y: f32,
+        w: f32,
+        ctx: Ctx,
+        lx: &mut Lx,
+    ) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let color = self.theme.callout_color(kind);
+        let (pad_x, pad_y) = (base * 1.0, base * 0.7);
+        let st = ParaStyle { size: base, color, bold: true, mono: false, line_height: 1.5, align: Align::None };
+        let tx = x + pad_x + 4.0;
+        let tw = w - 2.0 * pad_x - 4.0;
+        let rv = lx.rv;
+        let mut f = Flat::new(tw);
+        if rv.marks(line) {
+            let title_start = title.lines.first().map_or(header.end, |l| l.start);
+            f.src(src, header.start..title_start, self.marker_span());
+            self.flatten(src, &title.nodes, &st, SpanState::default(), rv, &mut f);
+        } else if title.nodes.is_empty() {
+            let mut cs = kind.chars();
+            let name: String = cs.next().map(|c| c.to_uppercase().chain(cs).collect()).unwrap_or_default();
+            f.atomic(&name, header.clone(), SpanState::default());
+        } else {
+            self.flatten(src, &title.nodes, &st, SpanState::default(), rv, &mut f);
+        }
+        f.placeholder(header.end);
+        let mark = lx.items.len();
+        let r = self.place(f, &st, tw, tx, y + pad_y, lx, true);
+        let mut h = pad_y + r.height;
+        if !children.is_empty() {
+            h += base * 0.35;
+            let (ch, _) = self.layout_blocks(src, children, tx, y + h, tw, ctx, lx);
+            h += ch;
+        }
+        h += pad_y;
+        lx.items.insert(mark, Item::Rect { x, y, w: 4.0, h, color, radius: 2.0 });
+        lx.items.insert(mark, Item::Rect { x, y, w, h, color: with_alpha(color, 0x1C), radius: 6.0 });
+        (h, Some(y + pad_y + r.first_baseline))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn list(&mut self, src: &str, ordered: bool, start: u64, items: &[ListItem], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let any_task = items.iter().any(|i| i.task.is_some());
+        let indent = if ordered { base * 1.9 } else if any_task { base * 1.7 } else { base * 1.4 };
+        let inner = Ctx { color: ctx.color, depth: ctx.depth + 1 };
+        let mut cy = y;
+        let mut first = None;
+        for (k, item) in items.iter().enumerate() {
+            if k > 0 {
+                cy += base * 0.3;
+            }
+            let (h, fb) = if item.children.is_empty() {
+                let mut f = Flat::default();
+                f.placeholder(item.content_start);
+                let st = self.body(inner);
+                let r = self.place(f, &st, w - indent, x + indent, cy, lx, true);
+                (r.height, Some(cy + r.first_baseline))
+            } else {
+                self.layout_blocks(src, &item.children, x + indent, cy, w - indent, inner, lx)
+            };
+            let h = h.max(base * 1.65);
+            let baseline = fb.unwrap_or(cy + base * 1.2);
+            if first.is_none() {
+                first = Some(baseline);
+            }
+            if let Some((done, boxr)) = &item.task {
+                let s = base * 0.95;
+                let bx = x + indent - s - base * 0.45;
+                let by = baseline - s * 0.85;
+                if *done {
+                    lx.items.push(Item::Rect { x: bx, y: by, w: s, h: s, color: self.theme.accent, radius: 3.0 });
+                    lx.items.push(Item::Path {
+                        ops: vec![
+                            PathOp::Move(bx + s * 0.24, by + s * 0.52),
+                            PathOp::Line(bx + s * 0.43, by + s * 0.71),
+                            PathOp::Line(bx + s * 0.77, by + s * 0.31),
+                        ],
+                        color: 0xFFFF_FFFF,
+                        fill: false,
+                        width: (s * 0.13).max(1.5),
+                    });
+                } else {
+                    lx.items.push(Item::StrokeRect { x: bx, y: by, w: s, h: s, color: self.theme.muted, radius: 3.0, width: 1.2 });
+                }
+                let r = lx.rel(boxr);
+                lx.targets.push(Target { src: r, x: bx - 3.0, y: by - 3.0, w: s + 6.0, h: s + 6.0, kind: TargetKind::Checkbox });
+            } else if ordered {
+                let mut f = Flat::default();
+                f.atomic(&format!("{}.", start + k as u64), 0..0, SpanState::default());
+                let st = ParaStyle { align: Align::Right, ..self.body(ctx) };
+                let mark = lx.items.len();
+                let r = self.place(f, &st, indent - base * 0.45, 0.0, 0.0, lx, false);
+                let dy = baseline - r.first_baseline;
+                for it in lx.items.iter_mut().skip(mark) {
+                    *it = it.translated(x, dy);
+                }
+            } else {
+                let r = base * 0.17;
+                let cx = x + indent * 0.5;
+                let cy_dot = baseline - base * 0.33;
+                lx.items.push(match ctx.depth % 3 {
+                    0 => Item::Rect { x: cx - r, y: cy_dot - r, w: 2.0 * r, h: 2.0 * r, color: ctx.color, radius: r },
+                    1 => Item::StrokeRect { x: cx - r, y: cy_dot - r, w: 2.0 * r, h: 2.0 * r, color: ctx.color, radius: r, width: 1.1 },
+                    _ => Item::Rect { x: cx - r, y: cy_dot - r, w: 2.0 * r, h: 2.0 * r, color: ctx.color, radius: 0.0 },
+                });
+            }
+            cy += h;
+        }
+        (cy - y, first)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn table(&mut self, src: &str, aligns: &[Align], rows: &[Row], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let n = aligns.len().max(1);
+        let (pad_x, pad_y) = (base * 0.75, base * 0.45);
+        let rv = lx.rv;
+        let cell_style = |row: usize, col: usize, me: &Self| ParaStyle {
+            bold: row == 0,
+            line_height: 1.5,
+            align: aligns.get(col).copied().unwrap_or(Align::None),
+            ..me.body(ctx)
+        };
+        let empty = Cell { content: 0..0, inlines: Inlines::default() };
+        let cell_flat = |me: &mut Self, cell: &Cell, st: &ParaStyle| {
+            let mut f = Flat::new(w);
+            me.flatten(src, &cell.inlines.nodes, st, SpanState::default(), rv, &mut f);
+            f.placeholder(cell.content.start);
+            f
+        };
+
+        // 1. Column min / max content widths (CSS auto table layout).
+        let mut col_min = vec![base * 2.0; n];
+        let mut col_max = vec![base * 2.0; n];
+        for (ri, row) in rows.iter().enumerate() {
+            for ci in 0..n {
+                let cell = row.cells.get(ci).unwrap_or(&empty);
+                let st = cell_style(ri, ci, &*self);
+                let f = cell_flat(&mut *self, cell, &st);
+                let cw = self.flat_widths(f, &st, lx);
+                col_min[ci] = col_min[ci].max(cw.min + 2.0 * pad_x);
+                col_max[ci] = col_max[ci].max(cw.max + 2.0 * pad_x);
+            }
+        }
+        // 2. Distribute the available width.
+        let sum_min: f32 = col_min.iter().sum();
+        let sum_max: f32 = col_max.iter().sum();
+        let col_w: Vec<f32> = if sum_max <= w {
+            col_max.clone()
+        } else if sum_min < w {
+            let extra = w - sum_min;
+            let flex = (sum_max - sum_min).max(1e-3);
+            (0..n).map(|i| col_min[i] + extra * (col_max[i] - col_min[i]) / flex).collect()
+        } else {
+            col_min.clone()
+        };
+        let table_w: f32 = col_w.iter().sum();
+
+        // 3. Lay out each row; row height = tallest cell.
+        let mark = lx.items.len();
+        let mut backgrounds = Vec::new();
+        let mut row_y = Vec::with_capacity(rows.len() + 1);
+        let mut cy = y;
+        let mut first = None;
+        for (ri, row) in rows.iter().enumerate() {
+            row_y.push(cy);
+            let mut row_h: f32 = base * 1.5;
+            let mut cx = x;
+            for ci in 0..n {
+                let cell = row.cells.get(ci).unwrap_or(&empty);
+                let st = cell_style(ri, ci, &*self);
+                let f = cell_flat(&mut *self, cell, &st);
+                let r = self.place(f, &st, col_w[ci] - 2.0 * pad_x, cx + pad_x, cy + pad_y, lx, ci < row.cells.len());
+                if first.is_none() {
+                    first = Some(cy + pad_y + r.first_baseline);
+                }
+                row_h = row_h.max(r.height);
+                cx += col_w[ci];
+            }
+            let row_h = row_h + 2.0 * pad_y;
+            if ri == 0 {
+                backgrounds.push(top_rounded_rect(x, cy, table_w, row_h, 6.0, self.theme.table_header_bg));
+            } else if ri % 2 == 0 {
+                backgrounds.push(Item::Rect { x, y: cy, w: table_w, h: row_h, color: self.theme.table_stripe, radius: 0.0 });
+            }
+            cy += row_h;
+        }
+        row_y.push(cy);
+        let h = cy - y;
+
+        // 4. Grid lines and the outer rounded border.
+        let line = self.theme.table_border;
+        for ry in &row_y[1..row_y.len() - 1] {
+            backgrounds.push(Item::Rect { x, y: *ry - 0.5, w: table_w, h: 1.0, color: line, radius: 0.0 });
+        }
+        let mut cx = x;
+        for cw in &col_w[..n - 1] {
+            cx += cw;
+            backgrounds.push(Item::Rect { x: cx - 0.5, y, w: 1.0, h, color: line, radius: 0.0 });
+        }
+        lx.items.splice(mark..mark, backgrounds);
+        lx.items.push(Item::StrokeRect { x: x + 0.5, y: y + 0.5, w: table_w - 1.0, h: h - 1.0, color: line, radius: 6.0, width: 1.0 });
+        (h, first)
+    }
+
+    // -----------------------------------------------------------------------
+    // Paragraphs
+    // -----------------------------------------------------------------------
+
+    fn math(&mut self, tex: &str, display: bool, size: f32, color: u32) -> Result<(u64, Arc<MathBox>), String> {
+        let key = {
+            let mut h = DefaultHasher::new();
+            tex.hash(&mut h);
+            display.hash(&mut h);
+            size.to_bits().hash(&mut h);
+            color.hash(&mut h);
+            h.finish()
+        };
+        if let Some(r) = self.math_cache.get(&key) {
+            return r.clone().map(|m| (key, m));
+        }
+        self.stats.maths_typeset += 1;
+        let r = typeset(tex, display, size, color, &mut self.fonts, &mut self.math_fonts, &mut self.fcx).map(Arc::new);
+        self.math_cache.insert(key, r.clone());
+        r.map(|m| (key, m))
+    }
+
+    fn flatten(&mut self, src: &str, nodes: &[Inline], st: &ParaStyle, span: SpanState, rv: Reveal, f: &mut Flat) {
+        let marker = SpanState { color: self.theme.marker, ..span };
+        for (k, n) in nodes.iter().enumerate() {
+            let r = n.range.clone();
+            match &n.kind {
+                InlineKind::Image { alt, src: dest, size } => {
+                    let breaks = |n: Option<&Inline>| n.is_none_or(|n| matches!(n.kind, InlineKind::SoftBreak | InlineKind::HardBreak));
+                    let alone = breaks(k.checked_sub(1).map(|j| &nodes[j])) && breaks(nodes.get(k + 1));
+                    self.image(src, r, alt.clone(), dest.clone(), *size, alone, span, rv, f);
+                }
+                InlineKind::Text => f.src(src, r, span),
+                InlineKind::Escape => {
+                    if rv.marks(&r) {
+                        f.src(src, r.start..r.start + 1, marker);
+                    }
+                    f.src(src, r.start + 1..r.end, span);
+                }
+                // Obsidian-style: a source line break inside a paragraph is a line break.
+                InlineKind::SoftBreak => f.atomic("\n", r, span),
+                InlineKind::HardBreak => {
+                    let nl = r.start + src[r.clone()].find('\n').unwrap_or(0);
+                    if rv.marks(&r) {
+                        f.src(src, r.start..nl, marker);
+                    }
+                    f.atomic("\n", nl..r.end, span);
+                }
+                InlineKind::Code { inner } => {
+                    let mono = SpanState { mono: true, bg: self.theme.code_bg, ..span };
+                    if rv.marks(&r) {
+                        let m = SpanState { mono: true, ..marker };
+                        f.src(src, r.start..inner.start, m);
+                        f.src(src, inner.clone(), mono);
+                        f.src(src, inner.end..r.end, m);
+                    } else {
+                        f.src(src, inner.clone(), mono);
+                    }
+                }
+                InlineKind::Math { inner } => {
+                    let color = if span.color != 0 { span.color } else { st.color };
+                    if rv.at(&r) {
+                        f.src(src, r, SpanState { mono: true, color: self.theme.accent, ..span });
+                    } else {
+                        match self.math(&src[inner.clone()], false, st.size * 1.1, color) {
+                            Ok((key, mb)) => {
+                                let (w, h, a) = (mb.width, mb.ascent + mb.descent, mb.ascent);
+                                f.push_box(BoxObj::Math(mb), key, r, span, w, h, a);
+                            }
+                            Err(_) => f.src(src, r, SpanState { mono: true, color: self.theme.error, ..span }),
+                        }
+                    }
+                }
+                InlineKind::Delim { kind, marker: m, children } => {
+                    let inner = match kind {
+                        DelimKind::Strong => SpanState { bold: true, ..span },
+                        DelimKind::Emph => SpanState { italic: true, ..span },
+                        DelimKind::StrongEmph => SpanState { bold: true, italic: true, ..span },
+                        DelimKind::Strike => SpanState { strike: true, ..span },
+                        DelimKind::Highlight => SpanState { bg: self.theme.highlight_bg, ..span },
+                    };
+                    if rv.marks(&r) {
+                        f.src(src, r.start..r.start + m, marker);
+                        self.flatten(src, children, st, inner, rv, f);
+                        f.src(src, r.end - m..r.end, marker);
+                    } else {
+                        self.flatten(src, children, st, inner, rv, f);
+                    }
+                }
+                InlineKind::Link { text, children } => {
+                    let link = SpanState { color: self.theme.link, underline: true, ..span };
+                    if rv.marks(&r) {
+                        f.src(src, r.start..text.start, marker);
+                        self.flatten(src, children, st, link, rv, f);
+                        f.src(src, text.end..r.end, marker);
+                    } else {
+                        self.flatten(src, children, st, link, rv, f);
+                    }
+                }
+                InlineKind::Wiki { display } => {
+                    let link = SpanState { color: self.theme.link, ..span };
+                    if rv.marks(&r) {
+                        f.src(src, r.start..display.start, marker);
+                        f.src(src, display.clone(), link);
+                        f.src(src, display.end..r.end, marker);
+                    } else {
+                        f.src(src, display.clone(), link);
+                    }
+                }
+            }
+        }
+    }
+
+    /// An image: the picture as an inline box (bottom on the baseline), or while it is not loaded
+    /// / cannot be, a placeholder with its alternative text. With the caret in it the source is
+    /// shown too, and for an image alone on its line the picture goes on the line below the source
+    /// (Obsidian); the picture then stands for no source, so the caret only moves through the text.
+    #[allow(clippy::too_many_arguments)]
+    fn image(&mut self, src: &str, r: R, alt: R, dest: R, size: (u32, u32), alone: bool, span: SpanState, rv: Reveal, f: &mut Flat) {
+        let url = &src[dest.clone()];
+        let id = self.images.id(url);
+        self.block_images.push(id);
+        let state = self.images.state(id);
+        let reveal = rv.at(&r);
+        let whole = src[r.clone()].to_string();
+        let at = if reveal {
+            let marker = SpanState { color: self.theme.marker, ..span };
+            let (a0, a1) = if r.start <= alt.start && alt.end <= r.end { (alt.start, alt.end) } else { (r.end, r.end) };
+            f.src(src, r.start..a0, marker);
+            f.src(src, a0..a1, span);
+            f.src(src, a1..r.end, marker);
+            if !matches!(state, ImageState::Ready(..)) {
+                return;
+            }
+            if alone {
+                f.atomic("\n", r.end..r.end, span);
+            }
+            r.end..r.end
+        } else {
+            r
+        };
+        match state {
+            ImageState::Ready(nw, nh) => {
+                let (w, h) = display_size((nw, nh), size, f.max_w);
+                let key = {
+                    let mut hs = DefaultHasher::new();
+                    ("image", id, w.to_bits(), h.to_bits()).hash(&mut hs);
+                    hs.finish()
+                };
+                f.push_box(BoxObj::Image(id), key, at, span, w, h, h);
+            }
+            ImageState::Pending | ImageState::Failed => {
+                let label = placeholder_label(&src[alt], url, &whole);
+                let chip = SpanState { color: self.theme.muted, bg: self.theme.code_bg, ..span };
+                f.atomic(&label, at, chip);
+            }
+        }
+    }
+
+    fn flat_key(&self, f: &Flat, st: &ParaStyle) -> u64 {
+        let mut h = DefaultHasher::new();
+        f.text.hash(&mut h);
+        f.spans.hash(&mut h);
+        f.box_keys.hash(&mut h);
+        st.hash_into(&mut h);
+        self.theme_version.hash(&mut h);
+        h.finish()
+    }
+
+    /// Makes sure the shaped layout for `f` is in the cache; returns its key.
+    fn ensure_layout(&mut self, f: &Flat, st: &ParaStyle) -> u64 {
+        let key = self.flat_key(f, st);
+        if let Some(e) = self.para_cache.get_mut(&key) {
+            if e.used != self.generation {
+                e.used = self.generation;
+                self.stats.paras_rebroken += 1;
+            }
+            return key;
+        }
+        self.stats.paras_shaped += 1;
+        let (body, mono) = (self.theme.body_family, self.theme.mono_family);
+        let text = &f.text;
+        let mut b = self.lcx.ranged_builder(&mut self.fcx, text, 1.0, false);
+        b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(if st.mono { mono } else { body }))));
+        b.push_default(StyleProperty::FontSize(st.size));
+        // Optical size follows the point size, as CoreText does for SF (CSS `font-optical-sizing: auto`).
+        b.push_default(optical_size(st.size));
+        b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(st.line_height)));
+        b.push_default(StyleProperty::Brush(Paint { color: st.color, bg: 0 }));
+        if st.bold {
+            b.push_default(StyleProperty::FontWeight(FontWeight::BOLD));
+        }
+        for (r, s) in &f.spans {
+            if *s == SpanState::default() {
+                continue;
+            }
+            if s.bold {
+                b.push(StyleProperty::FontWeight(FontWeight::BOLD), r.clone());
+            }
+            if s.italic {
+                b.push(StyleProperty::FontStyle(FontStyle::Italic), r.clone());
+            }
+            if s.mono && !st.mono {
+                b.push(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(mono))), r.clone());
+                b.push(StyleProperty::FontSize(st.size * 0.88), r.clone());
+                b.push(optical_size(st.size * 0.88), r.clone());
+            }
+            if s.strike {
+                b.push(StyleProperty::Strikethrough(true), r.clone());
+            }
+            if s.underline {
+                b.push(StyleProperty::Underline(true), r.clone());
+            }
+            let paint = Paint { color: if s.color != 0 { s.color } else { st.color }, bg: s.bg };
+            if paint != (Paint { color: st.color, bg: 0 }) {
+                b.push(StyleProperty::Brush(paint), r.clone());
+            }
+        }
+        // Adjacent CJK punctuation such as 」（ or ）。 is squeezed: the one that should give up its
+        // blank half is drawn half-width ('halt'), as CSS `text-spacing-trim: trim-adjacent` does.
+        for r in punctuation_to_trim(text) {
+            b.push(StyleProperty::FontFeatures(FontFeatures::List(Cow::Borrowed(&HALF_WIDTH))), r);
+        }
+        for ib in &f.boxes {
+            b.push_inline_box(ib.clone());
+        }
+        let layout = b.build(text);
+        self.para_cache.insert(key, ParaEntry { layout, objs: f.objs.clone(), used: self.generation, broken: None });
+        key
+    }
+
+    fn flat_widths(&mut self, f: Flat, st: &ParaStyle, lx: &mut Lx) -> ContentWidths {
+        let key = self.ensure_layout(&f, st);
+        lx.paras.push(key);
+        self.para_cache[&key].layout.calculate_content_widths()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place(&mut self, f: Flat, st: &ParaStyle, max_w: f32, x: f32, y: f32, lx: &mut Lx, register: bool) -> ParaOut {
+        let key = self.ensure_layout(&f, st);
+        lx.paras.push(key);
+        let mut e = self.para_cache.remove(&key).expect("paragraph just ensured");
+        break_entry(&mut e, max_w, st.align);
+        let r = emit_layout(&e.layout, &e.objs, x, y, &mut self.fonts, &mut lx.items);
+        self.para_cache.insert(key, e);
+        if register && !f.runs.is_empty() {
+            let lo = f.runs.iter().map(|r| r.src).min().unwrap_or(lx.base);
+            let hi = f.runs.iter().map(|r| r.src + r.slen).max().unwrap_or(lo);
+            let runs = f.runs.iter().map(|m| MapRun { src: m.src - lx.base, ..*m }).collect();
+            let text_h = st.size * st.line_height;
+            lx.places.push(ParaPlace { key, x, y, w: max_w, h: r.height, align: st.align, runs, src: lo - lx.base..hi - lx.base, text_h });
+        }
+        r
+    }
+
+    // -----------------------------------------------------------------------
+    // Geometry for editing (document coordinates, absolute source offsets)
+    // -----------------------------------------------------------------------
+
+    /// Runs `f` on a placed paragraph's layout, broken at the width it was placed with.
+    fn with_layout<T>(&mut self, place: &ParaPlace, f: impl FnOnce(&Layout<Paint>) -> T) -> Option<T> {
+        let e = self.para_cache.get_mut(&place.key)?;
+        break_entry(e, place.w, place.align);
+        Some(f(&e.layout))
+    }
+
+    /// Index of the top-level block containing source offset `p` (inclusive ends).
+    pub(crate) fn block_index(&self, p: usize) -> Option<usize> {
+        if self.placed.is_empty() {
+            return None;
+        }
+        let i = self.placed.partition_point(|b| b.src.end < p);
+        Some(i.min(self.placed.len() - 1))
+    }
+
+    /// Caret rectangle (x, y, w, h) for source offset `p`.
+    pub fn caret_rect(&mut self, p: usize, affinity: Affinity) -> Option<(f32, f32, f32, f32)> {
+        let bi = self.block_index(p)?;
+        let (by, base, block) = (self.placed[bi].y, self.placed[bi].src.start, self.placed[bi].block.clone());
+        let rel = p.saturating_sub(base);
+        let cx = self.content_x;
+        // Exact display position first, then the nearest one in a paragraph covering `p`.
+        let mut pick: Option<(&ParaPlace, usize)> = None;
+        for place in &block.places {
+            if let Some(d) = src_to_disp(&place.runs, rel) {
+                pick = Some((place, d));
+                break;
+            }
+        }
+        if pick.is_none() {
+            if let Some(place) = block.places.iter().find(|pl| pl.src.start <= rel && rel <= pl.src.end) {
+                pick = Some((place, src_to_disp_clamped(&place.runs, rel)));
+            }
+        }
+        if let Some((place, d)) = pick {
+            let (bb, baseline) = self.with_layout(place, |l| {
+                let bb = Cursor::from_byte_index(l, d, affinity).geometry(l, 1.5);
+                let mid = ((bb.y0 + bb.y1) / 2.0) as f32;
+                let baseline = l
+                    .lines()
+                    .map(|ln| *ln.metrics())
+                    .find(|m| m.block_min_coord <= mid && mid <= m.block_max_coord)
+                    .map(|m| m.baseline);
+                (bb, baseline)
+            })?;
+            let (mut top, mut h) = (bb.y0 as f32, (bb.y1 - bb.y0) as f32);
+            // A line made tall by a picture or formula: a text-sized caret on the baseline.
+            if let Some(b) = baseline.filter(|_| h > place.text_h * 1.25) {
+                top = b - place.text_h * 0.72;
+                h = place.text_h;
+            }
+            return Some((cx + place.x + bb.x0 as f32, by + place.y + top, 1.5, h));
+        }
+        let t = block.targets.iter().find(|t| t.kind == TargetKind::Line && t.src.start <= rel && rel <= t.src.end)?;
+        Some((cx + t.x, by + t.y, 1.5, t.h))
+    }
+
+    /// What is wrong with the caret's geometry, if anything: no rectangle, a rectangle too short
+    /// to see, or one overlapping a paragraph the caret is not in (a caret floating between lines).
+    pub(crate) fn caret_problem(&mut self) -> Option<String> {
+        let p = self.caret_pos();
+        let Some(r) = self.caret_rect(p, self.ed.affinity) else {
+            return Some(format!("no caret rectangle at {p}"));
+        };
+        if r.3 < 6.0 {
+            return Some(format!("caret at {p} is only {:.1}pt tall", r.3));
+        }
+        let bi = self.block_index(p)?;
+        let cx = self.content_x;
+        let (lo, hi) = (bi.saturating_sub(2), (bi + 3).min(self.placed.len()));
+        for b in lo..hi {
+            let (by, base, block) = (self.placed[b].y, self.placed[b].src.start, self.placed[b].block.clone());
+            for pl in &block.places {
+                let owns = p >= base && p - base >= pl.src.start && p - base <= pl.src.end && src_to_disp(&pl.runs, p - base).is_some();
+                if owns {
+                    continue;
+                }
+                let (x0, y0, x1, y1) = (cx + pl.x, by + pl.y, cx + pl.x + pl.w, by + pl.y + pl.h);
+                let (top, bottom) = (r.1 + 1.0, r.1 + r.3 - 1.0);
+                if r.0 >= x0 && r.0 <= x1 && top < y1 && bottom > y0 {
+                    return Some(format!(
+                        "caret at {p} ({:.0},{:.0} h{:.0}) overlaps the paragraph of source {}..{} ({x0:.0},{y0:.0}–{y1:.0})",
+                        r.0,
+                        r.1,
+                        r.3,
+                        base + pl.src.start,
+                        base + pl.src.end
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// Rectangles covering source range `lo..hi`, limited to blocks intersecting `y0..y1`.
+    pub fn range_rects(&mut self, lo: usize, hi: usize, y0: f32, y1: f32) -> Vec<(f32, f32, f32, f32)> {
+        let mut out = Vec::new();
+        let cx = self.content_x;
+        let first = self.placed.partition_point(|b| b.src.end < lo);
+        let blocks: Vec<(f32, usize, Arc<LaidBlock>)> = self.placed[first..]
+            .iter()
+            .take_while(|b| b.src.start <= hi)
+            .filter(|b| b.y <= y1 && b.y + b.block.height >= y0)
+            .map(|b| (b.y, b.src.start, b.block.clone()))
+            .collect();
+        for (by, base, block) in blocks {
+            for place in &block.places {
+                let s = lo.max(base + place.src.start);
+                let e = hi.min(base + place.src.end);
+                if s >= e {
+                    continue;
+                }
+                let d0 = src_to_disp_clamped(&place.runs, s - base);
+                let d1 = src_to_disp_clamped(&place.runs, e - base);
+                let rects = self
+                    .with_layout(place, |l| {
+                        let a = Cursor::from_byte_index(l, d0, Affinity::Downstream);
+                        let b = Cursor::from_byte_index(l, d1, Affinity::Upstream);
+                        Selection::new(a, b).geometry(l)
+                    })
+                    .unwrap_or_default();
+                for (bb, _) in rects {
+                    out.push((cx + place.x + bb.x0 as f32, by + place.y + bb.y0 as f32, (bb.x1 - bb.x0) as f32, (bb.y1 - bb.y0) as f32));
+                }
+            }
+            for t in &block.targets {
+                let (s, e) = (base + t.src.start, base + t.src.end);
+                if t.kind == TargetKind::Line && lo <= s && e <= hi && lo < hi {
+                    let w = if t.src.start == t.src.end { 6.0 } else { t.w };
+                    out.push((cx + t.x, by + t.y, w, t.h));
+                }
+            }
+        }
+        out
+    }
+
+    /// Source offset under the document point (x, y), the affinity there, and the checkbox under
+    /// the point if any.
+    pub(crate) fn hit(&mut self, x: f32, y: f32) -> (usize, Affinity, Option<R>) {
+        if self.placed.is_empty() {
+            return (0, Affinity::Downstream, None);
+        }
+        let i = self.placed.partition_point(|b| b.y + b.block.height < y).min(self.placed.len() - 1);
+        // In a gap between blocks, take the nearer one.
+        let mut bi = i;
+        if i > 0 && y < self.placed[i].y {
+            let above = &self.placed[i - 1];
+            if y - (above.y + above.block.height) < self.placed[i].y - y {
+                bi = i - 1;
+            }
+        }
+        let (by, base, block) = (self.placed[bi].y, self.placed[bi].src.start, self.placed[bi].block.clone());
+        let (px, py) = (x - self.content_x, y - by);
+        for t in &block.targets {
+            if t.kind == TargetKind::Checkbox && px >= t.x && px <= t.x + t.w && py >= t.y && py <= t.y + t.h {
+                return (base + t.src.start, Affinity::Downstream, Some(base + t.src.start..base + t.src.end));
+            }
+        }
+        let dist = |x0: f32, y0: f32, w: f32, h: f32| {
+            let dx = (x0 - px).max(px - (x0 + w)).max(0.0);
+            let dy = (y0 - py).max(py - (y0 + h)).max(0.0);
+            dy * 1000.0 + dx
+        };
+        let best_place = block.places.iter().map(|p| (dist(p.x, p.y, p.w, p.h), p)).min_by(|a, b| a.0.total_cmp(&b.0));
+        let best_target = block
+            .targets
+            .iter()
+            .filter(|t| t.kind == TargetKind::Line)
+            .map(|t| (dist(t.x, t.y, t.w, t.h), t))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let use_place = match (&best_place, &best_target) {
+            (Some((dp, _)), Some((dt, _))) => dp <= dt,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        if use_place {
+            let (_, place) = best_place.expect("checked above");
+            let (lx, ly) = (px - place.x, py - place.y);
+            return match self.with_layout(place, |l| Cursor::from_point(l, lx, ly)) {
+                Some(c) => (base + disp_to_src(&place.runs, c.index()), c.affinity(), None),
+                None => (base + place.src.start, Affinity::Downstream, None),
+            };
+        }
+        match best_target {
+            Some((_, t)) => (base + t.src.start, Affinity::Downstream, None),
+            None => (base, Affinity::Downstream, None),
+        }
+    }
+
+    /// The source offset on the visual line above (`dir < 0`) or below the caret, nearest to `x`.
+    /// Returns the source offset and the found line's top / bottom (document coordinates).
+    pub(crate) fn line_target(&mut self, caret: (f32, f32, f32, f32), x: f32, dir: i32) -> Option<(usize, f32, f32)> {
+        let bi = self.block_index(self.ed.focus)?;
+        let lo = bi.saturating_sub(3);
+        let hi = (bi + 4).min(self.placed.len());
+        let cx = self.content_x;
+        let (top, bottom) = (caret.1, caret.1 + caret.3);
+        // (sort key, horizontal distance, block, place, target, line top, line bottom)
+        type Best = Option<(f32, f32, usize, Option<usize>, Option<usize>, f32, f32)>;
+        let mut best: Best = None;
+        let consider = |t: f32, btm: f32, l: f32, r: f32, b: usize, place: Option<usize>, target: Option<usize>, best: &mut Best| {
+            let ok = if dir < 0 { btm <= top + 0.5 } else { t >= bottom - 0.5 };
+            if !ok {
+                return;
+            }
+            let key = if dir < 0 { -btm } else { t };
+            let dx = (l - x).max(x - r).max(0.0);
+            let better = match best {
+                None => true,
+                Some((k, d, ..)) => key < *k - 0.5 || ((key - *k).abs() <= 0.5 && dx < *d),
+            };
+            if better {
+                *best = Some((key, dx, b, place, target, t, btm));
+            }
+        };
+        for b in lo..hi {
+            let (by, block) = (self.placed[b].y, self.placed[b].block.clone());
+            for (pi, place) in block.places.iter().enumerate() {
+                let lines: Vec<(f32, f32)> = self
+                    .with_layout(place, |l| l.lines().map(|ln| (ln.metrics().block_min_coord, ln.metrics().block_max_coord)).collect())
+                    .unwrap_or_default();
+                for (t, btm) in lines {
+                    consider(by + place.y + t, by + place.y + btm, cx + place.x, cx + place.x + place.w, b, Some(pi), None, &mut best);
+                }
+            }
+            for (ti, t) in block.targets.iter().enumerate() {
+                if t.kind == TargetKind::Line {
+                    consider(by + t.y, by + t.y + t.h, cx + t.x, cx + t.x + t.w, b, None, Some(ti), &mut best);
+                }
+            }
+        }
+        let (_, _, b, place, target, top, bottom) = best?;
+        let mid = (top + bottom) / 2.0;
+        let (by, base, block) = (self.placed[b].y, self.placed[b].src.start, self.placed[b].block.clone());
+        if let Some(pi) = place {
+            let pl = &block.places[pi];
+            let (lx, ly) = (x - cx - pl.x, mid - by - pl.y);
+            let c = self.with_layout(pl, |l| Cursor::from_point(l, lx, ly))?;
+            return Some((base + disp_to_src(&pl.runs, c.index()), top, bottom));
+        }
+        target.map(|ti| (base + block.targets[ti].src.start, top, bottom))
+    }
+
+    /// Source range of the visual line holding `p` (for Home / End).
+    pub(crate) fn visual_line(&mut self, p: usize, affinity: Affinity) -> Option<(usize, usize)> {
+        let bi = self.block_index(p)?;
+        let (base, block) = (self.placed[bi].src.start, self.placed[bi].block.clone());
+        let rel = p.saturating_sub(base);
+        let place = block.places.iter().find(|pl| src_to_disp(&pl.runs, rel).is_some())?;
+        let d = src_to_disp(&place.runs, rel)?;
+        let (s, e) = self.with_layout(place, |l| {
+            let sel = Selection::from_byte_index(l, d, affinity);
+            (sel.line_start(l, false).focus().index(), sel.line_end(l, false).focus().index())
+        })?;
+        Some((base + disp_to_src(&place.runs, s), base + disp_to_src(&place.runs, e)))
+    }
+}
+
+fn break_entry(e: &mut ParaEntry, w: f32, align: Align) {
+    if e.broken == Some((w.to_bits(), align)) {
+        return;
+    }
+    let a = match align {
+        Align::Center => Alignment::Center,
+        Align::Right => Alignment::End,
+        _ => Alignment::Start,
+    };
+    e.layout.set_alignment(a, AlignmentOptions::default());
+    e.layout.break_all_lines(Some(w.max(1.0)));
+    e.broken = Some((w.to_bits(), align));
+}
+
+/// Display offset for source offset `s`, if `s` is shown.
+pub(crate) fn src_to_disp(runs: &[MapRun], s: usize) -> Option<usize> {
+    for r in runs {
+        if r.atomic {
+            if s == r.src {
+                return Some(r.disp);
+            }
+            if s == r.src + r.slen {
+                return Some(r.disp + r.dlen);
+            }
+        } else if r.src <= s && s <= r.src + r.slen {
+            return Some(r.disp + (s - r.src));
+        }
+    }
+    None
+}
+
+/// Nearest display offset for a source offset that may be hidden.
+pub(crate) fn src_to_disp_clamped(runs: &[MapRun], s: usize) -> usize {
+    if let Some(d) = src_to_disp(runs, s) {
+        return d;
+    }
+    let mut best = (usize::MAX, 0);
+    for r in runs {
+        for (sp, dp) in [(r.src, r.disp), (r.src + r.slen, r.disp + r.dlen)] {
+            let dist = sp.abs_diff(s);
+            if dist < best.0 {
+                best = (dist, dp);
+            }
+        }
+    }
+    best.1
+}
+
+/// Source offset for display offset `d`. At the boundary between two runs the earlier run's end
+/// wins (so a click just before hidden markers lands before them).
+pub(crate) fn disp_to_src(runs: &[MapRun], d: usize) -> usize {
+    let mut at_end: Option<usize> = None;
+    for r in runs {
+        if d < r.disp {
+            break;
+        }
+        let end = r.disp + r.dlen;
+        if d == end && (r.dlen > 0 || d == r.disp) && !(r.dlen == 0 && at_end.is_some()) {
+            at_end = Some(r.src + r.slen);
+            continue;
+        }
+        if d < end {
+            if d == r.disp {
+                if let Some(a) = at_end {
+                    return a;
+                }
+            }
+            if r.atomic {
+                return if (d - r.disp) * 2 >= r.dlen { r.src + r.slen } else { r.src };
+            }
+            return r.src + (d - r.disp);
+        }
+    }
+    at_end.unwrap_or_else(|| runs.last().map_or(0, |r| r.src + r.slen))
+}
+
+fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts: &mut FontRegistry, out: &mut Vec<Item>) -> ParaOut {
+    let mut bg = Vec::new();
+    let mut fg = Vec::new();
+    for line in layout.lines() {
+        for item in line.items() {
+            match item {
+                PositionedLayoutItem::GlyphRun(gr) => {
+                    let run = gr.run();
+                    let font = run.font();
+                    let synth = run.synthesis();
+                    let set: Vec<(u32, f32)> =
+                        synth.variation_settings().iter().map(|(t, v)| (u32::from_be_bytes(t.to_be_bytes()), *v)).collect();
+                    let vars = fonts.instance(&font.data, font.index, &set, run.font_size());
+                    let fid = fonts.intern(&font.data, font.index, &vars);
+                    let style = gr.style();
+                    let paint = style.brush;
+                    let m = run.font_metrics();
+                    let x0 = ox + gr.offset();
+                    let base = oy + gr.baseline();
+                    let adv = gr.advance();
+                    if paint.bg != 0 {
+                        bg.push(Item::Rect { x: x0 - 2.0, y: base - m.ascent - 1.0, w: adv + 4.0, h: m.ascent + m.descent + 2.0, color: paint.bg, radius: 4.0 });
+                    }
+                    let glyphs: Vec<GlyphPos> = gr.positioned_glyphs().map(|g| GlyphPos { id: g.id as u16, x: ox + g.x, y: oy + g.y }).collect();
+                    fg.push(Item::Glyphs { font: fid, size: run.font_size(), color: paint.color, embolden: synth.embolden(), skew: synth.skew().unwrap_or(0.0), glyphs });
+                    if let Some(d) = &style.underline {
+                        let off = d.offset.unwrap_or(m.underline_offset);
+                        let sz = d.size.unwrap_or(m.underline_size).max(1.0);
+                        let c = if d.brush.color != 0 { d.brush.color } else { paint.color };
+                        fg.push(Item::Rect { x: x0, y: base - off, w: adv, h: sz, color: c, radius: 0.0 });
+                    }
+                    if let Some(d) = &style.strikethrough {
+                        let off = d.offset.unwrap_or(m.strikethrough_offset);
+                        let sz = d.size.unwrap_or(m.strikethrough_size).max(1.0);
+                        let c = if d.brush.color != 0 { d.brush.color } else { paint.color };
+                        fg.push(Item::Rect { x: x0, y: base - off, w: adv, h: sz, color: c, radius: 0.0 });
+                    }
+                }
+                PositionedLayoutItem::InlineBox(ib) => match objs.get(ib.id as usize) {
+                    Some(BoxObj::Math(mb)) => {
+                        for it in &mb.items {
+                            fg.push(it.translated(ox + ib.x, oy + ib.y));
+                        }
+                    }
+                    Some(BoxObj::Image(id)) => {
+                        fg.push(Item::Image { id: *id, x: ox + ib.x, y: oy + ib.y, w: ib.width, h: ib.height });
+                    }
+                    None => {}
+                },
+            }
+        }
+    }
+    out.extend(bg);
+    out.extend(fg);
+    ParaOut { height: layout.height(), first_baseline: layout.first_baseline().unwrap_or(0.0) }
+}
+
+/// Blank lines. Between two blocks (`edge` false) the first one is only the ordinary paragraph
+/// gap and not a caret stop; every further one is a full line the caret can sit on. At the
+/// start / end of a container every blank line is such a line.
+fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f32) -> LaidBlock {
+    let k = lines.len();
+    let height = if edge { k as f32 * line_h } else { gap + (k.saturating_sub(1)) as f32 * line_h };
+    let targets = lines
+        .iter()
+        .enumerate()
+        .filter(|(j, _)| edge || *j > 0)
+        .map(|(j, l)| {
+            let y = if edge { j as f32 * line_h } else { gap + (j - 1) as f32 * line_h };
+            Target { src: l.start - base..l.end - base, x: 0.0, y, w, h: line_h, kind: TargetKind::Line }
+        })
+        .collect();
+    LaidBlock { height, items: Vec::new(), paras: Vec::new(), places: Vec::new(), targets, images: Vec::new(), image_sig: 0 }
+}
+
+/// Hash of what is revealed in `b` for the caret; 0 when nothing is (so the cache is shared
+/// with the caret-less layout).
+fn reveal_sig(b: &Block, rv: Reveal) -> u64 {
+    let Some(c) = rv.caret else { return 0 };
+    if c < b.range.start || c > b.range.end {
+        return 0;
+    }
+    let base = b.range.start;
+    let mut h = DefaultHasher::new();
+    let mut any = false;
+    fn inl(nodes: &[Inline], rv: Reveal, base: usize, h: &mut DefaultHasher, any: &mut bool) {
+        for n in nodes {
+            if !rv.at(&n.range) {
+                continue;
+            }
+            let shows = match &n.kind {
+                InlineKind::Math { .. } | InlineKind::Image { .. } => true,
+                InlineKind::Text | InlineKind::SoftBreak => false,
+                _ => rv.markers,
+            };
+            if shows {
+                (n.range.start - base, n.range.end - base).hash(h);
+                *any = true;
+            }
+            match &n.kind {
+                InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } => inl(children, rv, base, h, any),
+                _ => {}
+            }
+        }
+    }
+    fn blk(b: &Block, rv: Reveal, base: usize, h: &mut DefaultHasher, any: &mut bool) {
+        if !rv.at(&b.range) {
+            return;
+        }
+        match &b.kind {
+            BlockKind::Paragraph(i) => inl(&i.nodes, rv, base, h, any),
+            BlockKind::Heading { content, .. } => {
+                if rv.markers {
+                    (1u8, b.range.start - base).hash(h);
+                    *any = true;
+                }
+                inl(&content.nodes, rv, base, h, any);
+            }
+            BlockKind::Code { .. } | BlockKind::Math { .. } | BlockKind::Rule { .. } => {
+                (2u8, b.range.start - base).hash(h);
+                *any = true;
+            }
+            BlockKind::Quote { children } => children.iter().for_each(|c| blk(c, rv, base, h, any)),
+            BlockKind::Callout { title, line, children, .. } => {
+                if rv.marks(line) {
+                    (3u8, line.start - base).hash(h);
+                    *any = true;
+                }
+                inl(&title.nodes, rv, base, h, any);
+                children.iter().for_each(|c| blk(c, rv, base, h, any));
+            }
+            BlockKind::List { items, .. } => {
+                for it in items {
+                    it.children.iter().for_each(|c| blk(c, rv, base, h, any));
+                }
+            }
+            BlockKind::Table { rows, .. } => {
+                for r in rows {
+                    for cell in &r.cells {
+                        inl(&cell.inlines.nodes, rv, base, h, any);
+                    }
+                }
+            }
+            BlockKind::Blank { .. } => {}
+        }
+    }
+    blk(b, rv, base, &mut h, &mut any);
+    if any { h.finish() | 1 } else { 0 }
+}
+
+static HALF_WIDTH: [FontFeature; 1] = [FontFeature::new(Tag::new(b"halt"), 1)];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Punct {
+    Open,
+    Close,
+    Middle,
+}
+
+/// Simplified-Chinese classes: 、。，：；！？ sit on the left of their em box, like closing brackets.
+fn punct_class(c: char) -> Option<Punct> {
+    match c {
+        '「' | '『' | '（' | '〔' | '【' | '《' | '〈' | '［' | '｛' | '“' | '‘' => Some(Punct::Open),
+        '」' | '』' | '）' | '〕' | '】' | '》' | '〉' | '］' | '｝' | '”' | '’' | '、' | '。' | '，' | '．' | '：' | '；'
+        | '！' | '？' => Some(Punct::Close),
+        '・' | '·' => Some(Punct::Middle),
+        _ => None,
+    }
+}
+
+/// Byte ranges of the punctuation marks to draw half-width: an opening mark right after an
+/// opening, closing or middle mark, and a closing mark right before a closing or middle mark.
+fn punctuation_to_trim(text: &str) -> Vec<Range<usize>> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        let Some(cls) = punct_class(c) else { continue };
+        let prev = k.checked_sub(1).and_then(|p| punct_class(chars[p].1));
+        let next = chars.get(k + 1).and_then(|n| punct_class(n.1));
+        let trim = match cls {
+            Punct::Open => prev.is_some(),
+            Punct::Close => matches!(next, Some(Punct::Close | Punct::Middle)),
+            Punct::Middle => false,
+        };
+        if trim {
+            out.push(i..i + c.len_utf8());
+        }
+    }
+    out
+}
+
+fn optical_size(size: f32) -> StyleProperty<'static, Paint> {
+    StyleProperty::FontVariations(FontVariations::List(Cow::Owned(vec![FontVariation::new(Tag::new(b"opsz"), size)])))
+}
+
+fn top_rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) -> Item {
+    // Quarter circles approximated with cubic Béziers (k = 0.5523).
+    let k = 0.5523 * r;
+    Item::Path {
+        ops: vec![
+            PathOp::Move(x, y + h),
+            PathOp::Line(x, y + r),
+            PathOp::Cubic(x, y + r - k, x + r - k, y, x + r, y),
+            PathOp::Line(x + w - r, y),
+            PathOp::Cubic(x + w - r + k, y, x + w, y + r - k, x + w, y + r),
+            PathOp::Line(x + w, y + h),
+            PathOp::Close,
+        ],
+        color,
+        fill: true,
+        width: 0.0,
+    }
+}
+
+pub(crate) fn ms(t0: Instant) -> f64 {
+    t0.elapsed().as_secs_f64() * 1000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn display_source_mapping() {
+        // "a**b**c" with markers hidden: display "abc"; the hidden '**' have no display position.
+        let runs = vec![
+            MapRun { disp: 0, src: 0, dlen: 1, slen: 1, atomic: false },
+            MapRun { disp: 1, src: 3, dlen: 1, slen: 1, atomic: false },
+            MapRun { disp: 2, src: 6, dlen: 1, slen: 1, atomic: false },
+        ];
+        assert_eq!(src_to_disp(&runs, 3), Some(1));
+        assert_eq!(src_to_disp(&runs, 2), None);
+        assert_eq!(src_to_disp_clamped(&runs, 2), 1);
+        // Between 'a' and 'b': before the hidden markers.
+        assert_eq!(disp_to_src(&runs, 1), 1);
+        assert_eq!(disp_to_src(&runs, 3), 7);
+        // A formula drawn as one box: before it is its start, after it is its end.
+        let f = vec![
+            MapRun { disp: 0, src: 0, dlen: 2, slen: 2, atomic: false },
+            MapRun { disp: 2, src: 2, dlen: 3, slen: 7, atomic: true },
+        ];
+        assert_eq!(src_to_disp(&f, 9), Some(5));
+        assert_eq!(disp_to_src(&f, 5), 9);
+        assert_eq!(disp_to_src(&f, 2), 2);
+    }
+
+    fn image_cmds(e: &mut Engine) -> Vec<crate::paint::MdCmd> {
+        e.paint(0.0, 1e6);
+        e.paint_buf.cmds.iter().filter(|c| c.kind == crate::paint::CMD_IMAGE).copied().collect()
+    }
+
+    #[test]
+    fn images_are_laid_out_once_the_host_reports_a_size() {
+        let mut e = Engine::new(false, 15.0);
+        e.set_text("text\n\n![a cat](img/cat.png)\n\nmore ![[b.png|40]] inline\n".into());
+        let h0 = e.layout(640.0);
+        // Not answered yet: placeholders, no picture.
+        assert!(image_cmds(&mut e).is_empty());
+        let mut asked = Vec::new();
+        while let Some((id, url)) = e.images.next_request() {
+            asked.push((id, url.to_string()));
+        }
+        assert_eq!(asked, [(0, "img/cat.png".to_string()), (1, "b.png".to_string())]);
+        // A picture wider than the column is shrunk keeping its proportions; `|40` sets the width.
+        e.images.set_size(0, 2000.0, 1000.0);
+        e.images.set_size(1, 80.0, 60.0);
+        let h1 = e.layout(640.0);
+        let cmds = image_cmds(&mut e);
+        assert_eq!(cmds.len(), 2);
+        let content_w = 640.0 - 2.0 * e.content_x;
+        assert!((cmds[0].w - content_w).abs() < 0.5 && (cmds[0].h - content_w / 2.0).abs() < 0.5, "{:?}", cmds[0]);
+        assert_eq!((cmds[1].w, cmds[1].h), (40.0, 30.0));
+        assert!(h1 > h0 + 250.0, "{h0} → {h1}");
+        // The image source ids are what the host gets in the command.
+        assert_eq!((cmds[0].font, cmds[1].font), (0, 1));
+        // Not loadable: placeholder again, no request repeated.
+        e.images.set_size(0, 0.0, 0.0);
+        e.layout(640.0);
+        assert_eq!(image_cmds(&mut e).len(), 1);
+        assert!(e.images.next_request().is_none());
+    }
+
+    #[test]
+    fn caret_in_an_image_shows_its_source_above_the_picture() {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        let src = "a\n\n![cat](c.png)\n\nb";
+        e.set_text(src.into());
+        e.layout(640.0);
+        while let Some((id, _)) = e.images.next_request() {
+            e.images.set_size(id, 300.0, 200.0);
+        }
+        e.layout(640.0);
+        let pic = image_cmds(&mut e)[0];
+        // Caret at the end of the image source: the source line, then the picture below it.
+        let end = src.find(".png)").unwrap() + 5;
+        e.set_selection(end, end);
+        let caret = e.caret().unwrap();
+        let shown = image_cmds(&mut e)[0];
+        assert!(caret.1 + caret.3 <= shown.y + 0.5, "caret {caret:?}, picture {shown:?}");
+        assert!(shown.y > pic.y + 10.0);
+        assert!(caret.3 < 40.0, "the caret is a text line, not the picture's height: {caret:?}");
+    }
+}

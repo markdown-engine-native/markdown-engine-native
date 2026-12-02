@@ -1,0 +1,187 @@
+// mdcore — C interface of the demo Markdown engine core (hand-written; keep in sync with src/ffi.rs).
+//
+// Single-threaded: call every function for one engine from the same thread.
+// Pointers returned by md_paint / md_font stay valid until the next md_set_* / md_layout /
+// md_paint call on that engine, or until md_engine_free.
+//
+// Coordinates are points in document space: x to the right, y downward, origin at the top-left
+// of the document. Glyph positions are baseline points. Colours are 0xRRGGBBAA.
+
+#ifndef MDCORE_H
+#define MDCORE_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct MdEngine MdEngine;
+
+enum {
+    MD_CMD_GLYPHS = 1,      // font, size, color; glyphs [start, start+count); flags&1 = embolden; radius = skew (deg)
+    MD_CMD_FILL_RECT = 2,   // x, y, w, h, color, radius
+    MD_CMD_STROKE_RECT = 3, // x, y, w, h, color, radius, size = line width
+    MD_CMD_LINE = 4,        // (x, y) -> (w, h), color, size = line width
+    MD_CMD_FILL_PATH = 5,   // path ops [start, start+count), color
+    MD_CMD_STROKE_PATH = 6, // path ops [start, start+count), color, size = line width
+    MD_CMD_IMAGE = 7,       // font = image id (md_image_*), x, y, w, h: draw the host's picture into the rect
+};
+
+enum {
+    MD_PATH_MOVE = 0,  // x, y
+    MD_PATH_LINE = 1,  // x, y
+    MD_PATH_QUAD = 2,  // control x1, y1; end x, y
+    MD_PATH_CUBIC = 3, // controls x1, y1, x2, y2; end x, y
+    MD_PATH_CLOSE = 4,
+};
+
+typedef struct MdCmd {
+    uint32_t kind;
+    uint32_t color;
+    uint32_t font;
+    uint32_t start;
+    uint32_t count;
+    uint32_t flags;
+    float x, y, w, h;
+    float size;
+    float radius;
+} MdCmd;
+
+typedef struct MdPathOp {
+    uint32_t op;
+    float x, y, x1, y1, x2, y2;
+} MdPathOp;
+
+typedef struct MdPaintList {
+    const MdCmd *cmds;
+    size_t cmd_count;
+    const uint16_t *glyph_ids;
+    const float *glyph_pos; // x, y pairs
+    size_t glyph_count;
+    const MdPathOp *path_ops;
+    size_t path_count;
+} MdPaintList;
+
+typedef struct MdFontInfo {
+    const uint8_t *data; // whole font file (may be a collection)
+    size_t len;
+    uint32_t index;      // face index inside a collection
+    uint32_t var_count;  // variation axes to apply (user-space values)
+    const uint32_t *var_tags;
+    const float *var_values;
+} MdFontInfo;
+
+typedef struct MdStats {
+    double init_ms;
+    double parse_ms;
+    double layout_ms;
+    double paint_ms;
+    uint32_t blocks;
+    uint32_t blocks_reused;
+    uint32_t paras_shaped;
+    uint32_t paras_rebroken;
+    uint32_t maths_typeset;
+    uint32_t cmds;
+    uint32_t glyphs;
+    uint32_t chars;
+    uint32_t fonts;
+} MdStats;
+
+typedef struct MdRect {
+    float x, y, w, h;
+} MdRect;
+
+// Commands for md_command (OR MD_EXTEND to extend the selection).
+enum {
+    MD_LEFT = 1, MD_RIGHT = 2, MD_UP = 3, MD_DOWN = 4,
+    MD_WORD_LEFT = 5, MD_WORD_RIGHT = 6, MD_LINE_START = 7, MD_LINE_END = 8,
+    MD_DOC_START = 9, MD_DOC_END = 10,
+    MD_DELETE_BACK = 20, MD_DELETE_FORWARD = 21, MD_DELETE_WORD_BACK = 22, MD_DELETE_TO_LINE_START = 23,
+    MD_NEWLINE = 30, MD_TAB = 31, MD_BACKTAB = 32, MD_SOFT_NEWLINE = 33,
+    MD_SELECT_ALL = 40,
+    MD_EXTEND = 0x100,
+};
+
+MdEngine *md_engine_new(bool dark, float base_size);
+void md_engine_free(MdEngine *e);
+void md_set_text(MdEngine *e, const uint8_t *utf8, size_t len);
+// n copies, every line of each later copy made unique (honest timings on large documents).
+void md_set_text_repeated(MdEngine *e, const uint8_t *utf8, size_t len, uint32_t n);
+// Current source text (UTF-8, not NUL-terminated).
+const uint8_t *md_source(const MdEngine *e, size_t *out_len);
+void md_set_theme(MdEngine *e, bool dark, float base_size);
+// Editing on/off (caret, markers revealed under it) and whether markers are revealed at all.
+void md_set_editable(MdEngine *e, bool editable, bool reveal_markers);
+float md_layout(MdEngine *e, float width);
+float md_doc_height(const MdEngine *e);
+void md_paint(MdEngine *e, float y0, float y1, MdPaintList *out);
+bool md_font(const MdEngine *e, uint32_t id, MdFontInfo *out);
+void md_stats(const MdEngine *e, MdStats *out);
+uint32_t md_background(const MdEngine *e);
+// Increases with every change of the text (edits, undo, composition).
+uint64_t md_revision(const MdEngine *e);
+
+// Editing. Positions are UTF-16 code units of the whole source. Every call that changes the
+// text or the selection lays the document out again at the last width.
+// repl_start < 0: replace the marked text (if any) or the selection.
+void md_insert_text(MdEngine *e, const uint8_t *utf8, size_t len, int64_t repl_start, int64_t repl_len);
+void md_set_marked_text(MdEngine *e, const uint8_t *utf8, size_t len, uint32_t sel_start, uint32_t sel_len,
+                        int64_t repl_start, int64_t repl_len);
+void md_unmark_text(MdEngine *e);
+bool md_marked_range(const MdEngine *e, uint32_t *start, uint32_t *len);
+void md_selected_range(const MdEngine *e, uint32_t *start, uint32_t *len);
+void md_set_selected_range(MdEngine *e, uint32_t start, uint32_t len);
+uint32_t md_length_u16(const MdEngine *e);
+const uint8_t *md_substring(const MdEngine *e, uint32_t start, uint32_t len, size_t *out_len,
+                            uint32_t *actual_start, uint32_t *actual_len);
+bool md_first_rect(MdEngine *e, uint32_t start, uint32_t len, MdRect *out); // document coordinates
+uint32_t md_index_at(MdEngine *e, float x, float y);
+bool md_caret_rect(MdEngine *e, MdRect *out);
+void md_command(MdEngine *e, uint32_t command);
+void md_mouse(MdEngine *e, uint32_t phase /* 0 down, 1 drag */, float x, float y, uint32_t clicks, bool shift);
+bool md_undo(MdEngine *e);
+bool md_redo(MdEngine *e);
+bool md_can_undo(const MdEngine *e);
+bool md_can_redo(const MdEngine *e);
+const uint8_t *md_selected_text(const MdEngine *e, size_t *out_len);
+void md_set_auto_pair(MdEngine *e, bool on);
+
+// Tables: the cell holding the caret, and structure operations (one undo step each).
+enum {
+    MD_TABLE_ROW_ABOVE = 1, MD_TABLE_ROW_BELOW = 2, MD_TABLE_COL_LEFT = 3, MD_TABLE_COL_RIGHT = 4,
+    MD_TABLE_DELETE_ROW = 5, MD_TABLE_DELETE_COL = 6,
+    MD_TABLE_ALIGN_LEFT = 7, MD_TABLE_ALIGN_CENTER = 8, MD_TABLE_ALIGN_RIGHT = 9, MD_TABLE_ALIGN_NONE = 10,
+};
+bool md_table_state(const MdEngine *e, uint32_t *row, uint32_t *col, uint32_t *rows, uint32_t *cols);
+bool md_table_op(MdEngine *e, uint32_t op);
+
+// Find and replace. md_find selects the first match at or after the selection; empty query ends.
+uint32_t md_find(MdEngine *e, const uint8_t *utf8, size_t len, bool case_sensitive);
+bool md_find_next(MdEngine *e, bool backwards);
+void md_find_status(const MdEngine *e, uint32_t *count, int32_t *current);
+uint32_t md_replace(MdEngine *e, const uint8_t *utf8, size_t len, bool all);
+void md_find_clear(MdEngine *e);
+
+// Spell checking support: prose ranges (UTF-16 start/length pairs) in rows y0..y1, and the
+// rectangles of any UTF-16 range.
+size_t md_prose_ranges(const MdEngine *e, float y0, float y1, uint32_t *out, size_t cap);
+size_t md_range_rects(MdEngine *e, uint32_t start, uint32_t len, MdRect *out, size_t cap);
+
+// Images. The engine does not read files: after md_layout, ask for the sources it met, load
+// them (relative to the document, from the network, ...), report each natural size in pixels
+// (0 x 0 = cannot be loaded), lay out again. MD_CMD_IMAGE then names the id to draw.
+// md_image_next_request returns id + 1, or 0 when there is nothing new; each source is handed
+// out once. md_image_reset forgets all sources (another document was opened).
+uint32_t md_image_next_request(MdEngine *e, const uint8_t **url, size_t *url_len);
+bool md_image_url(const MdEngine *e, uint32_t id, const uint8_t **url, size_t *url_len);
+void md_image_set_size(MdEngine *e, uint32_t id, float width, float height);
+void md_image_reset(MdEngine *e);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif // MDCORE_H

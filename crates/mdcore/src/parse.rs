@@ -1,0 +1,1260 @@
+//! Source-mapped parser for a practical Markdown subset (GFM tables, math, callouts, task lists).
+//!
+//! Every node carries absolute byte ranges into the source, including the markers, so the
+//! renderer can hide or reveal markers and map any on-screen position back to the source.
+//! Container prefixes (`> `, list indentation) are never part of a node: nested blocks are parsed
+//! from "line views" whose start is past the prefix. Still a spike: the whole document is parsed
+//! again after each edit (block-incremental parsing is the next step, see docs/RESEARCH.md §7).
+
+use std::ops::Range;
+
+pub type R = Range<usize>;
+
+// ---------------------------------------------------------------------------
+// Tree
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DelimKind {
+    Strong,
+    Emph,
+    StrongEmph,
+    Strike,
+    Highlight,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum InlineKind {
+    Text,
+    /// `\*`: the escaped character is the last char of the range.
+    Escape,
+    /// A source line break inside a paragraph; the range runs to the next line's content start.
+    SoftBreak,
+    /// Two trailing spaces or a backslash, then the line break.
+    HardBreak,
+    Code { inner: R },
+    Math { inner: R },
+    /// `marker` is the length of the opening (= closing) marker.
+    Delim { kind: DelimKind, marker: usize, children: Vec<Inline> },
+    Link { text: R, children: Vec<Inline> },
+    Wiki { display: R },
+    /// `![alt](src "title")`, or an Obsidian embed `![[file.png]]`. `src` is the destination as
+    /// written (no angle brackets or title); `size` is an Obsidian size (`![alt|300](…)`,
+    /// `![[file.png|300x200]]`), 0 where not given.
+    Image { alt: R, src: R, size: (u32, u32) },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Inline {
+    pub range: R,
+    pub kind: InlineKind,
+}
+
+/// Inline content plus the source range of each of its lines (caret stops).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
+pub struct Inlines {
+    pub nodes: Vec<Inline>,
+    pub lines: Vec<R>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Align {
+    None,
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Block {
+    pub range: R,
+    pub kind: BlockKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum BlockKind {
+    Paragraph(Inlines),
+    /// `marker` is `## ` (hashes and the following space).
+    Heading { level: u8, marker: R, content: Inlines },
+    /// Lines are the content after any container prefix.
+    Code { lang: String, open: R, close: Option<R>, body: Vec<R> },
+    Math { lines: Vec<R>, tex: String },
+    Rule { line: R },
+    Quote { children: Vec<Block> },
+    /// `header` is `[!type]` (plus `+`/`-`); `line` is the whole title line.
+    Callout { kind: String, header: R, title: Inlines, line: R, children: Vec<Block> },
+    List { ordered: bool, start: u64, items: Vec<ListItem> },
+    /// `rows[0]` is the header row.
+    Table { aligns: Vec<Align>, rows: Vec<Row> },
+    /// One or more empty lines. `sep`: between two blocks of the same container, where the first
+    /// line only separates them (drawn as the ordinary gap, not a caret stop); the further lines
+    /// are full lines the caret can sit on. At the start / end of a container every line is one.
+    Blank { lines: Vec<R>, sep: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ListItem {
+    pub range: R,
+    /// From the marker to the content start, task box included.
+    pub marker: R,
+    pub ordered: bool,
+    pub number: u64,
+    /// Checked state and the `[ ]` box.
+    pub task: Option<(bool, R)>,
+    pub content_start: usize,
+    pub children: Vec<Block>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Row {
+    pub line: R,
+    pub cells: Vec<Cell>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Cell {
+    /// Trimmed content; empty cells get an empty range after the leading space.
+    pub content: R,
+    pub inlines: Inlines,
+}
+
+pub struct Doc {
+    pub blocks: Vec<Block>,
+    /// Where the caret may rest (inclusive ends), sorted.
+    pub stops: Vec<R>,
+    /// Hidden prefixes that Backspace at their end removes (list markers, quote `> `).
+    pub unwrap: Vec<R>,
+}
+
+// ---------------------------------------------------------------------------
+// Lines
+// ---------------------------------------------------------------------------
+
+/// A line, or what is left of it after container prefixes: `text` starts at byte `start`.
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    start: usize,
+    text: &'a str,
+}
+
+impl<'a> Line<'a> {
+    fn end(&self) -> usize {
+        self.start + self.text.len()
+    }
+    fn range(&self) -> R {
+        self.start..self.end()
+    }
+    /// The line without its first `n` bytes.
+    fn skip(&self, n: usize) -> Line<'a> {
+        let n = n.min(self.text.len());
+        Line { start: self.start + n, text: &self.text[n..] }
+    }
+    fn trim_start(&self) -> Line<'a> {
+        let t = self.text.trim_start();
+        self.skip(self.text.len() - t.len())
+    }
+    fn is_blank(&self) -> bool {
+        self.text.trim().is_empty()
+    }
+}
+
+/// Lines without their `\n` (and `\r`). A text that is empty or ends with `\n` gets a final
+/// empty line, so the position after the last newline is a place the caret can be.
+fn split_lines(text: &str) -> Vec<Line<'_>> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            let t = &text[start..i];
+            out.push(Line { start, text: t.strip_suffix('\r').unwrap_or(t) });
+            start = i + 1;
+        }
+    }
+    out.push(Line { start, text: &text[start..] });
+    out
+}
+
+pub fn parse_document(text: &str) -> Doc {
+    let lines = split_lines(text);
+    let mut unwrap = Vec::new();
+    let blocks = parse_blocks(&lines, true, &mut unwrap);
+    let mut stops = Vec::new();
+    for b in &blocks {
+        block_stops(b, &mut stops);
+    }
+    stops.sort_by_key(|r| (r.start, r.end));
+    unwrap.sort_by_key(|r| r.start);
+    Doc { blocks, stops, unwrap }
+}
+
+pub fn block_stops(b: &Block, out: &mut Vec<R>) {
+    match &b.kind {
+        BlockKind::Paragraph(inl) => out.extend(inl.lines.iter().cloned()),
+        BlockKind::Heading { .. } => out.push(b.range.clone()),
+        BlockKind::Code { open, close, body, .. } => {
+            out.push(open.clone());
+            out.extend(body.iter().cloned());
+            if let Some(c) = close {
+                out.push(c.clone());
+            }
+        }
+        BlockKind::Math { lines, .. } => out.extend(lines.iter().cloned()),
+        BlockKind::Rule { line } => out.push(line.clone()),
+        BlockKind::Quote { children } => children.iter().for_each(|c| block_stops(c, out)),
+        BlockKind::Callout { line, children, .. } => {
+            out.push(line.clone());
+            children.iter().for_each(|c| block_stops(c, out));
+        }
+        BlockKind::List { items, .. } => {
+            for it in items {
+                if it.children.is_empty() {
+                    out.push(it.content_start..it.content_start);
+                }
+                it.children.iter().for_each(|c| block_stops(c, out));
+            }
+        }
+        BlockKind::Table { rows, .. } => {
+            for r in rows {
+                out.extend(r.cells.iter().map(|c| c.content.clone()));
+            }
+        }
+        BlockKind::Blank { lines, sep } => out.extend(lines.iter().skip(usize::from(*sep)).cloned()),
+    }
+}
+
+/// Leading whitespace as (columns, bytes); a tab advances to the next multiple of 4.
+fn indent_of(s: &str) -> (usize, usize) {
+    let (mut cols, mut bytes) = (0, 0);
+    for b in s.bytes() {
+        match b {
+            b' ' => cols += 1,
+            b'\t' => cols += 4 - cols % 4,
+            _ => break,
+        }
+        bytes += 1;
+    }
+    (cols, bytes)
+}
+
+/// Bytes covering up to `n` columns of leading whitespace.
+fn cols_bytes(s: &str, n: usize) -> usize {
+    let (mut cols, mut bytes) = (0, 0);
+    for b in s.bytes() {
+        if cols >= n {
+            break;
+        }
+        match b {
+            b' ' => cols += 1,
+            b'\t' => cols += 4 - cols % 4,
+            _ => break,
+        }
+        bytes += 1;
+    }
+    bytes
+}
+
+fn fence_open(t: &str) -> Option<(u8, usize, &str)> {
+    let c = *t.as_bytes().first()?;
+    if c != b'`' && c != b'~' {
+        return None;
+    }
+    let n = t.bytes().take_while(|&x| x == c).count();
+    if n < 3 {
+        return None;
+    }
+    let info = t[n..].trim();
+    if c == b'`' && info.contains('`') {
+        return None;
+    }
+    Some((c, n, info))
+}
+
+fn is_fence_close(t: &str, c: u8, n: usize) -> bool {
+    let t = t.trim();
+    let m = t.bytes().take_while(|&x| x == c).count();
+    m >= n && t[m..].trim().is_empty()
+}
+
+/// (level, marker length including the following space).
+fn atx(t: &str) -> Option<(u8, usize)> {
+    let n = t.bytes().take_while(|&b| b == b'#').count();
+    if n == 0 || n > 6 {
+        return None;
+    }
+    let rest = &t[n..];
+    if rest.is_empty() {
+        return Some((n as u8, n));
+    }
+    if !rest.starts_with(' ') && !rest.starts_with('\t') {
+        return None;
+    }
+    Some((n as u8, n + 1))
+}
+
+fn is_rule(t: &str) -> bool {
+    let t = t.trim_end();
+    let c = match t.bytes().next() {
+        Some(c @ (b'-' | b'*' | b'_')) => c,
+        _ => return false,
+    };
+    let mut count = 0;
+    for b in t.bytes() {
+        if b == c {
+            count += 1;
+        } else if b != b' ' && b != b'\t' {
+            return false;
+        }
+    }
+    count >= 3
+}
+
+struct Marker {
+    ordered: bool,
+    number: u64,
+    indent: usize,
+    indent_bytes: usize,
+    content_col: usize,
+    content_byte: usize,
+}
+
+fn list_marker(line: &str) -> Option<Marker> {
+    let (cols, bytes) = indent_of(line);
+    let rest = &line[bytes..];
+    let rb = rest.as_bytes();
+    if rb.is_empty() {
+        return None;
+    }
+    let (ordered, number, mlen) = if matches!(rb[0], b'-' | b'*' | b'+') {
+        (false, 0, 1)
+    } else {
+        let d = rb.iter().take_while(|b| b.is_ascii_digit()).count();
+        if d == 0 || d > 9 || rb.len() <= d || !matches!(rb[d], b'.' | b')') {
+            return None;
+        }
+        (true, rest[..d].parse().ok()?, d + 1)
+    };
+    let after = &rest[mlen..];
+    if after.is_empty() {
+        return Some(Marker {
+            ordered,
+            number,
+            indent: cols,
+            indent_bytes: bytes,
+            content_col: cols + mlen + 1,
+            content_byte: bytes + mlen,
+        });
+    }
+    let ab = after.as_bytes();
+    if ab[0] != b' ' && ab[0] != b'\t' {
+        return None;
+    }
+    let sp = ab.iter().take_while(|&&b| b == b' ').count();
+    let sp = if sp == 0 || sp > 4 { 1 } else { sp };
+    Some(Marker {
+        ordered,
+        number,
+        indent: cols,
+        indent_bytes: bytes,
+        content_col: cols + mlen + sp,
+        content_byte: bytes + mlen + sp.min(after.len()),
+    })
+}
+
+/// Whether `line` starts a block that interrupts a paragraph.
+fn starts_block(line: &str) -> bool {
+    let (cols, bytes) = indent_of(line);
+    if cols >= 4 {
+        return false;
+    }
+    let t = &line[bytes..];
+    t.trim().is_empty()
+        || fence_open(t).is_some()
+        || t.starts_with("$$")
+        || atx(t).is_some()
+        || is_rule(t)
+        || t.starts_with('>')
+        || list_marker(line).is_some_and(|m| !m.ordered || m.number == 1)
+}
+
+fn parse_delim_row(line: &str) -> Option<Vec<Align>> {
+    if !line.contains('|') || !line.contains('-') {
+        return None;
+    }
+    let mut out = Vec::new();
+    for r in split_row(line) {
+        let c = line[r].trim();
+        let left = c.starts_with(':');
+        let right = c.ends_with(':');
+        let mid = c.trim_matches(':');
+        if mid.is_empty() || !mid.bytes().all(|b| b == b'-') {
+            return None;
+        }
+        out.push(match (left, right) {
+            (true, true) => Align::Center,
+            (true, false) => Align::Left,
+            (false, true) => Align::Right,
+            _ => Align::None,
+        });
+    }
+    Some(out)
+}
+
+/// Raw cell ranges (local to `line`). A `|` inside a code span or a `$…$` formula does not
+/// split; neither does `\|`.
+fn split_row(line: &str) -> Vec<R> {
+    let lead = line.len() - line.trim_start().len();
+    let mut s = lead;
+    let mut e = line.trim_end().len();
+    if line[s..e].starts_with('|') {
+        s += 1;
+    }
+    if e > s && line[s..e].ends_with('|') && !line[s..e].ends_with("\\|") {
+        e -= 1;
+    }
+    let b = line.as_bytes();
+    let mut cells = Vec::new();
+    let mut cell_start = s;
+    let mut i = s;
+    while i < e {
+        match b[i] {
+            b'\\' if b.get(i + 1) == Some(&b'|') => {
+                i += 2;
+                continue;
+            }
+            b'`' => {
+                let run = count_run(b, i, b'`');
+                if let Some(close) = find_backtick_close(&b[..e], i + run, run) {
+                    i = close + run;
+                    continue;
+                }
+            }
+            b'$' => {
+                if let Some((_, end)) = scan_inline_math(&line[..e], i) {
+                    i = end;
+                    continue;
+                }
+            }
+            b'|' => {
+                cells.push(cell_start..i);
+                cell_start = i + 1;
+            }
+            _ => {}
+        }
+        i += line[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    cells.push(cell_start..e);
+    cells
+}
+
+fn parse_blocks(lines: &[Line], _top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        let (cols, bytes) = indent_of(line.text);
+        let t = line.skip(bytes);
+        if line.is_blank() {
+            let mut j = i;
+            let mut blank = Vec::new();
+            while j < lines.len() && lines[j].is_blank() {
+                blank.push(lines[j].range());
+                j += 1;
+            }
+            let sep = i > 0 && j < lines.len();
+            out.push(Block { range: blank[0].start..blank[blank.len() - 1].end, kind: BlockKind::Blank { lines: blank, sep } });
+            i = j;
+            continue;
+        }
+        if cols < 4 {
+            if let Some((c, n, info)) = fence_open(t.text) {
+                let lang = info.split_whitespace().next().unwrap_or("").to_string();
+                let mut j = i + 1;
+                let mut body = Vec::new();
+                let mut close = None;
+                while j < lines.len() {
+                    let lt = lines[j];
+                    let (_, lb) = indent_of(lt.text);
+                    if is_fence_close(&lt.text[lb..], c, n) {
+                        close = Some(lt.range());
+                        break;
+                    }
+                    body.push(lt.skip(cols_bytes(lt.text, cols)).range());
+                    j += 1;
+                }
+                let last = j.min(lines.len() - 1);
+                out.push(Block {
+                    range: line.start..lines[last].end(),
+                    kind: BlockKind::Code { lang, open: line.range(), close, body },
+                });
+                i = last + 1;
+                continue;
+            }
+            if let Some(rest) = t.text.strip_prefix("$$") {
+                let mut ranges = vec![line.range()];
+                let r = rest.trim();
+                let mut tex = String::new();
+                let mut j = i;
+                if r.len() >= 2 && r.ends_with("$$") {
+                    tex.push_str(r[..r.len() - 2].trim());
+                } else {
+                    if !r.is_empty() {
+                        tex.push_str(r);
+                        tex.push('\n');
+                    }
+                    j = i + 1;
+                    while j < lines.len() {
+                        let lt = lines[j];
+                        ranges.push(lt.range());
+                        let body = lt.text.trim();
+                        if let Some(b) = body.strip_suffix("$$") {
+                            tex.push_str(b);
+                            break;
+                        }
+                        tex.push_str(body);
+                        tex.push('\n');
+                        j += 1;
+                    }
+                }
+                let last = j.min(lines.len() - 1);
+                out.push(Block {
+                    range: line.start..lines[last].end(),
+                    kind: BlockKind::Math { lines: ranges, tex: tex.trim().to_string() },
+                });
+                i = last + 1;
+                continue;
+            }
+            if let Some((level, mlen)) = atx(t.text) {
+                let content = t.skip(mlen);
+                let content = Line { start: content.start, text: content.text.trim_end() };
+                out.push(Block {
+                    range: t.range(),
+                    kind: BlockKind::Heading {
+                        level,
+                        marker: t.start..t.start + mlen.min(t.text.len()),
+                        content: inlines_of(&[content]),
+                    },
+                });
+                i += 1;
+                continue;
+            }
+            if is_rule(t.text) {
+                out.push(Block { range: t.range(), kind: BlockKind::Rule { line: t.range() } });
+                i += 1;
+                continue;
+            }
+            if t.text.starts_with('>') {
+                let mut j = i;
+                let mut inner = Vec::new();
+                while j < lines.len() {
+                    let lt = lines[j];
+                    let (c2, b2) = indent_of(lt.text);
+                    let tt = lt.skip(b2);
+                    if c2 >= 4 || !tt.text.starts_with('>') {
+                        break;
+                    }
+                    let mut v = tt.skip(1);
+                    if v.text.starts_with(' ') {
+                        v = v.skip(1);
+                    }
+                    if j == i {
+                        unwrap.push(lt.start..v.start);
+                    }
+                    inner.push(v);
+                    j += 1;
+                }
+                out.push(Block { range: line.start..lines[j - 1].end(), kind: quote_kind(&inner, unwrap) });
+                i = j;
+                continue;
+            }
+            if let Some(m) = list_marker(line.text) {
+                let (block, next) = parse_list(lines, i, m, unwrap);
+                out.push(block);
+                i = next;
+                continue;
+            }
+            if i + 1 < lines.len() && t.text.contains('|') {
+                if let Some(aligns) = parse_delim_row(lines[i + 1].text) {
+                    let header = row_of(line);
+                    if header.cells.len() == aligns.len() {
+                        let n = aligns.len();
+                        let mut rows = vec![header];
+                        let mut j = i + 2;
+                        while j < lines.len() {
+                            let lt = lines[j];
+                            if lt.is_blank() || !lt.text.contains('|') {
+                                break;
+                            }
+                            let mut row = row_of(lt);
+                            row.cells.truncate(n);
+                            while row.cells.len() < n {
+                                let p = lt.end();
+                                row.cells.push(Cell { content: p..p, inlines: Inlines::default() });
+                            }
+                            rows.push(row);
+                            j += 1;
+                        }
+                        out.push(Block { range: line.start..lines[j - 1].end(), kind: BlockKind::Table { aligns, rows } });
+                        i = j;
+                        continue;
+                    }
+                }
+            }
+        }
+        // Paragraph.
+        let mut j = i;
+        let mut para = Vec::new();
+        while j < lines.len() {
+            let lt = lines[j];
+            if lt.is_blank() {
+                break;
+            }
+            if j > i && starts_block(lt.text) {
+                break;
+            }
+            if j > i && j + 1 < lines.len() && lt.text.contains('|') && parse_delim_row(lines[j + 1].text).is_some() {
+                break;
+            }
+            para.push(lt.trim_start());
+            j += 1;
+        }
+        let range = para[0].start..para[para.len() - 1].end();
+        out.push(Block { range, kind: BlockKind::Paragraph(inlines_of(&para)) });
+        i = j;
+    }
+    out
+}
+
+fn row_of(line: Line) -> Row {
+    let cells = split_row(line.text)
+        .into_iter()
+        .map(|raw| {
+            let cell = &line.text[raw.clone()];
+            let lead = cell.len() - cell.trim_start().len();
+            let trimmed = cell.trim();
+            let content = if trimmed.is_empty() {
+                let p = line.start + raw.start + usize::from(cell.starts_with(' '));
+                p..p
+            } else {
+                let s = line.start + raw.start + lead;
+                s..s + trimmed.len()
+            };
+            let view = Line { start: content.start, text: &line.text[content.start - line.start..content.end - line.start] };
+            Cell { content, inlines: inlines_of(&[view]) }
+        })
+        .collect();
+    Row { line: line.range(), cells }
+}
+
+fn quote_kind(inner: &[Line], unwrap: &mut Vec<R>) -> BlockKind {
+    let first = inner[0];
+    let ft = first.trim_start();
+    if let Some(rest) = ft.text.strip_prefix("[!") {
+        if let Some(close) = rest.find(']') {
+            let kind = rest[..close].to_ascii_lowercase();
+            let mut hlen = 2 + close + 1;
+            if ft.text[hlen..].starts_with('+') || ft.text[hlen..].starts_with('-') {
+                hlen += 1;
+            }
+            let title = ft.skip(hlen).trim_start();
+            let title = Line { start: title.start, text: title.text.trim_end() };
+            return BlockKind::Callout {
+                kind,
+                header: ft.start..ft.start + hlen,
+                title: inlines_of(&[title]),
+                line: first.range(),
+                children: parse_blocks(&inner[1..], false, unwrap),
+            };
+        }
+    }
+    BlockKind::Quote { children: parse_blocks(inner, false, unwrap) }
+}
+
+fn parse_list(lines: &[Line], first_idx: usize, first: Marker, unwrap: &mut Vec<R>) -> (Block, usize) {
+    let start = lines[first_idx].start;
+    let mut items = Vec::new();
+    let mut last_line = first_idx;
+    let mut i = first_idx;
+    while i < lines.len() {
+        let Some(m) = list_marker(lines[i].text) else { break };
+        if m.ordered != first.ordered || m.indent >= first.content_col {
+            break;
+        }
+        let line = lines[i];
+        let mut content = vec![line.skip(m.content_byte)];
+        last_line = i;
+        let mut j = i + 1;
+        let mut blanks = Vec::new();
+        while j < lines.len() {
+            let lt = lines[j];
+            if lt.is_blank() {
+                blanks.push(lt);
+                j += 1;
+                continue;
+            }
+            let (c2, _) = indent_of(lt.text);
+            if c2 >= m.content_col {
+                content.append(&mut blanks);
+                content.push(lt.skip(cols_bytes(lt.text, m.content_col)));
+                last_line = j;
+                j += 1;
+                continue;
+            }
+            if blanks.is_empty() && !starts_block(lt.text) && list_marker(lt.text).is_none() {
+                content.push(lt.trim_start());
+                last_line = j;
+                j += 1;
+                continue;
+            }
+            break;
+        }
+        // Blank lines between this item and the next one: keep them in this item (as a trailing
+        // blank block) so the caret can sit on them.
+        let between_items = !blanks.is_empty()
+            && j < lines.len()
+            && list_marker(lines[j].text).is_some_and(|n| n.ordered == first.ordered && n.indent < first.content_col);
+        if between_items {
+            content.append(&mut blanks);
+            last_line = j - 1;
+        }
+        // Task box.
+        let mut task = None;
+        let first_line = content[0];
+        for (p, checked) in [("[ ]", false), ("[x]", true), ("[X]", true)] {
+            if first_line.text == p || first_line.text.starts_with(&format!("{p} ")) {
+                task = Some((checked, first_line.start..first_line.start + 3));
+                content[0] = first_line.skip(if first_line.text.len() > 3 { 4 } else { 3 });
+                break;
+            }
+        }
+        let content_start = content[0].start;
+        let marker = line.start + m.indent_bytes..content_start;
+        unwrap.push(marker.clone());
+        let mut children = parse_blocks(&content, false, unwrap);
+        if between_items {
+            // They separate this item from the next one.
+            if let Some(Block { kind: BlockKind::Blank { sep, .. }, .. }) = children.last_mut() {
+                *sep = true;
+            }
+        }
+        let range = line.start..lines[last_line].end();
+        items.push(ListItem { range, marker, ordered: m.ordered, number: m.number, task, content_start, children });
+        i = j;
+        // Blank lines that ended the item belong to the next block unless another item follows.
+        let sibling = i < lines.len()
+            && list_marker(lines[i].text).is_some_and(|n| n.ordered == first.ordered && n.indent < first.content_col);
+        if !sibling {
+            while i > last_line + 1 && lines[i - 1].is_blank() {
+                i -= 1;
+            }
+        }
+    }
+    let kind = BlockKind::List { ordered: first.ordered, start: first.number, items };
+    (Block { range: start..lines[last_line].end(), kind }, i)
+}
+
+// ---------------------------------------------------------------------------
+// Inlines
+// ---------------------------------------------------------------------------
+
+/// Parses the lines as one inline run. The lines are joined with `\n` into a virtual string,
+/// parsed, and every range is mapped back to the source.
+fn inlines_of(lines: &[Line]) -> Inlines {
+    let mut virt = String::new();
+    let mut segs: Vec<(usize, usize)> = Vec::with_capacity(lines.len()); // (virtual start, source start)
+    for (k, l) in lines.iter().enumerate() {
+        if k > 0 {
+            virt.push('\n');
+        }
+        segs.push((virt.len(), l.start));
+        virt.push_str(l.text);
+    }
+    let mut nodes = parse_inlines(&virt, 0);
+    let map = |p: usize| -> usize {
+        let i = segs.partition_point(|s| s.0 <= p).saturating_sub(1);
+        segs[i].1 + (p - segs[i].0)
+    };
+    for n in &mut nodes {
+        remap(n, &map);
+    }
+    Inlines { nodes, lines: lines.iter().map(|l| l.range()).collect() }
+}
+
+fn remap(n: &mut Inline, f: &impl Fn(usize) -> usize) {
+    n.range = f(n.range.start)..f(n.range.end);
+    match &mut n.kind {
+        InlineKind::Code { inner } | InlineKind::Math { inner } => *inner = f(inner.start)..f(inner.end),
+        InlineKind::Delim { children, .. } => children.iter_mut().for_each(|c| remap(c, f)),
+        InlineKind::Link { text, children } => {
+            *text = f(text.start)..f(text.end);
+            children.iter_mut().for_each(|c| remap(c, f));
+        }
+        InlineKind::Wiki { display } => *display = f(display.start)..f(display.end),
+        InlineKind::Image { alt, src, .. } => {
+            *alt = f(alt.start)..f(alt.end);
+            *src = f(src.start)..f(src.end);
+        }
+        _ => {}
+    }
+}
+
+fn count_run(b: &[u8], i: usize, c: u8) -> usize {
+    b[i..].iter().take_while(|&&x| x == c).count()
+}
+
+fn find_backtick_close(b: &[u8], from: usize, run: usize) -> Option<usize> {
+    let mut j = from;
+    while j < b.len() {
+        if b[j] == b'`' {
+            let r = count_run(b, j, b'`');
+            if r == run {
+                return Some(j);
+            }
+            j += r;
+        } else {
+            j += 1;
+        }
+    }
+    None
+}
+
+/// `$…$` (or `$$…$$` inside a paragraph) starting at byte `i`: (inner range, end).
+/// `$5 and $10` is not a formula: the opening `$` must not be followed by a space, the closing
+/// one not preceded by a space nor followed by a digit.
+pub fn scan_inline_math(s: &str, i: usize) -> Option<(R, usize)> {
+    let b = s.as_bytes();
+    if b.get(i) != Some(&b'$') {
+        return None;
+    }
+    if b.get(i + 1) == Some(&b'$') {
+        let close = s[i + 2..].find("$$")?;
+        if s[i + 2..i + 2 + close].trim().is_empty() {
+            return None;
+        }
+        return Some((i + 2..i + 2 + close, i + 2 + close + 2));
+    }
+    let first = s[i + 1..].chars().next()?;
+    if first.is_whitespace() {
+        return None;
+    }
+    let mut j = i + 1;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => {
+                j += 2;
+                continue;
+            }
+            b'\n' => return None,
+            b'$' => {
+                let prev = s[..j].chars().next_back().unwrap();
+                let next_digit = b.get(j + 1).is_some_and(|x| x.is_ascii_digit());
+                if !prev.is_whitespace() && !next_digit && j > i + 1 {
+                    return Some((i + 1..j, j + 1));
+                }
+                return None;
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+/// `[text](url)` at `i`: (index of `]`, byte past `)`).
+fn scan_link(s: &str, i: usize) -> Option<(usize, usize)> {
+    let b = s.as_bytes();
+    let mut depth = 0i32;
+    let mut j = i;
+    let text_end = loop {
+        if j >= b.len() {
+            return None;
+        }
+        match b[j] {
+            b'\\' => {
+                j += 2;
+                continue;
+            }
+            b'`' => {
+                let r = count_run(b, j, b'`');
+                j = find_backtick_close(b, j + r, r).map_or(j + r, |c| c + r);
+                continue;
+            }
+            b'[' => depth += 1,
+            b']' => {
+                depth -= 1;
+                if depth == 0 {
+                    break j;
+                }
+            }
+            _ => {}
+        }
+        j += 1;
+    };
+    if b.get(text_end + 1) != Some(&b'(') {
+        return None;
+    }
+    let mut k = text_end + 2;
+    let mut pd = 1;
+    while k < b.len() {
+        match b[k] {
+            b'(' => pd += 1,
+            b')' => {
+                pd -= 1;
+                if pd == 0 {
+                    break;
+                }
+            }
+            b'\n' => return None,
+            _ => {}
+        }
+        k += 1;
+    }
+    (k < b.len()).then_some((text_end, k + 1))
+}
+
+/// The destination inside a link's parentheses `s[open..close]`: surrounding blanks, `<…>` and
+/// a trailing `"title"` / `'title'` / `(title)` removed.
+fn link_destination(s: &str, open: usize, close: usize) -> R {
+    let inner = &s[open..close];
+    let lead = inner.len() - inner.trim_start().len();
+    let start = open + lead;
+    let rest = &s[start..close];
+    if let Some(stripped) = rest.strip_prefix('<') {
+        if let Some(e) = stripped.find('>') {
+            return start + 1..start + 1 + e;
+        }
+    }
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    start..start + end
+}
+
+/// `300` or `300x200` (Obsidian image sizes).
+fn parse_size(s: &str) -> Option<(u32, u32)> {
+    let s = s.trim();
+    let (w, h) = match s.split_once('x') {
+        Some((w, h)) => (w, h),
+        None => (s, "0"),
+    };
+    let (w, h) = (w.parse::<u32>().ok()?, h.parse::<u32>().ok()?);
+    (w > 0).then_some((w, h))
+}
+
+/// Whether an embed target names an image file (by extension).
+pub fn is_image_path(p: &str) -> bool {
+    let p = p.split(['#', '?']).next().unwrap_or(p);
+    let Some((_, ext)) = p.rsplit_once('.') else { return false };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" | "tif" | "tiff" | "heic" | "heif" | "avif" | "svg" | "ico"
+    )
+}
+
+fn find_close(s: &str, from: usize, c: u8, n: usize) -> Option<usize> {
+    let b = s.as_bytes();
+    let mut j = from;
+    while j < b.len() {
+        match b[j] {
+            b'\\' => j += 2,
+            b'`' => {
+                let r = count_run(b, j, b'`');
+                j = find_backtick_close(b, j + r, r).map_or(j + r, |cl| cl + r);
+            }
+            b'$' => match scan_inline_math(s, j) {
+                Some((_, end)) => j = end,
+                None => j += 1,
+            },
+            x if x == c => {
+                let r = count_run(b, j, c);
+                let prev_ok = s[..j].chars().next_back().is_some_and(|p| !p.is_whitespace());
+                let intraword_ok = c != b'_' || s[j + r..].chars().next().is_none_or(|nx| !nx.is_alphanumeric());
+                if prev_ok && intraword_ok {
+                    if r == n {
+                        return Some(j);
+                    }
+                    if r == 3 && n < 3 {
+                        return Some(j + (3 - n));
+                    }
+                }
+                j += r;
+            }
+            _ => j += 1,
+        }
+    }
+    None
+}
+
+fn try_delim(s: &str, i: usize, c: u8, run: usize, base: usize) -> Option<(Inline, usize)> {
+    let n = match c {
+        b'~' | b'=' if run == 2 => 2,
+        b'~' | b'=' => return None,
+        _ if run > 3 => return None,
+        _ => run,
+    };
+    let after = i + run;
+    let next = s[after..].chars().next()?;
+    if next.is_whitespace() {
+        return None;
+    }
+    if c == b'_' && s[..i].chars().next_back().is_some_and(|p| p.is_alphanumeric()) {
+        return None;
+    }
+    let close = find_close(s, after, c, n)?;
+    if close == after {
+        return None;
+    }
+    let children = parse_inlines(&s[after..close], base + after);
+    let kind = match (c, n) {
+        (b'~', _) => DelimKind::Strike,
+        (b'=', _) => DelimKind::Highlight,
+        (_, 1) => DelimKind::Emph,
+        (_, 2) => DelimKind::Strong,
+        _ => DelimKind::StrongEmph,
+    };
+    let end = close + n;
+    Some((Inline { range: base + i..base + end, kind: InlineKind::Delim { kind, marker: n, children } }, end))
+}
+
+/// Parses `s`; ranges are offset by `base`.
+pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
+    let b = s.as_bytes();
+    let mut out: Vec<Inline> = Vec::new();
+    let mut text_start: Option<usize> = None;
+    let mut i = 0;
+    let flush = |out: &mut Vec<Inline>, ts: &mut Option<usize>, end: usize| {
+        if let Some(t) = ts.take() {
+            if end > t {
+                out.push(Inline { range: base + t..base + end, kind: InlineKind::Text });
+            }
+        }
+    };
+    while i < b.len() {
+        let c = b[i];
+        let found: Option<(Inline, usize)> = match c {
+            b'\\' => match s[i + 1..].chars().next() {
+                Some('\n') => Some((Inline { range: base + i..base + i + 2, kind: InlineKind::HardBreak }, i + 2)),
+                Some(nx) if nx.is_ascii_punctuation() => {
+                    Some((Inline { range: base + i..base + i + 2, kind: InlineKind::Escape }, i + 2))
+                }
+                _ => None,
+            },
+            b'\n' => {
+                // Two or more trailing spaces make a hard break.
+                let mut sp = i;
+                while sp > 0 && b[sp - 1] == b' ' && text_start.is_some_and(|t| sp > t) {
+                    sp -= 1;
+                }
+                if i - sp >= 2 {
+                    flush(&mut out, &mut text_start, sp);
+                    Some((Inline { range: base + sp..base + i + 1, kind: InlineKind::HardBreak }, i + 1))
+                } else {
+                    Some((Inline { range: base + i..base + i + 1, kind: InlineKind::SoftBreak }, i + 1))
+                }
+            }
+            b'`' => {
+                let run = count_run(b, i, b'`');
+                find_backtick_close(b, i + run, run).map(|close| {
+                    (
+                        Inline { range: base + i..base + close + run, kind: InlineKind::Code { inner: base + i + run..base + close } },
+                        close + run,
+                    )
+                })
+            }
+            b'$' => scan_inline_math(s, i).map(|(inner, end)| {
+                (
+                    Inline { range: base + i..base + end, kind: InlineKind::Math { inner: base + inner.start..base + inner.end } },
+                    end,
+                )
+            }),
+            b'!' | b'[' => {
+                let embed = c == b'!';
+                let at = if embed { i + 1 } else { i };
+                if s[at..].starts_with("[[") {
+                    s[at + 2..].find("]]").filter(|&close| !s[at + 2..at + 2 + close].contains('\n')).map(|close| {
+                        let inner = at + 2..at + 2 + close;
+                        let bar = s[inner.clone()].find('|').map(|p| inner.start + p);
+                        let target = inner.start..bar.unwrap_or(inner.end);
+                        let display = match bar {
+                            Some(p) => p + 1..inner.end,
+                            None => inner.clone(),
+                        };
+                        let end = inner.end + 2;
+                        let kind = if embed && is_image_path(&s[target.clone()]) {
+                            // `![[a.png|300]]` is a size, `![[a.png|caption]]` alternative text.
+                            let size = bar.and_then(|p| parse_size(&s[p + 1..inner.end]));
+                            let alt = if bar.is_some() && size.is_none() { display } else { target.clone() };
+                            InlineKind::Image { alt: base + alt.start..base + alt.end, src: base + target.start..base + target.end, size: size.unwrap_or((0, 0)) }
+                        } else {
+                            InlineKind::Wiki { display: base + display.start..base + display.end }
+                        };
+                        (Inline { range: base + i..base + end, kind }, end)
+                    })
+                } else if embed && s[at..].starts_with('[') {
+                    scan_link(s, at).map(|(text_end, end)| {
+                        let mut alt = at + 1..text_end;
+                        let mut size = (0, 0);
+                        if let Some(p) = s[alt.clone()].rfind('|') {
+                            if let Some(sz) = parse_size(&s[alt.start + p + 1..alt.end]) {
+                                size = sz;
+                                alt.end = alt.start + p;
+                            }
+                        }
+                        let dest = link_destination(s, text_end + 2, end - 1);
+                        (
+                            Inline {
+                                range: base + i..base + end,
+                                kind: InlineKind::Image { alt: base + alt.start..base + alt.end, src: base + dest.start..base + dest.end, size },
+                            },
+                            end,
+                        )
+                    })
+                } else if s[at..].starts_with('[') {
+                    scan_link(s, at).map(|(text_end, end)| {
+                        let children = parse_inlines(&s[at + 1..text_end], base + at + 1);
+                        (
+                            Inline {
+                                range: base + i..base + end,
+                                kind: InlineKind::Link { text: base + at + 1..base + text_end, children },
+                            },
+                            end,
+                        )
+                    })
+                } else {
+                    None
+                }
+            }
+            b'*' | b'_' | b'~' | b'=' => {
+                let run = count_run(b, i, c);
+                match try_delim(s, i, c, run, base) {
+                    Some(x) => Some(x),
+                    None => {
+                        // The whole run is text.
+                        if text_start.is_none() {
+                            text_start = Some(i);
+                        }
+                        i += run;
+                        continue;
+                    }
+                }
+            }
+            _ => None,
+        };
+        match found {
+            Some((node, end)) => {
+                flush(&mut out, &mut text_start, i);
+                out.push(node);
+                i = end;
+            }
+            None => {
+                if text_start.is_none() {
+                    text_start = Some(i);
+                }
+                i += s[i..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+    }
+    flush(&mut out, &mut text_start, b.len());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds(nodes: &[Inline]) -> Vec<&'static str> {
+        nodes
+            .iter()
+            .map(|n| match &n.kind {
+                InlineKind::Text => "text",
+                InlineKind::Escape => "escape",
+                InlineKind::SoftBreak => "soft",
+                InlineKind::HardBreak => "hard",
+                InlineKind::Code { .. } => "code",
+                InlineKind::Math { .. } => "math",
+                InlineKind::Delim { .. } => "delim",
+                InlineKind::Link { .. } => "link",
+                InlineKind::Wiki { .. } => "wiki",
+                InlineKind::Image { .. } => "image",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn inline_ranges_point_into_the_source() {
+        let src = "a **b *c*** $x^2$ [l](u) [[t|w]]";
+        let n = parse_inlines(src, 0);
+        assert_eq!(kinds(&n), ["text", "delim", "text", "math", "text", "link", "text", "wiki"]);
+        assert_eq!(&src[n[1].range.clone()], "**b *c***");
+        let InlineKind::Math { inner } = &n[3].kind else { panic!() };
+        assert_eq!(&src[inner.clone()], "x^2");
+        let InlineKind::Wiki { display } = &n[7].kind else { panic!() };
+        assert_eq!(&src[display.clone()], "w");
+        assert_eq!(kinds(&parse_inlines("snake_case_name", 0)), ["text"]);
+        assert_eq!(kinds(&parse_inlines("$5 and $10", 0)), ["text"]);
+    }
+
+    #[test]
+    fn images() {
+        let src = r#"![a cat](img/cat.png "Title") ![w|300](<my pic.jpg>) ![[b.png|120x80]] ![[c.webp|caption]] ![[Note]] [x](y)"#;
+        let n = parse_inlines(src, 0);
+        assert_eq!(kinds(&n), ["image", "text", "image", "text", "image", "text", "image", "text", "wiki", "text", "link"]);
+        let img = |k: usize| match &n[k].kind {
+            InlineKind::Image { alt, src: s, size } => (&src[alt.clone()], &src[s.clone()], *size),
+            _ => panic!(),
+        };
+        assert_eq!(img(0), ("a cat", "img/cat.png", (0, 0)));
+        assert_eq!(img(2), ("w", "my pic.jpg", (300, 0)));
+        assert_eq!(img(4), ("b.png", "b.png", (120, 80)));
+        assert_eq!(img(6), ("caption", "c.webp", (0, 0)));
+        assert_eq!(&src[n[0].range.clone()], r#"![a cat](img/cat.png "Title")"#);
+        // Inside a link (a linked image).
+        let n = parse_inlines("[![x](a.png)](https://e.com)", 0);
+        let InlineKind::Link { children, .. } = &n[0].kind else { panic!() };
+        assert_eq!(kinds(children), ["image"]);
+    }
+
+    #[test]
+    fn nested_quote_paragraph_maps_across_prefixes() {
+        let src = "> one **two\n> three** four\n";
+        let doc = parse_document(src);
+        let BlockKind::Quote { children } = &doc.blocks[0].kind else { panic!("{:?}", doc.blocks) };
+        let BlockKind::Paragraph(inl) = &children[0].kind else { panic!() };
+        let strong = &inl.nodes[1];
+        assert_eq!(&src[strong.range.clone()], "**two\n> three**");
+        assert_eq!(inl.lines.iter().map(|r| &src[r.clone()]).collect::<Vec<_>>(), ["one **two", "three** four"]);
+        assert_eq!(doc.unwrap.iter().map(|r| &src[r.clone()]).collect::<Vec<_>>(), ["> "]);
+    }
+
+    #[test]
+    fn table_cells_and_pipes_in_math() {
+        let src = "| a | b |\n|---|:-:|\n| $|A|$ |  |\n";
+        let doc = parse_document(src);
+        let BlockKind::Table { aligns, rows } = &doc.blocks[0].kind else { panic!() };
+        assert_eq!(aligns, &vec![Align::None, Align::Center]);
+        assert_eq!(&src[rows[1].cells[0].content.clone()], "$|A|$");
+        assert!(rows[1].cells[1].content.is_empty());
+    }
+
+    #[test]
+    fn lists_tasks_blank_lines_and_stops() {
+        let src = "- [ ] one\n- [x] two\n  - nested\n\n\n1. a\n";
+        let doc = parse_document(src);
+        let BlockKind::List { items, .. } = &doc.blocks[0].kind else { panic!("{:?}", doc.blocks) };
+        assert_eq!(items[0].task.as_ref().map(|t| t.0), Some(false));
+        assert_eq!(&src[items[1].marker.clone()], "- [x] ");
+        assert!(matches!(doc.blocks[1].kind, BlockKind::Blank { ref lines, sep: true } if lines.len() == 2));
+        assert!(matches!(doc.blocks[2].kind, BlockKind::List { ordered: true, .. }));
+        // The final empty line after the last newline is a caret stop.
+        assert_eq!(doc.stops.last(), Some(&(src.len()..src.len())));
+    }
+
+    #[test]
+    fn callout_heading_math_code() {
+        let src = "> [!warning] 注意\n> 正文\n\n## 标题\n\n$$\n\\frac{a}{b}\n$$\n\n```rs\nfn main() {}\n```";
+        let doc = parse_document(src);
+        let BlockKind::Callout { kind, header, .. } = &doc.blocks[0].kind else { panic!() };
+        assert_eq!(kind, "warning");
+        assert_eq!(&src[header.clone()], "[!warning]");
+        let BlockKind::Heading { marker, .. } = &doc.blocks[2].kind else { panic!() };
+        assert_eq!(&src[marker.clone()], "## ");
+        assert!(matches!(&doc.blocks[4].kind, BlockKind::Math { tex, .. } if tex == "\\frac{a}{b}"));
+        assert!(matches!(&doc.blocks[6].kind, BlockKind::Code { lang, body, .. } if lang == "rs" && body.len() == 1));
+    }
+}

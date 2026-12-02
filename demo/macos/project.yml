@@ -1,0 +1,45 @@
+name: MdDemo
+options:
+  bundleIdPrefix: tech.xvanturing
+  deploymentTarget:
+    macOS: "15.0"
+  developmentLanguage: en
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Fixed certificate, same as Perch (no ad-hoc signing, see AGENTS.md).
+    DEVELOPMENT_TEAM: T8F5T6HKG8
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "Apple Development"
+    ARCHS: arm64
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+targets:
+  MdDemo:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources
+      - path: ../../samples/demo.md
+        buildPhase: resources
+      - path: ../../samples/images
+        type: folder
+        buildPhase: resources
+    preBuildScripts:
+      - name: Build Rust core (mdcore)
+        basedOnDependencyAnalysis: false
+        script: |
+          export PATH="$HOME/.cargo/bin:$PATH"
+          cd "$PROJECT_DIR/../.."
+          cargo build --release --offline -p mdcore --lib --target aarch64-apple-darwin
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tech.xvanturing.MdDemo
+        PRODUCT_NAME: MdDemo
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: MdDemo
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/MdDemo-Bridging-Header.h
+        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/../../crates/mdcore/include
+        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/../../target/aarch64-apple-darwin/release
+        OTHER_LDFLAGS: -lmdcore -framework CoreText -framework CoreFoundation -framework CoreGraphics -framework Foundation

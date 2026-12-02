@@ -1,0 +1,24 @@
+# 输入法：组字直接写进源码、加下划线；上屏后一步撤销。
+
+=== 列表项里组字后上屏
+before:
+- a‸
+keys: <Marked:n><Marked:ni><Commit:你>
+after:
+- a你‸
+
+=== 输入法以文字提交的换行也续列表
+ref: 原引擎在插入 "\n" 时处理续行
+before:
+1. a‸
+keys: <Commit:\n>b
+after:
+1. a
+2. b‸
+
+=== 组字中取消（组字文字变空）：回到原样
+before:
+x‸
+keys: <Marked:a><Marked:>
+after:
+x‸

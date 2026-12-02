@@ -1,0 +1,137 @@
+# 自动补全括号、包裹选区、任务框补全。期望来自原引擎 AutoPairTests / TaskCheckboxAutoSpaceTests /
+# BlockquotePasteTests；中文括号与引号的规则是新加的。
+
+=== 输入 ( 自动补上 )，再输入 ) 跳过
+ref: 原引擎 AutoPairTests.openThenClose
+before:
+‸
+keys: (x)
+after:
+(x)‸
+
+=== 右括号前输入同样的右括号：跳过
+ref: 原引擎 AutoPairTests.stepsOver
+before:
+a[‸]
+keys: ]
+after:
+a[]‸
+
+=== [[x]] 里连按两次 ]：都跳过
+ref: 原引擎 AutoPairTests.wikiLink
+before:
+[[x‸]]
+keys: ]]
+after:
+[[x]]‸
+
+=== [[ 补全成 [[]]
+ref: 原引擎（Obsidian 风格的双链）
+before:
+‸
+keys: [[
+after:
+[[‸]]
+
+=== 选中后输入 (：包起来并保持选中，再输入一次再包一层
+ref: 原引擎 AutoPairTests.wrapsRepeatedly
+before:
+⟦word⟧
+keys: ((
+after:
+((⟦word⟧))
+
+=== 选中后连按两次 *：加粗
+ref: 原引擎 AutoPairTests.markerRepeats
+before:
+a ⟦word⟧ b
+keys: **
+after:
+a **⟦word⟧** b
+
+=== 选中后连按两次 =：高亮
+ref: 原引擎 AutoPairTests.wrapsRepeatedly
+before:
+a ⟦word⟧ b
+keys: ==
+after:
+a ==⟦word⟧== b
+
+=== 没有选中时 * 照常输入
+ref: 原引擎 AutoPairTests.markersAlone
+before:
+a‸ b
+keys: *
+after:
+a*‸ b
+
+=== 空括号中间退格：两边一起删
+before:
+x(‸)
+keys: <BS>
+after:
+x‸
+
+=== - 后输入 [：补全成任务框
+ref: 原引擎 TaskCheckboxAutoSpaceTests
+before:
+- ‸
+keys: [
+after:
+- [ ] ‸
+
+=== - [ 后输入 ]：补全成任务框
+ref: 原引擎 TaskCheckboxAutoSpaceTests
+before:
+- [‸
+keys: ]
+after:
+- [ ] ‸
+
+=== 有序项后输入 [：同样补全
+ref: 原引擎 TaskCheckboxAutoSpaceTests
+before:
+1. ‸
+keys: [
+after:
+1. [ ] ‸
+
+=== 普通文字里的 [ 照常自动补全
+ref: 原引擎 TaskCheckboxAutoSpaceTests
+before:
+see ‸
+keys: [
+after:
+see [‸]
+
+=== 英文缩写里的单引号不补全
+before:
+‸
+keys: don't
+after:
+don't‸
+
+=== 中文括号自动补全并跳过
+before:
+‸
+keys: （中）
+after:
+（中）‸
+
+=== 关闭自动补全：( 照常输入
+ref: 原引擎 AutoPairTests.wrapOff
+options: auto_pair=off
+before:
+‸
+keys: (
+after:
+(‸
+
+=== 在引用里粘贴多行：每行加 >
+ref: 原引擎 BlockquotePasteTests
+before:
+> ‸
+keys: <Paste:a\nb>
+after:
+> a
+> b‸

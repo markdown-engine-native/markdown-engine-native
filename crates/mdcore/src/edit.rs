@@ -1,0 +1,1752 @@
+//! Editing: selection, caret movement, text commands, undo, mouse, input-method composition.
+//!
+//! The source text is the only document state. Every edit replaces a source range and the
+//! document is parsed and laid out again (cached blocks are reused). Offsets here are UTF-8
+//! bytes; the `*_u16` methods are the input-method-facing variants the C interface uses.
+
+use std::ops::Range;
+use std::time::Instant;
+
+use parley::Affinity;
+
+use crate::layout::Engine;
+use crate::parse::{Align, Block, BlockKind, Inline, InlineKind};
+use crate::text::{floor_boundary, next_grapheme, next_word, prev_grapheme, prev_word, u16_to_u8, u8_to_u16, word_at};
+
+/// Command codes for `Engine::command` (OR with `EXTEND` to extend the selection).
+pub mod cmd {
+    pub const LEFT: u32 = 1;
+    pub const RIGHT: u32 = 2;
+    pub const UP: u32 = 3;
+    pub const DOWN: u32 = 4;
+    pub const WORD_LEFT: u32 = 5;
+    pub const WORD_RIGHT: u32 = 6;
+    pub const LINE_START: u32 = 7;
+    pub const LINE_END: u32 = 8;
+    pub const DOC_START: u32 = 9;
+    pub const DOC_END: u32 = 10;
+    pub const DELETE_BACK: u32 = 20;
+    pub const DELETE_FORWARD: u32 = 21;
+    pub const DELETE_WORD_BACK: u32 = 22;
+    pub const DELETE_TO_LINE_START: u32 = 23;
+    pub const NEWLINE: u32 = 30;
+    pub const TAB: u32 = 31;
+    pub const BACKTAB: u32 = 32;
+    /// Shift+Enter: a new line in the same paragraph / list item, no new marker.
+    pub const SOFT_NEWLINE: u32 = 33;
+    pub const SELECT_ALL: u32 = 40;
+    pub const EXTEND: u32 = 0x100;
+}
+
+/// Table operations for `Engine::table_op`.
+pub mod table_op {
+    pub const ROW_ABOVE: u32 = 1;
+    pub const ROW_BELOW: u32 = 2;
+    pub const COL_LEFT: u32 = 3;
+    pub const COL_RIGHT: u32 = 4;
+    pub const DELETE_ROW: u32 = 5;
+    pub const DELETE_COL: u32 = 6;
+    pub const ALIGN_LEFT: u32 = 7;
+    pub const ALIGN_CENTER: u32 = 8;
+    pub const ALIGN_RIGHT: u32 = 9;
+    pub const ALIGN_NONE: u32 = 10;
+}
+
+/// Brackets and quotes that close themselves.
+const PAIRS: &[(char, char)] = &[
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('"', '"'),
+    ('\'', '\''),
+    ('`', '`'),
+    ('（', '）'),
+    ('【', '】'),
+    ('「', '」'),
+    ('『', '』'),
+    ('《', '》'),
+    ('“', '”'),
+    ('‘', '’'),
+    ('〈', '〉'),
+];
+
+/// With a selection, typing one of these wraps it (emphasis, strike, highlight, math).
+const WRAPPERS: &[char] = &['*', '_', '~', '=', '$'];
+
+fn closer_of(c: char) -> Option<char> {
+    PAIRS.iter().find(|p| p.0 == c).map(|p| p.1)
+}
+
+fn is_closer(c: char) -> bool {
+    PAIRS.iter().any(|p| p.1 == c)
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Find {
+    pub query: String,
+    pub case: bool,
+    pub matches: Vec<Range<usize>>,
+}
+
+/// Non-overlapping matches; case-insensitive compares ASCII letters only (byte offsets stay put).
+pub(crate) fn find_matches(text: &str, q: &str, case: bool) -> Vec<Range<usize>> {
+    if q.is_empty() {
+        return Vec::new();
+    }
+    if case {
+        text.match_indices(q).map(|(i, m)| i..i + m.len()).collect()
+    } else {
+        let hay = text.to_ascii_lowercase();
+        let needle = q.to_ascii_lowercase();
+        hay.match_indices(&needle).map(|(i, m)| i..i + m.len()).collect()
+    }
+}
+
+fn prose_nodes(nodes: &[Inline], out: &mut Vec<Range<usize>>) {
+    for n in nodes {
+        match &n.kind {
+            InlineKind::Text => out.push(n.range.clone()),
+            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } => prose_nodes(children, out),
+            _ => {}
+        }
+    }
+}
+
+fn prose_block(b: &Block, out: &mut Vec<Range<usize>>) {
+    match &b.kind {
+        BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => prose_nodes(&i.nodes, out),
+        BlockKind::Quote { children } => children.iter().for_each(|c| prose_block(c, out)),
+        BlockKind::Callout { title, children, .. } => {
+            prose_nodes(&title.nodes, out);
+            children.iter().for_each(|c| prose_block(c, out));
+        }
+        BlockKind::List { items, .. } => items.iter().for_each(|it| it.children.iter().for_each(|c| prose_block(c, out))),
+        BlockKind::Table { rows, .. } => rows.iter().for_each(|r| r.cells.iter().for_each(|c| prose_nodes(&c.inlines.nodes, out))),
+        _ => {}
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Change {
+    at: usize,
+    removed: String,
+    inserted: String,
+    sel_before: (usize, usize),
+    sel_after: (usize, usize),
+    typing: bool,
+    time: Instant,
+}
+
+#[derive(Clone, Debug, Default)]
+enum Drag {
+    #[default]
+    Char,
+    Word(usize, usize),
+    Line(usize, usize),
+}
+
+#[derive(Default)]
+pub struct EditState {
+    pub anchor: usize,
+    pub focus: usize,
+    pub affinity: Affinity,
+    /// The input method's composition (marked text) in the source.
+    pub marked: Option<Range<usize>>,
+    /// Where the composition started, the text it replaced, and the selection before it.
+    compose: Option<(usize, String, (usize, usize))>,
+    preferred_x: Option<f32>,
+    undo: Vec<Change>,
+    redo: Vec<Change>,
+    drag: Drag,
+    pub(crate) find: Option<Find>,
+}
+
+impl EditState {
+    pub fn range(&self) -> (usize, usize) {
+        (self.anchor.min(self.focus), self.anchor.max(self.focus))
+    }
+}
+
+/// A table cell position: cell content ranges per row (row line, cells), row, column.
+struct TablePos {
+    rows: Vec<(Range<usize>, Vec<Range<usize>>)>,
+    ri: usize,
+    ci: usize,
+}
+
+/// The marker of a list level: a bullet character, or an ordered number and delimiter.
+enum LevelStyle {
+    Bullet(char),
+    Ordered(u64, char),
+}
+
+/// Container prefix tokens at the start of a source line.
+enum Tok {
+    Quote(Range<usize>),
+    Indent(Range<usize>),
+    Marker { r: Range<usize>, lead: usize, ordered: bool, number: u64, delim: char, task: bool },
+}
+
+fn leading_ws(s: &str) -> usize {
+    s.bytes().take_while(|&b| b == b' ' || b == b'\t').count()
+}
+
+fn line_tokens(line: &str) -> Vec<Tok> {
+    let mut toks = Vec::new();
+    let mut i = 0;
+    loop {
+        let sp = leading_ws(&line[i..]);
+        let after = &line[i + sp..];
+        if after.starts_with('>') {
+            let e = i + sp + 1 + usize::from(after[1..].starts_with(' '));
+            toks.push(Tok::Quote(i..e));
+            i = e;
+            continue;
+        }
+        let b = after.as_bytes();
+        let marker = if matches!(b.first(), Some(b'-' | b'*' | b'+')) && (b.len() == 1 || b[1] == b' ') {
+            Some((b.len().min(2), false, 0, after[..1].chars().next().unwrap_or('-')))
+        } else {
+            let d = b.iter().take_while(|c| c.is_ascii_digit()).count();
+            if d > 0 && d <= 9 && b.len() > d && matches!(b[d], b'.' | b')') && (b.len() == d + 1 || b[d + 1] == b' ') {
+                Some(((d + 2).min(b.len()), true, after[..d].parse().unwrap_or(1), b[d] as char))
+            } else {
+                None
+            }
+        };
+        if let Some((mlen, ordered, number, delim)) = marker {
+            let mut e = i + sp + mlen;
+            let task = ["[ ] ", "[x] ", "[X] "].iter().any(|t| line[e..].starts_with(t));
+            if task {
+                e += 4;
+            }
+            toks.push(Tok::Marker { r: i..e, lead: sp, ordered, number, delim, task });
+            break;
+        }
+        if sp > 0 {
+            toks.push(Tok::Indent(i..i + sp));
+        }
+        break;
+    }
+    toks
+}
+
+fn tokens_end(toks: &[Tok]) -> usize {
+    toks.last().map_or(0, |t| match t {
+        Tok::Quote(r) | Tok::Indent(r) | Tok::Marker { r, .. } => r.end,
+    })
+}
+
+/// The prefix the next line should get: same quotes and indentation, the next list marker.
+fn next_prefix(line: &str, toks: &[Tok]) -> String {
+    let mut s = String::new();
+    for t in toks {
+        match t {
+            Tok::Quote(r) | Tok::Indent(r) => s.push_str(&line[r.clone()]),
+            Tok::Marker { r, lead, ordered, number, delim, task } => {
+                s.push_str(&line[r.start..r.start + lead]);
+                if *ordered {
+                    s.push_str(&format!("{}{} ", number + 1, delim));
+                } else {
+                    s.push_str(&line[r.start + lead..r.start + lead + 1]);
+                    s.push(' ');
+                }
+                if *task {
+                    s.push_str("[ ] ");
+                }
+            }
+        }
+    }
+    s
+}
+
+fn find_code_line(blocks: &[Block], p: usize) -> Option<Range<usize>> {
+    for b in blocks {
+        if p < b.range.start || p > b.range.end {
+            continue;
+        }
+        match &b.kind {
+            BlockKind::Code { body, .. } => return body.iter().find(|l| l.start <= p && p <= l.end).cloned(),
+            BlockKind::Quote { children } | BlockKind::Callout { children, .. } => return find_code_line(children, p),
+            BlockKind::List { items, .. } => {
+                for it in items {
+                    if let Some(r) = find_code_line(&it.children, p) {
+                        return Some(r);
+                    }
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+impl Engine {
+    // -----------------------------------------------------------------------
+    // Selection
+    // -----------------------------------------------------------------------
+
+    /// Moves `p` to the nearest place the caret may rest: inside a line's content, never inside a
+    /// hidden container prefix. `dir` picks the side when `p` is between stops (0 = nearest).
+    pub(crate) fn snap(&self, p: usize, dir: i32) -> usize {
+        let stops = &self.doc.stops;
+        let p = floor_boundary(&self.text, p);
+        if stops.is_empty() {
+            return p;
+        }
+        let i = stops.partition_point(|s| s.end < p);
+        if i < stops.len() && stops[i].start <= p {
+            return p;
+        }
+        let next = stops.get(i).map(|s| s.start);
+        let prev = i.checked_sub(1).map(|j| stops[j].end);
+        match (dir, prev, next) {
+            (d, _, Some(n)) if d > 0 => n,
+            (d, Some(pv), _) if d < 0 => pv,
+            (_, Some(pv), Some(n)) => {
+                if p - pv <= n - p {
+                    pv
+                } else {
+                    n
+                }
+            }
+            (_, Some(pv), None) => pv,
+            (_, None, Some(n)) => n,
+            _ => p,
+        }
+    }
+
+    fn doc_start(&self) -> usize {
+        self.doc.stops.first().map_or(0, |s| s.start)
+    }
+
+    fn doc_end(&self) -> usize {
+        self.doc.stops.last().map_or(self.text.len(), |s| s.end)
+    }
+
+    fn move_to(&mut self, p: usize, extend: bool, affinity: Affinity) {
+        if !extend {
+            self.ed.anchor = p;
+        }
+        self.ed.focus = p;
+        self.ed.affinity = affinity;
+        self.relayout();
+    }
+
+    pub fn set_selection(&mut self, anchor: usize, focus: usize) {
+        self.ed.anchor = self.snap(anchor.min(self.text.len()), 0);
+        self.ed.focus = self.snap(focus.min(self.text.len()), 0);
+        self.ed.preferred_x = None;
+        self.ed.affinity = Affinity::Downstream;
+        self.relayout();
+    }
+
+    pub fn selected_text(&self) -> &str {
+        let (lo, hi) = self.ed.range();
+        &self.text[lo..hi]
+    }
+
+    pub fn caret(&mut self) -> Option<(f32, f32, f32, f32)> {
+        self.caret_rect(self.caret_pos(), self.ed.affinity)
+    }
+
+    /// Where the caret is drawn and moves from: the focus, or for a selection that reaches past
+    /// hidden markers at the document edges (Select All), the nearest caret stop.
+    pub(crate) fn caret_pos(&self) -> usize {
+        self.snap(self.ed.focus, 0)
+    }
+
+    // -----------------------------------------------------------------------
+    // Text changes and history
+    // -----------------------------------------------------------------------
+
+    fn replace(&mut self, r: Range<usize>, with: &str, caret: usize, typing: bool) {
+        let before = (self.ed.anchor, self.ed.focus);
+        let removed = self.text[r.clone()].to_string();
+        self.text.replace_range(r.clone(), with);
+        let now = Instant::now();
+        let merge = typing
+            && removed.is_empty()
+            && self.ed.undo.last().is_some_and(|c| {
+                c.typing && c.removed.is_empty() && c.at + c.inserted.len() == r.start && now.duration_since(c.time).as_secs_f32() < 1.5
+            });
+        if merge {
+            let c = self.ed.undo.last_mut().expect("checked");
+            c.inserted.push_str(with);
+            c.sel_after = (caret, caret);
+            c.time = now;
+        } else {
+            self.ed.undo.push(Change { at: r.start, removed, inserted: with.to_string(), sel_before: before, sel_after: (caret, caret), typing, time: now });
+        }
+        self.ed.redo.clear();
+        self.reparse();
+        let caret = self.snap(caret, 0);
+        self.ed.anchor = caret;
+        self.ed.focus = caret;
+        self.ed.preferred_x = None;
+        self.ed.affinity = Affinity::Downstream;
+        self.relayout();
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.ed.marked.is_none() && !self.ed.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.ed.marked.is_none() && !self.ed.redo.is_empty()
+    }
+
+    pub fn undo(&mut self) -> bool {
+        if self.ed.marked.is_some() {
+            return false;
+        }
+        let Some(c) = self.ed.undo.pop() else { return false };
+        self.text.replace_range(c.at..c.at + c.inserted.len(), &c.removed);
+        self.reparse();
+        (self.ed.anchor, self.ed.focus) = c.sel_before;
+        self.ed.redo.push(c);
+        self.ed.preferred_x = None;
+        self.relayout();
+        true
+    }
+
+    pub fn redo(&mut self) -> bool {
+        if self.ed.marked.is_some() {
+            return false;
+        }
+        let Some(c) = self.ed.redo.pop() else { return false };
+        self.text.replace_range(c.at..c.at + c.removed.len(), &c.inserted);
+        self.reparse();
+        (self.ed.anchor, self.ed.focus) = c.sel_after;
+        self.ed.undo.push(c);
+        self.ed.preferred_x = None;
+        self.relayout();
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // Commands
+    // -----------------------------------------------------------------------
+
+    pub fn command(&mut self, code: u32) {
+        let extend = code & cmd::EXTEND != 0;
+        match code & 0xFF {
+            cmd::LEFT => self.move_h(-1, extend, false),
+            cmd::RIGHT => self.move_h(1, extend, false),
+            cmd::UP => self.move_v(-1, extend),
+            cmd::DOWN => self.move_v(1, extend),
+            cmd::WORD_LEFT => self.move_h(-1, extend, true),
+            cmd::WORD_RIGHT => self.move_h(1, extend, true),
+            cmd::LINE_START => self.move_line_edge(false, extend),
+            cmd::LINE_END => self.move_line_edge(true, extend),
+            cmd::DOC_START => {
+                let p = self.doc_start();
+                self.move_to(p, extend, Affinity::Downstream);
+            }
+            cmd::DOC_END => {
+                let p = self.doc_end();
+                self.move_to(p, extend, Affinity::Downstream);
+            }
+            cmd::DELETE_BACK => self.delete_back(false),
+            cmd::DELETE_WORD_BACK => self.delete_back(true),
+            cmd::DELETE_FORWARD => self.delete_forward(),
+            cmd::DELETE_TO_LINE_START => {
+                let f = self.ed.focus;
+                if let Some((s, _)) = self.visual_line(f, self.ed.affinity) {
+                    if s < f {
+                        self.replace(s..f, "", s, false);
+                    }
+                }
+            }
+            cmd::NEWLINE => self.newline(),
+            cmd::SOFT_NEWLINE => self.soft_newline(),
+            cmd::TAB => self.tab(false),
+            cmd::BACKTAB => self.tab(true),
+            cmd::SELECT_ALL => {
+                // In a table cell the first press selects that cell's content (Typora); once the
+                // whole cell is selected, or anywhere else, the whole document (all of the source,
+                // so copying it keeps hidden markers such as the table's outer pipes).
+                let (lo, hi) = self.ed.range();
+                let cell = self.table_at(lo).map(|t| t.rows[t.ri].1[t.ci].clone());
+                match cell {
+                    Some(c) if c.start <= lo && hi <= c.end && (lo, hi) != (c.start, c.end) && !c.is_empty() => {
+                        self.ed.anchor = c.start;
+                        self.ed.focus = c.end;
+                    }
+                    _ => {
+                        self.ed.anchor = 0;
+                        self.ed.focus = self.text.len();
+                    }
+                }
+                self.ed.affinity = Affinity::Upstream;
+                self.relayout();
+            }
+            _ => {}
+        }
+        if !matches!(code & 0xFF, cmd::UP | cmd::DOWN) {
+            self.ed.preferred_x = None;
+        }
+    }
+
+    fn move_h(&mut self, dir: i32, extend: bool, word: bool) {
+        let (lo, hi) = self.ed.range();
+        if !extend && lo != hi {
+            return self.move_to(if dir < 0 { self.snap(lo, 1) } else { self.snap(hi, -1) }, false, Affinity::Downstream);
+        }
+        let f = self.caret_pos();
+        let q = match (dir < 0, word) {
+            (true, false) => prev_grapheme(&self.text, f),
+            (false, false) => next_grapheme(&self.text, f),
+            (true, true) => prev_word(&self.text, f),
+            (false, true) => next_word(&self.text, f),
+        };
+        let q = if q == f { f } else { self.snap(q, dir) };
+        self.move_to(q, extend, Affinity::Downstream);
+    }
+
+    fn move_v(&mut self, dir: i32, extend: bool) {
+        let Some(start) = self.caret() else { return };
+        let x = self.ed.preferred_x.unwrap_or(start.0);
+        let edge = if dir < 0 { self.doc_start() } else { self.doc_end() };
+        // A line that stands for no source of its own (the picture under a revealed image) maps
+        // back onto the caret's own line: look past it.
+        let (mut rect, mut target) = (start, edge);
+        for _ in 0..8 {
+            let Some((p, top, bottom)) = self.line_target(rect, x, dir) else { break };
+            let p = self.snap(p, 0);
+            let moved = self.caret_rect(p, Affinity::Downstream).is_none_or(|r| {
+                if dir < 0 { r.1 + r.3 <= start.1 + start.3 - 0.5 } else { r.1 >= start.1 + 0.5 }
+            });
+            if moved {
+                target = p;
+                break;
+            }
+            rect = (rect.0, top, rect.2, bottom - top);
+        }
+        let target = self.snap(target, 0);
+        self.move_to(target, extend, Affinity::Downstream);
+        self.ed.preferred_x = Some(x);
+    }
+
+    fn move_line_edge(&mut self, end: bool, extend: bool) {
+        if let Some((s, e)) = self.visual_line(self.caret_pos(), self.ed.affinity) {
+            let (p, a) = if end { (e, Affinity::Upstream) } else { (s, Affinity::Downstream) };
+            self.move_to(p, extend, a);
+        }
+    }
+
+    fn delete_back(&mut self, word: bool) {
+        if self.ed.marked.is_some() {
+            return;
+        }
+        let (lo, hi) = self.ed.range();
+        if lo != hi {
+            return self.replace(lo..hi, "", lo, false);
+        }
+        let f = self.ed.focus;
+        if self.auto_pair && !word {
+            let prev = self.text[..f].chars().next_back();
+            let next = self.text[f..].chars().next();
+            if let (Some(p), Some(n)) = (prev, next) {
+                if closer_of(p) == Some(n) {
+                    let a = f - p.len_utf8();
+                    return self.replace(a..f + n.len_utf8(), "", a, false);
+                }
+            }
+        }
+        if !word {
+            let (ls, le) = self.line_bounds(f);
+            let rest_empty = self.text[f..le].trim().is_empty();
+            let marker = self.doc.unwrap.iter().find(|u| u.end == f && u.start < u.end).cloned();
+            // An empty list item / quote line, or a line of nothing but spaces: the whole line goes
+            // and the caret ends where the line above ends (no invisible whitespace line is left).
+            if rest_empty && (marker.is_some() || self.text[ls..f].trim().is_empty()) && ls < le {
+                let (a, b) = if ls > 0 { (ls - 1, le) } else { (ls, (le + 1).min(self.text.len())) };
+                return self.replace(a..b, "", a, false);
+            }
+            // At a list item's (or quote line's) content start, the first Backspace removes the marker.
+            if let Some(u) = marker {
+                return self.replace(u.clone(), "", u.start, false);
+            }
+        }
+        let q = if word { prev_word(&self.text, f) } else { prev_grapheme(&self.text, f) };
+        if q == f {
+            return;
+        }
+        let q = self.snap(q, -1);
+        if q >= f || (self.table_at(f).is_some() && self.text[q..f].contains('|')) {
+            return;
+        }
+        self.replace(q..f, "", q, false);
+    }
+
+    fn delete_forward(&mut self) {
+        if self.ed.marked.is_some() {
+            return;
+        }
+        let (lo, hi) = self.ed.range();
+        if lo != hi {
+            return self.replace(lo..hi, "", lo, false);
+        }
+        let f = self.ed.focus;
+        let q = next_grapheme(&self.text, f);
+        if q == f {
+            return;
+        }
+        let q = self.snap(q, 1);
+        if q <= f || (self.table_at(f).is_some() && self.text[f..q].contains('|')) {
+            return;
+        }
+        self.replace(f..q, "", f, false);
+    }
+
+    fn line_bounds(&self, p: usize) -> (usize, usize) {
+        let ls = self.text[..p].rfind('\n').map_or(0, |i| i + 1);
+        let le = self.text[p..].find('\n').map_or(self.text.len(), |i| p + i);
+        (ls, le)
+    }
+
+    fn newline(&mut self) {
+        if self.ed.marked.is_some() {
+            return;
+        }
+        let (lo, hi) = self.ed.range();
+        if let Some(t) = self.table_at(lo) {
+            return self.table_move(t, 0, true);
+        }
+        let (ls, le) = self.line_bounds(lo);
+        let line = self.text[ls..le].to_string();
+        // Enter at the end of an opening ``` line without a closing fence: add the closing fence.
+        if lo == le && lo == hi {
+            if let Some(fence) = self.unclosed_fence(ls, le) {
+                let prefix = &line[..line.len() - line.trim_start().len()];
+                let ins = format!("\n{prefix}\n{prefix}{fence}");
+                return self.replace(lo..hi, &ins, lo + 1 + prefix.len(), false);
+            }
+        }
+        // Inside a fenced code block: keep the line's prefix and indentation.
+        if let Some(cl) = find_code_line(&self.doc.blocks, lo) {
+            let indent = leading_ws(&self.text[cl.start..cl.end]);
+            let ins = format!("\n{}", &self.text[ls..cl.start + indent]);
+            return self.replace(lo..hi, &ins, lo + ins.len(), false);
+        }
+        let toks = line_tokens(&line);
+        let end = tokens_end(&toks);
+        let content_empty = line[end.min(line.len())..].trim().is_empty() && lo >= ls + end;
+        if content_empty {
+            // Enter on an empty nested item moves it up one level (an item of the parent list).
+            if let Some(Tok::Marker { r, lead, .. }) = toks.last() {
+                if *lead > 0 {
+                    let rep = self.parent_marker(ls, *lead).unwrap_or_else(|| line[r.start + lead..r.end].to_string());
+                    let a = ls + r.start;
+                    return self.replace(a..ls + r.end, &rep, a + rep.len(), false);
+                }
+            }
+            // Enter on an empty list item or quote line leaves that list / quote level.
+            if let Some(Tok::Marker { r, .. } | Tok::Quote(r)) = toks.last() {
+                if r.start == 0 {
+                    // Back at the top level: blank lines around the caret line, so what is typed
+                    // next is a paragraph of its own instead of a lazy continuation of the item /
+                    // quote line above (or of the paragraph swallowing the list below).
+                    let prev_blank = ls == 0 || self.text[..ls - 1].rsplit('\n').next().is_none_or(|l| l.trim().is_empty());
+                    let next_blank = le >= self.text.len() || self.text[le + 1..].split('\n').next().is_none_or(|l| l.trim().is_empty());
+                    let rep = format!("{}{}", if prev_blank { "" } else { "\n" }, if next_blank { "" } else { "\n" });
+                    let caret = ls + usize::from(!prev_blank);
+                    return self.replace(ls..le, &rep, caret, false);
+                }
+                let r = ls + r.start..ls + r.end;
+                return self.replace(r.clone(), "", r.start, false);
+            }
+        }
+        let ins = format!("\n{}", next_prefix(&line, &toks));
+        self.replace(lo..hi, &ins, lo + ins.len(), false);
+    }
+
+    /// The fence string (``` or ~~~…) if the line `ls..le` opens a code block that never closes.
+    fn unclosed_fence(&self, ls: usize, le: usize) -> Option<String> {
+        fn walk(blocks: &[Block], ls: usize, le: usize) -> Option<bool> {
+            for b in blocks {
+                match &b.kind {
+                    BlockKind::Code { open, close, .. } if open.end == le && open.start >= ls => return Some(close.is_none()),
+                    BlockKind::Quote { children } | BlockKind::Callout { children, .. } => {
+                        if let Some(r) = walk(children, ls, le) {
+                            return Some(r);
+                        }
+                    }
+                    BlockKind::List { items, .. } => {
+                        for it in items {
+                            if let Some(r) = walk(&it.children, ls, le) {
+                                return Some(r);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        if !walk(&self.doc.blocks, ls, le)? {
+            return None;
+        }
+        let t = self.text[ls..le].trim_start().trim_start_matches(['>', ' ']);
+        let c = t.chars().next()?;
+        let n = t.chars().take_while(|&x| x == c).count();
+        Some(c.to_string().repeat(n))
+    }
+
+    /// Typing shortcuts from the original engine: `- ` + `[` → `- [ ] `, `- [` + `]` → `- [ ] `,
+    /// `[` after `[` → `[[]]` (wiki link). True when handled.
+    fn markdown_shortcut(&mut self, c: char) -> bool {
+        let (lo, hi) = self.ed.range();
+        if lo != hi || find_code_line(&self.doc.blocks, lo).is_some() {
+            return false;
+        }
+        let (ls, _) = self.line_bounds(lo);
+        let before = &self.text[ls..lo];
+        let next = self.text[lo..].chars().next();
+        let marker_then = |tail: &str| -> bool {
+            let Some(rest) = before.strip_suffix(tail) else { return false };
+            let toks = line_tokens(rest);
+            matches!(toks.last(), Some(Tok::Marker { r, task: false, .. }) if r.end == rest.len())
+        };
+        if c == '[' && marker_then("") {
+            let ins = if next == Some(' ') { "[ ]" } else { "[ ] " };
+            self.replace(lo..lo, ins, lo + 4, false);
+            return true;
+        }
+        if c == ']' && marker_then("[") {
+            let close = usize::from(next == Some(']'));
+            let space_after = self.text[lo + close..].starts_with(' ');
+            let ins = if space_after { " ]" } else { " ] " };
+            self.replace(lo..lo + close, ins, lo + 3, false);
+            return true;
+        }
+        if c == '[' && before.ends_with('[') && !before.ends_with("[[") {
+            if next == Some(']') {
+                self.replace(lo - 1..lo + 1, "[[]]", lo + 1, false);
+            } else {
+                self.replace(lo..lo, "[]]", lo + 1, false);
+            }
+            return true;
+        }
+        false
+    }
+
+    /// `s` with the current line's quote prefix after every newline (pasting inside a quote).
+    fn quote_continued(&self, s: &str) -> String {
+        let (lo, _) = self.ed.range();
+        if find_code_line(&self.doc.blocks, lo).is_some() {
+            return s.to_string();
+        }
+        let (ls, le) = self.line_bounds(lo);
+        let line = &self.text[ls..le];
+        let mut prefix = String::new();
+        for t in line_tokens(line) {
+            match t {
+                Tok::Quote(r) => prefix.push_str(&line[r]),
+                _ => break,
+            }
+        }
+        if prefix.is_empty() {
+            return s.to_string();
+        }
+        s.replace('\n', &format!("\n{prefix}"))
+    }
+
+    /// Shift+Enter: new line with the same quotes / indentation, content aligned under the item text.
+    fn soft_newline(&mut self) {
+        if self.ed.marked.is_some() {
+            return;
+        }
+        let (lo, hi) = self.ed.range();
+        if self.table_at(lo).is_some() {
+            return;
+        }
+        if find_code_line(&self.doc.blocks, lo).is_some() {
+            return self.newline();
+        }
+        let (ls, le) = self.line_bounds(lo);
+        let line = self.text[ls..le].to_string();
+        let mut pre = String::new();
+        for t in line_tokens(&line) {
+            match t {
+                Tok::Quote(r) | Tok::Indent(r) => pre.push_str(&line[r]),
+                Tok::Marker { r, .. } => pre.push_str(&" ".repeat(line[r].chars().count())),
+            }
+        }
+        let ins = format!("\n{pre}");
+        self.replace(lo..hi, &ins, lo + ins.len(), false);
+    }
+
+    /// The marker an item gets when it moves up from indentation `lead`: the indentation and
+    /// marker style of the nearest item above with a smaller indentation.
+    fn parent_marker(&self, mut ls: usize, lead: usize) -> Option<String> {
+        for _ in 0..500 {
+            if ls == 0 {
+                return None;
+            }
+            let pe = ls - 1;
+            let ps = self.text[..pe].rfind('\n').map_or(0, |i| i + 1);
+            let line = &self.text[ps..pe];
+            ls = ps;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let toks = line_tokens(line);
+            match toks.last() {
+                Some(Tok::Marker { r, lead: pl, ordered, number, delim, task }) if *pl < lead => {
+                    let mut s = line[r.start..r.start + pl].to_string();
+                    if *ordered {
+                        s.push_str(&format!("{}{} ", number + 1, delim));
+                    } else {
+                        s.push_str(&line[r.start + pl..r.start + pl + 1]);
+                        s.push(' ');
+                    }
+                    if *task {
+                        s.push_str("[ ] ");
+                    }
+                    return Some(s);
+                }
+                Some(Tok::Marker { .. }) => continue,
+                _ if leading_ws(line) >= lead => continue,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The indentation of the nearest item above with a smaller indentation than `lead`.
+    fn parent_lead(&self, mut ls: usize, lead: usize) -> Option<usize> {
+        for _ in 0..500 {
+            if ls == 0 {
+                return None;
+            }
+            let pe = ls - 1;
+            let ps = self.text[..pe].rfind('\n').map_or(0, |i| i + 1);
+            let line = &self.text[ps..pe];
+            ls = ps;
+            if line.trim().is_empty() {
+                continue;
+            }
+            match line_tokens(line).last() {
+                Some(Tok::Marker { lead: l, .. }) if *l < lead => return Some(*l),
+                Some(Tok::Marker { .. }) => continue,
+                _ if leading_ws(line) >= lead => continue,
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// The marker style of the items at indentation `lead` around the line `ls..le`: the nearest
+    /// one above (an ordered one continues its numbering), else the nearest one below, as long
+    /// as no shallower line comes in between.
+    fn level_style(&self, ls: usize, le: usize, lead: usize) -> Option<LevelStyle> {
+        let style = |line: &str, t: &Tok, above: bool| -> Option<LevelStyle> {
+            let Tok::Marker { r, lead: l, ordered, number, delim, .. } = t else { return None };
+            Some(if *ordered {
+                LevelStyle::Ordered(if above { number + 1 } else { *number }, *delim)
+            } else {
+                LevelStyle::Bullet(line[r.start + l..].chars().next().unwrap_or('-'))
+            })
+        };
+        // Above.
+        let mut p = ls;
+        for _ in 0..500 {
+            if p == 0 {
+                break;
+            }
+            let pe = p - 1;
+            let ps = self.text[..pe].rfind('\n').map_or(0, |i| i + 1);
+            let line = &self.text[ps..pe];
+            p = ps;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let toks = line_tokens(line);
+            match toks.last() {
+                Some(t @ Tok::Marker { lead: l, .. }) if *l == lead => return style(line, t, true),
+                Some(Tok::Marker { lead: l, .. }) if *l < lead => break,
+                Some(Tok::Marker { .. }) => continue,
+                _ if leading_ws(line) > lead => continue,
+                _ => break,
+            }
+        }
+        // Below.
+        let mut p = le;
+        for _ in 0..500 {
+            if p >= self.text.len() {
+                break;
+            }
+            let ns = p + 1;
+            let ne = self.text[ns..].find('\n').map_or(self.text.len(), |i| ns + i);
+            let line = &self.text[ns..ne];
+            p = ne;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let toks = line_tokens(line);
+            match toks.last() {
+                Some(t @ Tok::Marker { lead: l, .. }) if *l == lead => return style(line, t, false),
+                Some(Tok::Marker { lead: l, .. }) if *l < lead => break,
+                Some(Tok::Marker { .. }) => continue,
+                _ if leading_ws(line) > lead => continue,
+                _ => break,
+            }
+        }
+        None
+    }
+
+    /// Auto-closing pairs for one typed character; true when handled.
+    fn try_pair(&mut self, c: char) -> bool {
+        let (lo, hi) = self.ed.range();
+        if lo != hi {
+            let Some(cl) = closer_of(c).or_else(|| WRAPPERS.contains(&c).then_some(c)) else { return false };
+            let inner = self.text[lo..hi].to_string();
+            let open = c.len_utf8();
+            self.replace(lo..hi, &format!("{c}{inner}{cl}"), lo + open, false);
+            self.ed.anchor = lo + open;
+            self.ed.focus = lo + open + inner.len();
+            self.relayout();
+            return true;
+        }
+        let next = self.text[lo..].chars().next();
+        let prev = self.text[..lo].chars().next_back();
+        // Typing the closer that is already there steps over it.
+        if is_closer(c) && next == Some(c) {
+            self.move_to(lo + c.len_utf8(), false, Affinity::Downstream);
+            return true;
+        }
+        let Some(cl) = closer_of(c) else { return false };
+        // Only before whitespace, a closer or punctuation; quotes not right after a letter (don't).
+        let next_ok = next.is_none_or(|n| n.is_whitespace() || is_closer(n) || ",.;:!?，。；：！？、".contains(n));
+        let prev_ok = cl != c || prev.is_none_or(|p| !(p.is_alphanumeric() || p == c));
+        if !(next_ok && prev_ok) {
+            return false;
+        }
+        self.replace(lo..lo, &format!("{c}{cl}"), lo + c.len_utf8(), false);
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // Table structure
+    // -----------------------------------------------------------------------
+
+    /// (row, column, rows, columns) of the cell holding the caret; row 0 is the header.
+    pub fn table_state(&self) -> Option<(usize, usize, usize, usize)> {
+        let t = self.table_at(self.ed.focus)?;
+        Some((t.ri, t.ci, t.rows.len(), t.rows[0].1.len()))
+    }
+
+    /// Inserts / deletes a row or column or sets a column's alignment. The table's source is
+    /// written out again (cell contents kept verbatim) as one undo step.
+    pub fn table_op(&mut self, op: u32) -> bool {
+        use table_op::*;
+        let p = self.ed.focus;
+        let Some(t) = self.table_at(p) else { return false };
+        let Some(b) = self.doc.blocks.iter().find(|b| b.range.start <= p && p <= b.range.end) else { return false };
+        let BlockKind::Table { aligns, rows } = &b.kind else { return false };
+        let range = b.range.clone();
+        let mut aligns = aligns.clone();
+        let mut grid: Vec<Vec<String>> = rows.iter().map(|r| r.cells.iter().map(|c| self.text[c.content.clone()].to_string()).collect()).collect();
+        let n = aligns.len();
+        let (mut ri, mut ci) = (t.ri, t.ci.min(n.saturating_sub(1)));
+        match op {
+            ROW_ABOVE | ROW_BELOW => {
+                let at = if op == ROW_ABOVE { ri.max(1) } else { ri + 1 };
+                grid.insert(at, vec![String::new(); n]);
+                ri = at;
+            }
+            COL_LEFT | COL_RIGHT => {
+                let at = if op == COL_LEFT { ci } else { ci + 1 };
+                for row in &mut grid {
+                    let k = at.min(row.len());
+                    row.insert(k, String::new());
+                }
+                aligns.insert(at.min(aligns.len()), Align::None);
+                ci = at;
+            }
+            DELETE_ROW => {
+                if ri == 0 || grid.len() < 2 {
+                    return false;
+                }
+                grid.remove(ri);
+                ri = ri.min(grid.len() - 1);
+            }
+            DELETE_COL => {
+                if n < 2 {
+                    return false;
+                }
+                for row in &mut grid {
+                    if ci < row.len() {
+                        row.remove(ci);
+                    }
+                }
+                aligns.remove(ci);
+                ci = ci.min(n - 2);
+            }
+            ALIGN_LEFT => aligns[ci] = Align::Left,
+            ALIGN_CENTER => aligns[ci] = Align::Center,
+            ALIGN_RIGHT => aligns[ci] = Align::Right,
+            ALIGN_NONE => aligns[ci] = Align::None,
+            _ => return false,
+        }
+        let mut out = String::new();
+        let mut caret = range.start;
+        for (r, row) in grid.iter().enumerate() {
+            if r > 0 {
+                out.push('\n');
+            }
+            out.push('|');
+            for (c, cell) in row.iter().enumerate() {
+                out.push(' ');
+                if r == ri && c == ci {
+                    caret = range.start + out.len() + cell.len();
+                }
+                out.push_str(cell);
+                out.push_str(" |");
+            }
+            if r == 0 {
+                out.push_str("\n|");
+                for a in &aligns {
+                    out.push_str(match a {
+                        Align::Left => " :--- |",
+                        Align::Center => " :---: |",
+                        Align::Right => " ---: |",
+                        Align::None => " --- |",
+                    });
+                }
+            }
+        }
+        self.replace(range, &out, caret, false);
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // Find and replace
+    // -----------------------------------------------------------------------
+
+    /// Highlights every match and selects the first one at or after the selection.
+    pub fn find(&mut self, q: &str, case: bool) -> usize {
+        if q.is_empty() {
+            self.ed.find = None;
+            self.relayout();
+            return 0;
+        }
+        let matches = find_matches(&self.text, q, case);
+        let n = matches.len();
+        let lo = self.ed.range().0;
+        let first = matches.iter().find(|m| m.start >= lo).or(matches.first()).cloned();
+        self.ed.find = Some(Find { query: q.to_string(), case, matches });
+        if let Some(m) = first {
+            self.ed.anchor = m.start;
+            self.ed.focus = m.end;
+        }
+        self.relayout();
+        n
+    }
+
+    pub fn find_next(&mut self, back: bool) -> bool {
+        let Some(f) = &self.ed.find else { return false };
+        let (lo, hi) = self.ed.range();
+        let m = if back {
+            f.matches.iter().rev().find(|m| m.end <= lo).or(f.matches.last())
+        } else {
+            f.matches.iter().find(|m| m.start >= hi && !(m.start == lo && m.end == hi)).or(f.matches.first())
+        };
+        let Some(m) = m.cloned() else { return false };
+        self.ed.anchor = m.start;
+        self.ed.focus = m.end;
+        self.relayout();
+        true
+    }
+
+    /// (number of matches, index of the selected match).
+    pub fn find_status(&self) -> (usize, Option<usize>) {
+        let Some(f) = &self.ed.find else { return (0, None) };
+        let (lo, hi) = self.ed.range();
+        (f.matches.len(), f.matches.iter().position(|m| m.start == lo && m.end == hi))
+    }
+
+    /// Replaces the selected match (then selects the next) or every match (one undo step).
+    pub fn replace_found(&mut self, with: &str, all: bool) -> usize {
+        let Some(f) = self.ed.find.clone() else { return 0 };
+        if all {
+            if f.matches.is_empty() {
+                return 0;
+            }
+            let mut out = String::with_capacity(self.text.len());
+            let mut last = 0;
+            for m in &f.matches {
+                out.push_str(&self.text[last..m.start]);
+                out.push_str(with);
+                last = m.end;
+            }
+            out.push_str(&self.text[last..]);
+            let caret = self.ed.focus.min(out.len());
+            let len = self.text.len();
+            self.replace(0..len, &out, caret, false);
+            return f.matches.len();
+        }
+        let (lo, hi) = self.ed.range();
+        if !f.matches.iter().any(|m| m.start == lo && m.end == hi) {
+            self.find_next(false);
+            return 0;
+        }
+        self.replace(lo..hi, with, lo + with.len(), false);
+        self.find_next(false);
+        1
+    }
+
+    pub fn clear_find(&mut self) {
+        self.ed.find = None;
+        self.relayout();
+    }
+
+    /// Source ranges of plain prose (no code, formulas, link targets) in blocks intersecting
+    /// `y0..y1`, for spell checking. Adjacent pieces are merged.
+    pub fn prose_ranges(&self, y0: f32, y1: f32) -> Vec<Range<usize>> {
+        let start = self.placed.partition_point(|p| p.y + p.block.height < y0);
+        let mut raw = Vec::new();
+        for (i, p) in self.placed.iter().enumerate().skip(start) {
+            if p.y > y1 {
+                break;
+            }
+            if let Some(b) = self.doc.blocks.get(i) {
+                prose_block(b, &mut raw);
+            }
+        }
+        let mut out: Vec<Range<usize>> = Vec::with_capacity(raw.len());
+        for r in raw {
+            match out.last_mut() {
+                Some(l) if l.end == r.start => l.end = r.end,
+                _ => out.push(r),
+            }
+        }
+        out
+    }
+
+    fn tab(&mut self, back: bool) {
+        if self.ed.marked.is_some() {
+            return;
+        }
+        let (lo, _) = self.ed.range();
+        if let Some(t) = self.table_at(lo) {
+            return self.table_move(t, if back { -1 } else { 1 }, false);
+        }
+        let (ls, le) = self.line_bounds(lo);
+        let line = self.text[ls..le].to_string();
+        let toks = line_tokens(&line);
+        if let Some(Tok::Marker { r, lead, ordered, number, delim, task }) = toks.last() {
+            // Indent by the item's marker width, or outdent to the parent item's indentation; the
+            // item then takes the marker of the items already at that level (above first, then
+            // below), else keeps its kind (an ordered item starts at 1).
+            let width = if *ordered { number.to_string().len() + 2 } else { 2 };
+            let new_lead = if back { self.parent_lead(ls, *lead).unwrap_or(lead.saturating_sub(width)) } else { lead + width };
+            if new_lead == *lead {
+                return;
+            }
+            let own_bullet = line[r.start + lead..].chars().next().unwrap_or('-');
+            let marker = match self.level_style(ls, le, new_lead) {
+                Some(LevelStyle::Bullet(c)) => format!("{c} "),
+                Some(LevelStyle::Ordered(n, d)) => format!("{n}{d} "),
+                None if *ordered => format!("1{delim} "),
+                None => format!("{own_bullet} "),
+            };
+            let task_box = if *task { &line[r.end - 4..r.end] } else { "" };
+            let rep = format!("{}{marker}{task_box}", " ".repeat(new_lead));
+            let old_len = r.end - r.start;
+            let f = self.ed.focus;
+            // A caret in the content keeps its place in the text; one inside the marker goes after it.
+            let caret = if f >= ls + r.end { f + rep.len() - old_len } else { ls + r.start + rep.len() };
+            return self.replace(ls + r.start..ls + r.end, &rep, caret, false);
+        }
+        if find_code_line(&self.doc.blocks, lo).is_some() && !back {
+            let (lo, hi) = self.ed.range();
+            self.replace(lo..hi, "\t", lo + 1, false);
+        }
+    }
+
+    fn table_at(&self, p: usize) -> Option<TablePos> {
+        for b in &self.doc.blocks {
+            if p < b.range.start || p > b.range.end {
+                continue;
+            }
+            let BlockKind::Table { rows, .. } = &b.kind else { return None };
+            let rows: Vec<(Range<usize>, Vec<Range<usize>>)> =
+                rows.iter().map(|r| (r.line.clone(), r.cells.iter().map(|c| c.content.clone()).collect())).collect();
+            let ri = rows.iter().position(|(line, _)| line.start <= p && p <= line.end)?;
+            let cells = &rows[ri].1;
+            let ci = cells.iter().position(|c| c.start <= p && p <= c.end).unwrap_or_else(|| {
+                cells.iter().rposition(|c| c.end < p).unwrap_or(0)
+            });
+            return Some(TablePos { rows, ri, ci });
+        }
+        None
+    }
+
+    /// Tab / Shift-Tab (`step` ±1, selects the target cell) or Enter (`down`, caret at the end of
+    /// the cell below). Past the last row a new empty row is appended.
+    fn table_move(&mut self, t: TablePos, step: i32, down: bool) {
+        let n = t.rows[0].1.len().max(1);
+        let (mut ri, mut ci) = (t.ri as i64, t.ci as i64);
+        if down {
+            ri += 1;
+        } else {
+            ci += step as i64;
+            if ci >= n as i64 {
+                ci = 0;
+                ri += 1;
+            } else if ci < 0 {
+                ci = n as i64 - 1;
+                ri -= 1;
+            }
+        }
+        if ri < 0 {
+            return;
+        }
+        let (ri, ci) = (ri as usize, ci as usize);
+        if ri >= t.rows.len() {
+            let at = t.rows[t.rows.len() - 1].0.end;
+            let row = format!("\n|{}", "   |".repeat(n));
+            let caret = at + 3 + 4 * ci;
+            return self.replace(at..at, &row, caret, false);
+        }
+        let cell = t.rows[ri].1.get(ci).cloned().unwrap_or(t.rows[ri].0.end..t.rows[ri].0.end);
+        if down {
+            self.move_to(cell.end, false, Affinity::Downstream);
+        } else {
+            self.ed.anchor = cell.start;
+            self.ed.focus = cell.end;
+            self.relayout();
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Mouse
+    // -----------------------------------------------------------------------
+
+    pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
+        let (p, affinity, checkbox) = self.hit(x, y);
+        if let Some(bx) = checkbox {
+            if clicks == 1 && !shift {
+                let on = self.text[bx.clone()].contains(' ');
+                let (a, f) = (self.ed.anchor, self.ed.focus);
+                self.replace(bx, if on { "[x]" } else { "[ ]" }, f, false);
+                self.ed.anchor = a;
+                return;
+            }
+        }
+        let p = self.snap(p, 0);
+        match clicks {
+            0 | 1 => {
+                if !shift {
+                    self.ed.anchor = p;
+                }
+                self.ed.focus = p;
+                self.ed.affinity = affinity;
+                self.ed.drag = Drag::Char;
+            }
+            2 => {
+                let (s, e) = word_at(&self.text, p);
+                let (s, e) = (self.snap(s, 1), self.snap(e, -1).max(s));
+                self.ed.anchor = s;
+                self.ed.focus = e;
+                self.ed.drag = Drag::Word(s, e);
+            }
+            _ => {
+                let (s, e) = self.stop_around(p);
+                self.ed.anchor = s;
+                self.ed.focus = e;
+                self.ed.drag = Drag::Line(s, e);
+            }
+        }
+        self.ed.preferred_x = None;
+        self.relayout();
+    }
+
+    pub fn mouse_drag(&mut self, x: f32, y: f32) {
+        let (p, affinity, _) = self.hit(x, y);
+        let p = self.snap(p, 0);
+        match self.ed.drag.clone() {
+            Drag::Char => {
+                self.ed.focus = p;
+                self.ed.affinity = affinity;
+            }
+            Drag::Word(s, e) => {
+                let (ws, we) = word_at(&self.text, p);
+                if p < s {
+                    (self.ed.anchor, self.ed.focus) = (e, ws);
+                } else if p > e {
+                    (self.ed.anchor, self.ed.focus) = (s, we);
+                } else {
+                    (self.ed.anchor, self.ed.focus) = (s, e);
+                }
+            }
+            Drag::Line(s, e) => {
+                let (ls, le) = self.stop_around(p);
+                if p < s {
+                    (self.ed.anchor, self.ed.focus) = (e, ls);
+                } else {
+                    (self.ed.anchor, self.ed.focus) = (s, le.max(e));
+                }
+            }
+        }
+        self.relayout();
+    }
+
+    fn stop_around(&self, p: usize) -> (usize, usize) {
+        self.doc.stops.iter().find(|s| s.start <= p && p <= s.end).map_or((p, p), |s| (s.start, s.end))
+    }
+
+    // -----------------------------------------------------------------------
+    // Typing and the input method (UTF-16 positions at this boundary)
+    // -----------------------------------------------------------------------
+
+    fn u16_range(&self, start: usize, len: usize) -> Range<usize> {
+        u16_to_u8(&self.text, start)..u16_to_u8(&self.text, start + len)
+    }
+
+    /// Inserts typed or committed text. `repl` (UTF-16 start, length) overrides the target.
+    pub fn insert_text(&mut self, s: &str, repl: Option<(usize, usize)>) {
+        let s = s.replace("\r\n", "\n").replace('\r', "\n");
+        if let Some(m) = self.ed.marked.take() {
+            let target = repl.map(|(a, l)| self.u16_range(a, l)).unwrap_or(m);
+            let (at, orig, sel_before) = self.ed.compose.take().unwrap_or((target.start, String::new(), (self.ed.anchor, self.ed.focus)));
+            self.text.replace_range(target.clone(), &s);
+            let caret = target.start + s.len();
+            if at <= caret {
+                let inserted = self.text[at..caret].to_string();
+                self.ed.undo.push(Change { at, removed: orig, inserted, sel_before, sel_after: (caret, caret), typing: false, time: Instant::now() });
+            }
+            self.ed.redo.clear();
+            self.reparse();
+            self.ed.anchor = caret;
+            self.ed.focus = caret;
+            self.relayout();
+            return;
+        }
+        self.ed.compose = None;
+        // However it arrives (key command, input method commit, insertText), a lone newline is
+        // Enter: list / quote continuation, table navigation, fence completion.
+        if s == "\n" && repl.is_none() {
+            return self.newline();
+        }
+        if repl.is_none() {
+            let mut it = s.chars();
+            if let (Some(c), None) = (it.next(), it.next()) {
+                if self.markdown_shortcut(c) {
+                    return;
+                }
+                if self.auto_pair && self.try_pair(c) {
+                    return;
+                }
+            }
+        }
+        // A multi-line paste inside a quote stays inside it: every new line gets the `> ` prefix.
+        let s = if s.contains('\n') && repl.is_none() { self.quote_continued(&s) } else { s };
+        let target = repl.map(|(a, l)| self.u16_range(a, l)).unwrap_or_else(|| {
+            let (lo, hi) = self.ed.range();
+            lo..hi
+        });
+        let s = if self.table_at(target.start).is_some() { s.replace('|', "\\|").replace('\n', " ") } else { s };
+        let typing = target.is_empty() && s.chars().count() == 1;
+        let caret = target.start + s.len();
+        self.replace(target, &s, caret, typing);
+    }
+
+    /// The input method's in-progress text: it goes into the source (underlined) right away.
+    pub fn set_marked_text(&mut self, s: &str, sel: (usize, usize), repl: Option<(usize, usize)>) {
+        let target = if let Some((a, l)) = repl {
+            self.u16_range(a, l)
+        } else if let Some(m) = self.ed.marked.clone() {
+            m
+        } else {
+            let (lo, hi) = self.ed.range();
+            lo..hi
+        };
+        if self.ed.compose.is_none() {
+            self.ed.compose = Some((target.start, self.text[target.clone()].to_string(), (self.ed.anchor, self.ed.focus)));
+        }
+        self.text.replace_range(target.clone(), s);
+        self.reparse();
+        if s.is_empty() {
+            self.ed.marked = None;
+            self.ed.anchor = target.start;
+            self.ed.focus = target.start;
+        } else {
+            self.ed.marked = Some(target.start..target.start + s.len());
+            self.ed.anchor = target.start + u16_to_u8(s, sel.0);
+            self.ed.focus = target.start + u16_to_u8(s, sel.0 + sel.1);
+        }
+        self.ed.redo.clear();
+        self.relayout();
+    }
+
+    /// Accepts the composition as it is.
+    pub fn unmark_text(&mut self) {
+        if let Some(m) = self.ed.marked.take() {
+            if let Some((at, orig, sel_before)) = self.ed.compose.take() {
+                if at <= m.end {
+                    let inserted = self.text[at..m.end].to_string();
+                    self.ed.undo.push(Change { at, removed: orig, inserted, sel_before, sel_after: (m.end, m.end), typing: false, time: Instant::now() });
+                }
+            }
+        }
+        self.ed.compose = None;
+        self.relayout();
+    }
+
+    pub fn selected_range_u16(&self) -> (usize, usize) {
+        let (lo, hi) = self.ed.range();
+        let a = u8_to_u16(&self.text, lo);
+        (a, u8_to_u16(&self.text, hi) - a)
+    }
+
+    pub fn marked_range_u16(&self) -> Option<(usize, usize)> {
+        let m = self.ed.marked.clone()?;
+        let a = u8_to_u16(&self.text, m.start);
+        Some((a, u8_to_u16(&self.text, m.end) - a))
+    }
+
+    pub fn set_selected_range_u16(&mut self, start: usize, len: usize) {
+        let r = self.u16_range(start, len);
+        self.set_selection(r.start, r.end);
+    }
+
+    /// UTF-8 byte range for a UTF-16 range (for substring requests).
+    pub fn range_u8(&self, start: usize, len: usize) -> Range<usize> {
+        self.u16_range(start, len)
+    }
+
+    /// First rectangle of a UTF-16 range (the caret rectangle for an empty one): where the input
+    /// method puts its candidate window.
+    pub fn first_rect_u16(&mut self, start: usize, len: usize) -> Option<(f32, f32, f32, f32)> {
+        let r = self.u16_range(start, len);
+        if r.start < r.end {
+            if let Some(first) = self.range_rects(r.start, r.end, f32::MIN, f32::MAX).into_iter().next() {
+                return Some(first);
+            }
+        }
+        self.caret_rect(r.start, self.ed.affinity)
+    }
+
+    pub fn index_at_u16(&mut self, x: f32, y: f32) -> usize {
+        let (p, _, _) = self.hit(x, y);
+        u8_to_u16(&self.text, p)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine(text: &str) -> Engine {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.set_text(text.to_string());
+        e.layout(600.0);
+        e
+    }
+
+    fn type_str(e: &mut Engine, s: &str) {
+        for c in s.chars() {
+            e.insert_text(&c.to_string(), None);
+        }
+    }
+
+    #[test]
+    fn typing_newlines_and_undo() {
+        let mut e = engine("");
+        type_str(&mut e, "abc");
+        e.command(cmd::NEWLINE);
+        type_str(&mut e, "d");
+        assert_eq!(e.source(), "abc\nd");
+        assert!(e.undo());
+        assert_eq!(e.source(), "abc\n");
+        assert!(e.undo());
+        assert!(e.undo());
+        assert_eq!(e.source(), "");
+        assert!(e.redo());
+        assert_eq!(e.source(), "abc");
+    }
+
+    #[test]
+    fn list_continuation_and_exit() {
+        let mut e = engine("- [x] one");
+        e.command(cmd::DOC_END);
+        e.command(cmd::NEWLINE);
+        assert_eq!(e.source(), "- [x] one\n- [ ] ");
+        e.command(cmd::NEWLINE);
+        // Leaving the list adds a blank line, so the next text is a paragraph of its own.
+        assert_eq!(e.source(), "- [x] one\n\n");
+        assert_eq!(e.ed.focus, e.source().len());
+        let mut e = engine("1. a");
+        e.command(cmd::DOC_END);
+        e.command(cmd::NEWLINE);
+        type_str(&mut e, "b");
+        assert_eq!(e.source(), "1. a\n2. b");
+        // Backspace at the item's content start removes the marker first.
+        e.command(cmd::LEFT);
+        e.command(cmd::DELETE_BACK);
+        assert_eq!(e.source(), "1. a\nb");
+    }
+
+    #[test]
+    fn enter_after_an_item_with_children_and_in_quotes() {
+        // Enter at the end of "1. a" (which has a sub-list): a new item 2 directly below; the caret
+        // goes into its empty first line and that line takes up space.
+        let src = "1. a\n   - c\n2. b";
+        let mut e = engine(src);
+        e.set_selection(4, 4);
+        let before = e.caret().unwrap();
+        e.command(cmd::NEWLINE);
+        assert_eq!(e.source(), "1. a\n2. \n   - c\n2. b");
+        assert_eq!(e.ed.focus, 8);
+        let new_item = e.caret().unwrap();
+        assert!(new_item.1 > before.1 + 5.0, "caret did not move to a new line: {before:?} -> {new_item:?}");
+        type_str(&mut e, "x");
+        assert_eq!(e.source(), "1. a\n2. x\n   - c\n2. b");
+        // Enter at the end of a quote line: the new empty "> " line holds the caret.
+        let mut e = engine("> a");
+        e.command(cmd::DOC_END);
+        let before = e.caret().unwrap();
+        e.command(cmd::NEWLINE);
+        assert_eq!(e.source(), "> a\n> ");
+        assert_eq!(e.ed.focus, 6);
+        assert!(e.caret().unwrap().1 > before.1 + 5.0);
+        type_str(&mut e, "b");
+        assert_eq!(e.source(), "> a\n> b");
+    }
+
+    #[test]
+    fn enter_in_the_sample_list() {
+        // The case from the screenshot: Enter at the end of "2. 排版：…" in samples/demo.md.
+        let src = include_str!("../../../samples/demo.md");
+        let mut e = engine(src);
+        let at = src.find("RaTeX 负责公式").unwrap() + "RaTeX 负责公式".len();
+        e.set_selection(at, at);
+        let before = e.caret().unwrap();
+        e.command(cmd::NEWLINE);
+        assert!(e.source()[at..].starts_with("\n3. \n   - 表格是真正的网格"), "{:?}", &e.source()[at..at + 30]);
+        assert_eq!(e.ed.focus, at + "\n3. ".len());
+        let after = e.caret().unwrap();
+        assert!(after.1 > before.1 + 10.0 && (after.0 - before.0).abs() > 50.0, "{before:?} -> {after:?}");
+        type_str(&mut e, "新的一项");
+        assert!(e.source()[at..].starts_with("\n3. 新的一项\n   - 表格"));
+    }
+
+    #[test]
+    fn newline_as_text_and_shortcuts() {
+        // "\n" typed as text (input-method commit) continues the list like the Enter command.
+        let src = include_str!("../../../samples/demo.md");
+        let mut e = engine(src);
+        let at = src.find("RaTeX 负责公式").unwrap() + "RaTeX 负责公式".len();
+        e.set_selection(at, at);
+        e.insert_text("\n", None);
+        e.set_marked_text("deng", (4, 0), None);
+        e.insert_text("等等", None);
+        assert!(e.source()[at..].starts_with("\n3. 等等\n   - 表格"), "{:?}", &e.source()[at..at + 30]);
+
+        let mut e = engine("- ");
+        e.command(cmd::DOC_END);
+        type_str(&mut e, "[");
+        assert_eq!(e.source(), "- [ ] ");
+        type_str(&mut e, "todo");
+        e.command(cmd::NEWLINE);
+        assert_eq!(e.source(), "- [ ] todo\n- [ ] ");
+
+        let mut e = engine("");
+        type_str(&mut e, "[[");
+        assert_eq!(e.source(), "[[]]");
+        type_str(&mut e, "Note]]");
+        assert_eq!(e.source(), "[[Note]]");
+
+        let mut e = engine("```rust");
+        e.command(cmd::DOC_END);
+        e.command(cmd::NEWLINE);
+        assert_eq!(e.source(), "```rust\n\n```");
+        assert_eq!(e.ed.focus, 8);
+        type_str(&mut e, "fn x() {}");
+        e.command(cmd::NEWLINE);
+        assert_eq!(e.source(), "```rust\nfn x() {}\n\n```");
+
+        let mut e = engine("> a");
+        e.command(cmd::DOC_END);
+        e.insert_text("b\nc\nd", None);
+        assert_eq!(e.source(), "> ab\n> c\n> d");
+    }
+
+    #[test]
+    fn leaving_lists_and_quotes_and_renumbering() {
+        // Exit after the last item: the typed text is a separate paragraph.
+        let mut e = engine("1. a\n2. b");
+        e.command(cmd::DOC_END);
+        e.command(cmd::NEWLINE);
+        e.command(cmd::NEWLINE);
+        type_str(&mut e, "text");
+        assert_eq!(e.source(), "1. a\n2. b\n\ntext");
+        assert!(matches!(e.doc.blocks.last().unwrap().kind, BlockKind::Paragraph(_)));
+        // Exit in the middle: blank lines on both sides, the caret line holds the caret.
+        let mut e = engine("1. a\n2. b");
+        e.set_selection(4, 4);
+        e.command(cmd::NEWLINE);
+        e.command(cmd::NEWLINE);
+        assert_eq!(e.source(), "1. a\n\n\n\n2. b");
+        assert_eq!(e.ed.focus, 6);
+        assert!(e.caret().is_some());
+        // Quote exit.
+        let mut e = engine("> a");
+        e.command(cmd::DOC_END);
+        e.command(cmd::NEWLINE);
+        e.command(cmd::NEWLINE);
+        type_str(&mut e, "out");
+        assert_eq!(e.source(), "> a\n\nout");
+        // One blank line between two items only separates them (no caret stop); a second one
+        // is a full line the caret can sit on.
+        let mut e = engine("- a\n\n- b");
+        e.set_selection(4, 4);
+        assert_eq!(e.ed.focus, 3);
+        let mut e = engine("- a\n\n\n- b");
+        e.set_selection(5, 5);
+        assert_eq!(e.ed.focus, 5);
+        assert!(e.caret().is_some());
+        // Tab renumbers: a new nested level starts at 1; Shift-Tab continues the outer numbering.
+        let mut e = engine("1. a\n2. b\n3. c");
+        e.command(cmd::DOC_END);
+        e.command(cmd::TAB);
+        assert_eq!(e.source(), "1. a\n2. b\n   1. c");
+        e.command(cmd::BACKTAB);
+        assert_eq!(e.source(), "1. a\n2. b\n3. c");
+        assert_eq!(e.ed.focus, e.source().len());
+    }
+
+    #[test]
+    fn auto_pairs() {
+        let mut e = engine("");
+        type_str(&mut e, "f(x)");
+        assert_eq!(e.source(), "f(x)");
+        type_str(&mut e, " [");
+        assert_eq!(e.source(), "f(x) []");
+        e.command(cmd::DELETE_BACK);
+        assert_eq!(e.source(), "f(x) ");
+        type_str(&mut e, "don't （中）");
+        assert_eq!(e.source(), "f(x) don't （中）");
+        e.set_selection(0, 1);
+        type_str(&mut e, "**");
+        assert!(e.source().starts_with("**f**(x)"), "{}", e.source());
+        assert_eq!(e.selected_text(), "f");
+    }
+
+    #[test]
+    fn list_soft_newline_and_outdent() {
+        let mut e = engine("- a\n  - b");
+        e.command(cmd::DOC_END);
+        e.command(cmd::NEWLINE);
+        assert_eq!(e.source(), "- a\n  - b\n  - ");
+        e.command(cmd::NEWLINE);
+        assert_eq!(e.source(), "- a\n  - b\n- ");
+        type_str(&mut e, "c");
+        e.command(cmd::SOFT_NEWLINE);
+        type_str(&mut e, "d");
+        assert_eq!(e.source(), "- a\n  - b\n- c\n  d");
+    }
+
+    #[test]
+    fn table_operations() {
+        let mut e = engine("| a | b |\n|---|:-:|\n| 1 | 2 |");
+        e.set_selection(2, 2);
+        assert_eq!(e.table_state(), Some((0, 0, 2, 2)));
+        assert!(e.table_op(table_op::COL_RIGHT));
+        assert_eq!(e.source(), "| a |  | b |\n| --- | --- | :---: |\n| 1 |  | 2 |");
+        assert_eq!(e.table_state(), Some((0, 1, 2, 3)));
+        assert!(e.table_op(table_op::ROW_BELOW));
+        assert_eq!(e.source(), "| a |  | b |\n| --- | --- | :---: |\n|  |  |  |\n| 1 |  | 2 |");
+        assert!(e.table_op(table_op::DELETE_ROW));
+        assert!(e.table_op(table_op::ALIGN_RIGHT));
+        assert!(e.source().contains("| --- | ---: | :---: |"), "{}", e.source());
+        assert!(e.undo());
+        assert!(e.source().contains("| --- | --- | :---: |"));
+    }
+
+    #[test]
+    fn find_and_replace() {
+        let mut e = engine("Cat cat CAT dog");
+        assert_eq!(e.find("cat", false), 3);
+        assert_eq!(e.find_status(), (3, Some(0)));
+        assert!(e.find_next(false));
+        assert_eq!(e.find_status(), (3, Some(1)));
+        assert_eq!(e.replace_found("cow", false), 1);
+        assert_eq!(e.source(), "Cat cow CAT dog");
+        assert_eq!(e.find_status(), (2, Some(1)));
+        assert_eq!(e.replace_found("x", true), 2);
+        assert_eq!(e.source(), "x cow x dog");
+        assert!(e.undo());
+        assert_eq!(e.source(), "Cat cow CAT dog");
+    }
+
+    #[test]
+    fn caret_skips_hidden_prefixes() {
+        let mut e = engine("> one\n> two");
+        e.command(cmd::DOC_START);
+        assert_eq!(e.ed.focus, 2);
+        for _ in 0..4 {
+            e.command(cmd::RIGHT);
+        }
+        // From the end of "one" one step right lands at the start of "two", past "\n> ".
+        assert_eq!(e.ed.focus, 8);
+        e.command(cmd::DELETE_BACK);
+        assert_eq!(e.source(), "> onetwo");
+    }
+
+    #[test]
+    fn table_tab_and_enter() {
+        let mut e = engine("| a | b |\n|---|---|\n| 1 | 2 |");
+        e.set_selection(2, 2);
+        e.command(cmd::TAB);
+        assert_eq!(e.selected_text(), "b");
+        e.command(cmd::TAB);
+        assert_eq!(e.selected_text(), "1");
+        e.command(cmd::TAB);
+        e.command(cmd::TAB);
+        // Past the last cell: a new row.
+        assert_eq!(e.source(), "| a | b |\n|---|---|\n| 1 | 2 |\n|   |   |");
+        type_str(&mut e, "x|y");
+        assert!(e.source().ends_with("| x\\|y  |   |"), "{}", e.source());
+    }
+
+    #[test]
+    fn composition_is_one_undo_step() {
+        let mut e = engine("ab");
+        e.command(cmd::DOC_END);
+        e.set_marked_text("n", (1, 0), None);
+        e.set_marked_text("ni", (2, 0), None);
+        e.set_marked_text("ni h", (4, 0), None);
+        assert_eq!(e.source(), "abni h");
+        assert_eq!(e.marked_range_u16(), Some((2, 4)));
+        e.insert_text("你好", None);
+        assert_eq!(e.source(), "ab你好");
+        assert!(e.ed.marked.is_none());
+        assert!(e.undo());
+        assert_eq!(e.source(), "ab");
+    }
+
+    #[test]
+    fn caret_geometry_exists_everywhere() {
+        let src = "# Title\n\nPara **bold** $x^2$ end.\n\n- item\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n$$\nx\n$$\n";
+        let mut e = engine(src);
+        let mut p = e.ed.focus;
+        let mut steps = 0;
+        loop {
+            assert!(e.caret().is_some(), "no caret rectangle at {p} in {:?}", &src[..p]);
+            e.command(cmd::RIGHT);
+            if e.ed.focus == p || steps > 400 {
+                break;
+            }
+            p = e.ed.focus;
+            steps += 1;
+        }
+        assert_eq!(p, src.len());
+    }
+}

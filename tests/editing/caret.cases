@@ -1,0 +1,59 @@
+# 光标移动。段落之间的那一个空行只是分隔，光标不停（同 Typora）；多出来的空行可以停。
+
+=== 下移跳过段落之间的分隔空行
+ref: Typora
+before:
+‸first
+
+second
+keys: <Down>
+after:
+first
+
+‸second
+
+=== 下移：段落之间多出的空行可以停
+before:
+‸first
+
+
+
+second
+keys: <Down><Down><Down>
+after:
+first
+
+
+
+‸second
+
+=== 引用第一行末尾右移：越过 "> " 到下一行开头
+before:
+> one‸
+> two
+keys: <Right>
+after:
+> one
+> ‸two
+
+=== 文档末尾回车后能在新行打字
+before:
+abc‸
+keys: <Enter>d
+after:
+abc
+d‸
+
+=== 左移进入加粗：标记露出，光标可以停在标记之间
+before:
+a **b**‸ c
+keys: <Left><Left>
+after:
+a **b‸** c
+
+=== 词移动：中文连续汉字算一个词
+before:
+‸你好 world
+keys: <M-Right><M-Right>
+after:
+你好 world‸
