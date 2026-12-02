@@ -40,7 +40,7 @@ after:
 - `ref:` 写这个期望依据什么（Obsidian、原 swift-markdown-engine 的哪个测试、用户截图）；和参照不一样的地方写明原因。
 - 按键：`<Enter> <S-Enter> <Tab> <S-Tab> <BS> <Del> <M-BS> <Left> <Right> <Up> <Down> <Home> <End> <M-Left> <M-Right> <DocStart> <DocEnd>`
   （前面加 `S-` 是按住 Shift 扩展选区），`<Marked:…>` 输入法组字、`<Commit:…>` 上屏、`<Paste:…>` 粘贴（`\n` 是换行），
-  `<Undo> <Redo> <SelectAll>`；其他字符逐个当作打字（`\<` 打出 `<`）。
+  `<Undo> <Redo> <SelectAll>`，`<TableOp:N>` 表格操作（N 是 `MD_TABLE_*` 的值，如 11 上移行）；其他字符逐个当作打字（`\<` 打出 `<`）。
 
 ### 每一步自动检查的（引擎层）
 

@@ -1,0 +1,229 @@
+//! Markdown → HTML, for the clipboard: copying a table puts HTML next to the Markdown so that
+//! Numbers, Excel and Word paste a real table. Formulas keep their TeX source; front matter is
+//! left out.
+
+use crate::parse::{Align, Block, BlockKind, DelimKind, Inline, InlineKind, parse_document};
+
+pub fn to_html(src: &str) -> String {
+    let doc = parse_document(src);
+    let mut out = String::from("<meta charset=\"utf-8\">");
+    blocks(src, &doc.blocks, &mut out, false);
+    out
+}
+
+fn esc(s: &str, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
+        }
+    }
+}
+
+fn blocks(src: &str, bs: &[Block], out: &mut String, tight: bool) {
+    for b in bs {
+        block(src, b, out, tight);
+    }
+}
+
+fn block(src: &str, b: &Block, out: &mut String, tight: bool) {
+    match &b.kind {
+        BlockKind::Paragraph(i) => {
+            if !tight {
+                out.push_str("<p>");
+            }
+            inlines(src, &i.nodes, out);
+            if !tight {
+                out.push_str("</p>");
+            }
+        }
+        BlockKind::Heading { level, content, .. } => {
+            out.push_str(&format!("<h{level}>"));
+            inlines(src, &content.nodes, out);
+            out.push_str(&format!("</h{level}>"));
+        }
+        BlockKind::Code { lang, body, .. } => {
+            out.push_str("<pre><code");
+            if !lang.is_empty() {
+                out.push_str(" class=\"language-");
+                esc(lang, out);
+                out.push('"');
+            }
+            out.push('>');
+            let code = body.iter().map(|l| &src[l.clone()]).collect::<Vec<_>>().join("\n");
+            esc(&code, out);
+            out.push_str("</code></pre>");
+        }
+        BlockKind::Math { tex, .. } => {
+            out.push_str("<p class=\"math\">$$");
+            esc(tex, out);
+            out.push_str("$$</p>");
+        }
+        BlockKind::Rule { .. } => out.push_str("<hr>"),
+        BlockKind::FrontMatter { .. } | BlockKind::Blank { .. } => {}
+        BlockKind::Quote { children } => {
+            out.push_str("<blockquote>");
+            blocks(src, children, out, false);
+            out.push_str("</blockquote>");
+        }
+        BlockKind::Callout { kind, title, children, .. } => {
+            out.push_str("<blockquote data-callout=\"");
+            esc(kind, out);
+            out.push_str("\"><p><strong>");
+            if title.nodes.is_empty() {
+                esc(kind, out);
+            } else {
+                inlines(src, &title.nodes, out);
+            }
+            out.push_str("</strong></p>");
+            blocks(src, children, out, false);
+            out.push_str("</blockquote>");
+        }
+        BlockKind::List { ordered, start, items } => {
+            if *ordered {
+                if *start == 1 {
+                    out.push_str("<ol>");
+                } else {
+                    out.push_str(&format!("<ol start=\"{start}\">"));
+                }
+            } else {
+                out.push_str("<ul>");
+            }
+            for it in items {
+                out.push_str("<li>");
+                if let Some((checked, _)) = it.task {
+                    out.push_str(if checked { "<input type=\"checkbox\" checked disabled> " } else { "<input type=\"checkbox\" disabled> " });
+                }
+                // A single paragraph stays inline (tight list).
+                let single = it.children.iter().filter(|c| !matches!(c.kind, BlockKind::Blank { .. })).count() <= 1;
+                blocks(src, &it.children, out, single);
+                out.push_str("</li>");
+            }
+            out.push_str(if *ordered { "</ol>" } else { "</ul>" });
+        }
+        BlockKind::Table { aligns, rows } => {
+            out.push_str("<table>");
+            for (r, row) in rows.iter().enumerate() {
+                if r == 0 {
+                    out.push_str("<thead>");
+                } else if r == 1 {
+                    out.push_str("<tbody>");
+                }
+                out.push_str("<tr>");
+                let tag = if r == 0 { "th" } else { "td" };
+                for (c, cell) in row.cells.iter().enumerate() {
+                    let align = match aligns.get(c) {
+                        Some(Align::Left) => " style=\"text-align:left\"",
+                        Some(Align::Center) => " style=\"text-align:center\"",
+                        Some(Align::Right) => " style=\"text-align:right\"",
+                        _ => "",
+                    };
+                    out.push_str(&format!("<{tag}{align}>"));
+                    inlines(src, &cell.inlines.nodes, out);
+                    out.push_str(&format!("</{tag}>"));
+                }
+                out.push_str("</tr>");
+                if r == 0 {
+                    out.push_str("</thead>");
+                }
+            }
+            if rows.len() > 1 {
+                out.push_str("</tbody>");
+            }
+            out.push_str("</table>");
+        }
+    }
+}
+
+fn inlines(src: &str, nodes: &[Inline], out: &mut String) {
+    for n in nodes {
+        let r = n.range.clone();
+        match &n.kind {
+            InlineKind::Text => esc(&src[r], out),
+            InlineKind::Escape => esc(&src[r.start + 1..r.end], out),
+            InlineKind::SoftBreak | InlineKind::HardBreak => out.push_str("<br>"),
+            InlineKind::Code { inner } => {
+                out.push_str("<code>");
+                esc(&src[inner.clone()], out);
+                out.push_str("</code>");
+            }
+            InlineKind::Math { inner } => {
+                out.push_str("<span class=\"math\">$");
+                esc(&src[inner.clone()], out);
+                out.push_str("$</span>");
+            }
+            InlineKind::Delim { kind, children, .. } => {
+                let (open, close) = match kind {
+                    DelimKind::Strong => ("<strong>", "</strong>"),
+                    DelimKind::Emph => ("<em>", "</em>"),
+                    DelimKind::StrongEmph => ("<strong><em>", "</em></strong>"),
+                    DelimKind::Strike => ("<del>", "</del>"),
+                    DelimKind::Highlight => ("<mark>", "</mark>"),
+                };
+                out.push_str(open);
+                inlines(src, children, out);
+                out.push_str(close);
+            }
+            InlineKind::Link { text, children } => {
+                let dest = crate::parse::link_destination(src, text.end + 2, r.end - 1);
+                out.push_str("<a href=\"");
+                esc(&src[dest], out);
+                out.push_str("\">");
+                inlines(src, children, out);
+                out.push_str("</a>");
+            }
+            InlineKind::AutoLink { url } => {
+                let u = &src[url.clone()];
+                let href = if u.len() > 4 && u[..4].eq_ignore_ascii_case("www.") {
+                    format!("http://{u}")
+                } else if url.start > r.start && !u.contains(':') && u.contains('@') {
+                    format!("mailto:{u}")
+                } else {
+                    u.to_string()
+                };
+                out.push_str("<a href=\"");
+                esc(&href, out);
+                out.push_str("\">");
+                esc(u, out);
+                out.push_str("</a>");
+            }
+            InlineKind::Wiki { display } => esc(&src[display.clone()], out),
+            InlineKind::Image { alt, src: dest, .. } => {
+                out.push_str("<img src=\"");
+                esc(&src[dest.clone()], out);
+                out.push_str("\" alt=\"");
+                esc(&src[alt.clone()], out);
+                out.push_str("\">");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn table_with_inline_formatting() {
+        let h = to_html("| 名称 | 值 |\n|:---|---:|\n| **粗** [链](https://e.com) | ==亮== $x<1$ |\n");
+        assert_eq!(
+            h,
+            "<meta charset=\"utf-8\"><table><thead><tr><th style=\"text-align:left\">名称</th><th style=\"text-align:right\">值</th></tr></thead>\
+             <tbody><tr><td style=\"text-align:left\"><strong>粗</strong> <a href=\"https://e.com\">链</a></td>\
+             <td style=\"text-align:right\"><mark>亮</mark> <span class=\"math\">$x&lt;1$</span></td></tr></tbody></table>"
+        );
+    }
+
+    #[test]
+    fn blocks_and_lists() {
+        let h = to_html("---\nt: 1\n---\n# 标题\n\n- [x] 完成\n- 项\n\n```rs\nlet a = 1 < 2;\n```\n");
+        assert_eq!(
+            h,
+            "<meta charset=\"utf-8\"><h1>标题</h1><ul><li><input type=\"checkbox\" checked disabled> 完成</li><li>项</li></ul>\
+             <pre><code class=\"language-rs\">let a = 1 &lt; 2;</code></pre>"
+        );
+    }
+}

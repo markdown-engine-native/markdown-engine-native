@@ -200,6 +200,15 @@ final class MdEngineRef {
 
     func wikiReset() { md_wiki_reset(raw) }
 
+    /// Markdown → HTML (the clipboard's second flavour: tables paste as tables in Numbers / Word).
+    static func html(_ markdown: String) -> String {
+        var m = markdown
+        var p: UnsafePointer<UInt8>?
+        var n = 0
+        m.withUTF8 { md_to_html($0.baseAddress, $0.count, &p, &n) }
+        return p.map { String(decoding: UnsafeBufferPointer(start: $0, count: n), as: UTF8.self) } ?? ""
+    }
+
     // MARK: Outline
 
     struct Heading: Identifiable {

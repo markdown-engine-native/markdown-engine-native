@@ -470,6 +470,10 @@ impl Engine {
 
     /// Lays out the whole document at `width` (points). Returns the document height.
     pub fn layout(&mut self, width: f32) -> f32 {
+        // No width yet (a view not sized): nothing to lay out.
+        if width <= 0.0 {
+            return self.doc_height;
+        }
         let t0 = Instant::now();
         self.last_width = width;
         self.generation += 1;

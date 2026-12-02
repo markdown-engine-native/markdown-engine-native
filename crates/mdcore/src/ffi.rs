@@ -93,6 +93,25 @@ pub unsafe extern "C" fn md_set_text(e: *mut Engine, utf8: *const u8, len: usize
     e.relayout();
 }
 
+/// Replaces the document without laying it out (call md_layout with the right width next).
+///
+/// # Safety
+/// Same as `md_set_text`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_text_no_layout(e: *mut Engine, utf8: *const u8, len: usize) {
+    let e = unsafe { &mut *e };
+    e.set_text(String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned());
+}
+
+/// Sets the width that edits and md_set_text lay out at, without laying out now.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_width(e: *mut Engine, width: f32) {
+    unsafe { &mut *e }.last_width = width.max(0.0);
+}
+
 /// `n` copies of the text, every line of each later copy made unique (see `sample.rs`), as
 /// the document. For honest timings on large documents.
 ///
@@ -1010,4 +1029,27 @@ pub unsafe extern "C" fn md_theme_reset(e: *mut Engine) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_table_align(e: *const Engine) -> u32 {
     unsafe { &*e }.table_align().unwrap_or(0)
+}
+
+thread_local! {
+    static HTML_OUT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Markdown → HTML (for the clipboard: a copied table pastes as a real table in Numbers, Excel,
+/// Word). Bold, links, highlights … become HTML; formulas keep their TeX source; front matter is
+/// left out. No engine needed. The result stays valid until the next call on this thread.
+///
+/// # Safety
+/// `utf8` readable for `len` bytes; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_to_html(utf8: *const u8, len: usize, out: *mut *const u8, out_len: *mut usize) {
+    let src = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+    HTML_OUT.with(|h| {
+        let mut h = h.borrow_mut();
+        *h = crate::html::to_html(&src);
+        unsafe {
+            *out = h.as_ptr();
+            *out_len = h.len();
+        }
+    });
 }

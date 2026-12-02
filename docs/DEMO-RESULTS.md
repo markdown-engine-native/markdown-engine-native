@@ -231,3 +231,25 @@ target/aarch64-apple-darwin/release/mdbench samples/demo.md 720 20
   （行内标记 `**`、`[` 等在这种模式下还会让方向键「原地按一下」，要做安卓所见即所得时一起处理。）
 - 样张里的徽标图片改成透明背景，深色模式下不再有白底。
 
+# 第六步：接入 UniReader 需要的接口（v0.2.0，2026-12-02）
+
+按 UniReader 接入时列的需求做。单元测试 50 个，编辑场景 97 个（引擎层、真实按键路径各一遍）。
+
+| 需求 | 做法 | 接口 |
+|---|---|---|
+| 多个引擎共用字体 | 进程里只扫描一次系统字体，新引擎克隆共享的字体集合和字体文件缓存。新建引擎加排一小段 0.58 ms（之前 30~50 ms）；编辑场景测试从 12 秒降到 0.7 秒 | 不用改 |
+| 常驻内存 | 一条典型回复排版绘制后约 240 KiB，释放缓存后约 21 KiB（`tests/memory.rs`） | `md_purge_caches` |
+| `[[…]]` 由宿主解析 | 宿主回答目标在不在（不在画成灰色）、没写别名时显示什么、悬停提示；答复到了只重排用到它的块 | `md_wiki_next_request` / `md_wiki_set` / `md_wiki_tooltip` / `md_wiki_reset` |
+| 代码块着色 | 引擎内置的轻量分词，二十多种语言；只给写明且认得的语言着色，不猜 | 不用改 |
+| 公式检查 | 不需要引擎，返回能不能排和 RaTeX 的报错 | `md_math_check` |
+| 页边和栏宽 | 上、左、下、右四个留白和最大栏宽（居中）；负数用原来的自动值；文档高度正好是上留白 + 内容 + 下留白 | `md_set_page` / `md_content_x` |
+| 主题覆盖 | 16 种颜色、各级标题字号倍率和段前距、列表缩进；切深浅色、改字号后保留 | `md_theme_set_color` / `md_theme_set_value` / `md_theme_reset` |
+| 只读模式 | 能选字、画选区；勾选框、打字、撤销、表格操作、替换都不改正文；不显示光标，不展开源码；自定义块照样给矩形 | `md_set_editable(false, …)` |
+| 表格 | 上下移动行（表头不动）、左右移动列（对齐跟着走）；查询当前列对齐 | `MD_TABLE_MOVE_*`、`md_table_align` |
+| 转 HTML | 一段 Markdown 转 HTML，复制表格时剪贴板同时放 HTML，贴进 Numbers / Excel / Word 是真表格；公式保留源码 | `md_to_html` |
+| 只设正文 / 单独设宽度 | 只设正文不排版；单独设之后编辑用的宽度；宽度为 0 时 `md_layout` 什么也不做 | `md_set_text_no_layout` / `md_set_width` |
+
+之前已经做好、也在这个版本里的：点链接 `md_link_at`、自定义块 `md_custom_*`、属性（front matter）、目录 `md_outline`。
+
+接口都写在 `crates/mdcore/include/mdcore.h`（带注释）。
+

@@ -108,7 +108,10 @@ enum {
 
 MdEngine *md_engine_new(bool dark, float base_size);
 void md_engine_free(MdEngine *e);
-void md_set_text(MdEngine *e, const uint8_t *utf8, size_t len);
+void md_set_text(MdEngine *e, const uint8_t *utf8, size_t len); // lays out at the last width (if any)
+void md_set_text_no_layout(MdEngine *e, const uint8_t *utf8, size_t len);
+// The width edits and md_set_text lay out at, without laying out now. md_layout with width <= 0 does nothing.
+void md_set_width(MdEngine *e, float width);
 // n copies, every line of each later copy made unique (honest timings on large documents).
 void md_set_text_repeated(MdEngine *e, const uint8_t *utf8, size_t len, uint32_t n);
 // Current source text (UTF-8, not NUL-terminated).
@@ -258,6 +261,11 @@ enum {
 void md_theme_set_color(MdEngine *e, uint32_t key, uint32_t rgba);
 void md_theme_set_value(MdEngine *e, uint32_t key, float value);
 void md_theme_reset(MdEngine *e);
+
+// Markdown -> HTML (clipboard: a copied table pastes as a real table). Formulas keep their TeX source,
+// front matter is left out; starts with <meta charset="utf-8">. No engine needed; the result stays
+// valid until the next call on this thread.
+void md_to_html(const uint8_t *utf8, size_t len, const uint8_t **out, size_t *out_len);
 
 #ifdef __cplusplus
 }

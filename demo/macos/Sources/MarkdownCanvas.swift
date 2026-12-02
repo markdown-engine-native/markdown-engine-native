@@ -605,6 +605,8 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
         guard let s = engine?.selectedText, !s.isEmpty else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(s, forType: .string)
+        // HTML too, so a copied table pastes as a table in Numbers / Excel / Word.
+        NSPasteboard.general.setString(MdEngineRef.html(s), forType: .html)
     }
 
     @objc func cut(_ sender: Any?) {

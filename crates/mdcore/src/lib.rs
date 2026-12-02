@@ -8,6 +8,7 @@ pub mod edit;
 pub mod ffi;
 pub mod fonts;
 pub mod highlight;
+pub mod html;
 pub mod image;
 pub mod layout;
 pub mod links;
