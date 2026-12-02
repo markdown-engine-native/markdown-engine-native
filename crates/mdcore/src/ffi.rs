@@ -1245,6 +1245,17 @@ pub unsafe extern "C" fn md_embed_set(e: *mut Engine, id: u32, found: bool, utf8
     })
 }
 
+/// Scrolls the table wider than the text column under document point (x, y) — its scroll bar
+/// included — sideways by `dx` points (positive shows more of its right side) and lays out again.
+/// False when there is no such table there or it is already at that end (pass the movement on).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_scroll_table(e: *mut Engine, x: f32, y: f32, dx: f32) -> bool {
+    guard(move || unsafe { &mut *e }.scroll_table_at(x, y, dx))
+}
+
 /// A quarter-em gap between Chinese / Japanese characters and Latin letters or digits right next
 /// to them (off by default). Only the display changes: the text and the caret stops stay as written.
 ///

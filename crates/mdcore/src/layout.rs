@@ -70,6 +70,7 @@ pub struct MapRun {
 }
 
 /// A paragraph on screen (block-relative geometry and source offsets).
+#[derive(Clone)]
 pub struct ParaPlace {
     pub key: u64,
     pub x: f32,
@@ -95,6 +96,7 @@ pub enum TargetKind {
     Button(u32),
 }
 
+#[derive(Clone)]
 pub struct Target {
     pub src: R,
     pub x: f32,
@@ -124,6 +126,29 @@ pub struct LaidBlock {
     pub embeds: Vec<u32>,
     pub embed_sig: u64,
     pub embed_boxes: Vec<crate::embed::EmbedBox>,
+    /// Tables wider than the column (see hscroll.rs), in the order of their `Item::Clip`s.
+    pub scrolls: Vec<HScroll>,
+}
+
+/// A table wider than the text column: drawn clipped to the column, scrolled sideways by
+/// `offset` (block-relative geometry; `rel` is the table's start relative to the block).
+#[derive(Clone, Debug)]
+pub struct HScroll {
+    pub rel: usize,
+    pub x: f32,
+    pub y: f32,
+    /// The visible width (the column) and the table's height, without the scroll bar under it.
+    pub w: f32,
+    pub h: f32,
+    /// The whole table's width.
+    pub content_w: f32,
+    pub offset: f32,
+}
+
+impl HScroll {
+    pub fn max_offset(&self) -> f32 {
+        (self.content_w - self.w).max(0.0)
+    }
 }
 
 /// What an inline box shows.
@@ -271,13 +296,28 @@ struct Lx {
     targets: Vec<Target>,
     paras: Vec<u64>,
     embeds: Vec<crate::embed::EmbedBox>,
+    scrolls: Vec<HScroll>,
     base: usize,
     rv: Reveal,
+    /// Laying out the document's own text (not an embedded note or HTML turned into Markdown):
+    /// its wide tables can scroll (their offsets are kept by source position).
+    own: bool,
 }
 
 impl Lx {
     fn new(base: usize, rv: Reveal) -> Lx {
-        Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), embeds: Vec::new(), base, rv }
+        Lx {
+            frames: Vec::new(),
+            items: Vec::new(),
+            places: Vec::new(),
+            targets: Vec::new(),
+            paras: Vec::new(),
+            embeds: Vec::new(),
+            scrolls: Vec::new(),
+            base,
+            rv,
+            own: false,
+        }
     }
 
     fn rel(&self, r: &R) -> R {
@@ -361,6 +401,10 @@ pub struct Engine {
     pub fold_revision: u64,
     /// A quarter-em gap between CJK and Latin text next to each other (display only).
     pub(crate) cjk_spacing: bool,
+    /// How far each wide table is scrolled sideways: (its start in the source, offset).
+    pub(crate) table_scroll: Vec<(usize, f32)>,
+    /// The caret (and text revision) a wide table was last scrolled to show.
+    pub(crate) table_caret_seen: (usize, u64),
 }
 
 /// Page geometry (points). A negative value means automatic: left / right 6 % of the width
@@ -436,6 +480,8 @@ impl Engine {
             fold_hover: None,
             fold_revision: 0,
             cjk_spacing: false,
+            table_scroll: Vec::new(),
+            table_caret_seen: (usize::MAX, 0),
         };
         e.stats.init_ms = ms(t0);
         e
@@ -488,7 +534,10 @@ impl Engine {
 
     /// Replaces the whole document; the selection goes to the start and the history is cleared.
     pub fn set_text(&mut self, text: String) {
-        self.text = text;
+        let old = std::mem::replace(&mut self.text, text);
+        // Tables before which the text is the same (a reply streaming in) stay scrolled.
+        let new = self.text.as_bytes();
+        self.table_scroll.retain(|&(p, _)| p <= old.len() && p <= new.len() && old.as_bytes()[..p] == new[..p]);
         // Another document: nothing folded (the host may set its folds again).
         self.folds.clear();
         self.fold_hover = None;
@@ -645,7 +694,7 @@ impl Engine {
                         && (lb.wikis.is_empty() || lb.wiki_sig == self.wikis.signature(&lb.wikis))
                         && (lb.embeds.is_empty() || lb.embed_sig == self.embeds.signature(&lb.embeds))
                 });
-                match cached {
+                let lb = match cached {
                     Some(lb) => {
                         self.stats.blocks_reused += 1;
                         for p in &lb.paras {
@@ -657,6 +706,7 @@ impl Engine {
                     }
                     None => {
                         let mut lx = Lx::new(b.range.start, rv);
+                        lx.own = true;
                         let ctx = Ctx { color: self.theme.text, depth: 0 };
                         self.block_images.clear();
                         self.block_customs.clear();
@@ -703,11 +753,13 @@ impl Engine {
                             embeds,
                             embed_sig,
                             embed_boxes: lx.embeds,
+                            scrolls: lx.scrolls,
                         });
                         self.block_cache.insert(key, lb.clone());
                         lb
                     }
-                }
+                };
+                self.scrolled(lb, key, b.range.start, &mut live)
             };
             let h = laid.height;
             placed.push(Placed { y, src: b.range.clone(), block: laid });
@@ -721,7 +773,42 @@ impl Engine {
         self.placed = placed;
         self.doc_height = y + if pg.bottom >= 0.0 { pg.bottom } else { base * 2.0 };
         self.stats.layout_ms = ms(t0);
+        // The caret moved into a wide table's hidden part: scroll the table to show it.
+        if self.editable && (self.ed.focus, self.revision) != self.table_caret_seen {
+            self.table_caret_seen = (self.ed.focus, self.revision);
+            if self.reveal_caret_in_table() {
+                return self.layout(width);
+            }
+        }
         self.doc_height
+    }
+
+    /// `lb` with its wide tables scrolled to their offsets (a shifted copy, cached like the block).
+    fn scrolled(&mut self, lb: Arc<LaidBlock>, key: u64, start: usize, live: &mut HashSet<u64>) -> Arc<LaidBlock> {
+        if lb.scrolls.is_empty() {
+            return lb;
+        }
+        let offs: Vec<f32> = lb.scrolls.iter().map(|s| self.table_offset(start + s.rel).clamp(0.0, s.max_offset())).collect();
+        if offs.iter().all(|o| *o == 0.0) {
+            return lb;
+        }
+        let k2 = {
+            let mut h = DefaultHasher::new();
+            // The block is laid out again under the same key when an image, a custom block, a
+            // link target or an embed got its answer: those change the copy too.
+            (key, "scrolled", lb.image_sig, lb.custom_sig, lb.wiki_sig, lb.embed_sig).hash(&mut h);
+            for o in &offs {
+                o.to_bits().hash(&mut h);
+            }
+            h.finish()
+        };
+        live.insert(k2);
+        if let Some(b) = self.block_cache.get(&k2) {
+            return b.clone();
+        }
+        let b = Arc::new(shift_tables(&lb, &offs));
+        self.block_cache.insert(k2, b.clone());
+        b
     }
 
     /// Fills `paint_buf` with the commands of every block intersecting `y0..y1` (document space),
@@ -745,12 +832,20 @@ impl Engine {
                 }
             }
         }
+        let (track, thumb) = (with_alpha(self.theme.muted, 0x1C), with_alpha(self.theme.muted, 0x70));
         for p in &self.placed[start..] {
             if p.y > y1 {
                 break;
             }
             for it in &p.block.items {
                 self.paint_buf.push(it, self.content_x, p.y);
+            }
+            // Wide tables: a scroll bar under each.
+            for s in &p.block.scrolls {
+                let (t, b) = crate::hscroll::bar_rects(s);
+                for (r, color) in [(t, track), (b, thumb)] {
+                    self.paint_buf.push(&Item::Rect { x: r.0, y: r.1, w: r.2, h: r.3, color, radius: r.3 / 2.0 }, self.content_x, p.y);
+                }
             }
         }
         self.paint_folds(y0, y1);
@@ -1013,7 +1108,7 @@ impl Engine {
                 self.callout(src, kind, header, title, line, children, x, y, w, ctx, lx)
             }
             BlockKind::List { ordered, start, items } => self.list(src, *ordered, *start, items, x, y, w, ctx, lx),
-            BlockKind::Table { aligns, rows } => self.table(src, aligns, rows, x, y, w, ctx, lx),
+            BlockKind::Table { aligns, rows } => self.table(src, aligns, rows, b.range.start, x, y, w, ctx, lx),
             BlockKind::Blank { .. } => (0.0, None),
             BlockKind::Footnote { label, marker, children } => self.footnote(src, b, label, marker, children, x, y, w, ctx, lx),
             BlockKind::LinkDef { .. } => {
@@ -1310,7 +1405,8 @@ impl Engine {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn table(&mut self, src: &str, aligns: &[Align], rows: &[Row], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+    #[allow(clippy::too_many_arguments)]
+    fn table(&mut self, src: &str, aligns: &[Align], rows: &[Row], at: usize, x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
         let base = self.theme.base_size;
         let n = aligns.len().max(1);
         let (pad_x, pad_y) = (base * 0.75, base * 0.45);
@@ -1342,19 +1438,35 @@ impl Engine {
                 col_max[ci] = col_max[ci].max(cw.max + 2.0 * pad_x);
             }
         }
-        // 2. Distribute the available width.
-        let sum_min: f32 = col_min.iter().sum();
+        // 2. Distribute the available width. A column is not squeezed below its content or about
+        // seven characters (Chinese text could otherwise break after every character); a table
+        // that then does not fit scrolls sideways. Only the document's own tables scroll (not
+        // those of an embedded note or of HTML): they are squeezed as far as their content allows.
+        let scrolls = lx.own && self.embed_depth == 0;
         let sum_max: f32 = col_max.iter().sum();
+        let floor = base * 8.0;
+        let col_lo: Vec<f32> = (0..n).map(|i| col_min[i].max(col_max[i].min(floor))).collect();
+        let between = |lo: &[f32]| -> Vec<f32> {
+            let sum_lo: f32 = lo.iter().sum();
+            let flex = (sum_max - sum_lo).max(1e-3);
+            (0..n).map(|i| lo[i] + (w - sum_lo) * (col_max[i] - lo[i]) / flex).collect()
+        };
+        let (sum_lo, sum_min): (f32, f32) = (col_lo.iter().sum(), col_min.iter().sum());
         let col_w: Vec<f32> = if sum_max <= w {
             col_max.clone()
+        } else if sum_lo < w {
+            between(&col_lo)
+        } else if scrolls {
+            // Once the table scrolls, narrow columns save nothing: each gets up to about ten
+            // characters (fewer lines to read in a cell).
+            (0..n).map(|i| col_min[i].max(col_max[i].min(base * 12.0))).collect()
         } else if sum_min < w {
-            let extra = w - sum_min;
-            let flex = (sum_max - sum_min).max(1e-3);
-            (0..n).map(|i| col_min[i] + extra * (col_max[i] - col_min[i]) / flex).collect()
+            between(&col_min)
         } else {
             col_min.clone()
         };
         let table_w: f32 = col_w.iter().sum();
+        let wide = scrolls && table_w > w + 0.5;
 
         // 3. Lay out each row; row height = tallest cell.
         let mark = lx.items.len();
@@ -1398,8 +1510,16 @@ impl Engine {
             cx += cw;
             backgrounds.push(Item::Rect { x: cx - 0.5, y, w: 1.0, h, color: line, radius: 0.0 });
         }
+        if wide {
+            backgrounds.insert(0, Item::Clip { x, y: y - 1.0, w, h: h + 2.0 });
+        }
         lx.items.splice(mark..mark, backgrounds);
         lx.items.push(Item::StrokeRect { x: x + 0.5, y: y + 0.5, w: table_w - 1.0, h: h - 1.0, color: line, radius: 6.0, width: 1.0 });
+        if wide {
+            lx.items.push(Item::Unclip);
+            lx.scrolls.push(HScroll { rel: at - lx.base, x, y, w, h, content_w: table_w, offset: 0.0 });
+            return (h + crate::hscroll::BAR_GAP, first);
+        }
         (h, first)
     }
 
@@ -2127,6 +2247,7 @@ impl Engine {
             .map(|b| (b.y, b.src.start, b.block.clone()))
             .collect();
         for (by, base, block) in blocks {
+            let n0 = out.len();
             for place in &block.places {
                 let s = lo.max(base + place.src.start);
                 let e = hi.min(base + place.src.end);
@@ -2153,6 +2274,23 @@ impl Engine {
                     out.push((cx + t.x, by + t.y, w, t.h));
                 }
             }
+            // Parts of a wide table scrolled out of the column are not shown.
+            if !block.scrolls.is_empty() {
+                let mut i = n0;
+                while i < out.len() {
+                    let (x, y, w, h) = out[i];
+                    let mid = y + h / 2.0 - by;
+                    if let Some(s) = block.scrolls.iter().find(|s| mid >= s.y && mid < s.y + s.h) {
+                        let (a, b) = (x.max(cx + s.x), (x + w).min(cx + s.x + s.w));
+                        if b <= a {
+                            out.remove(i);
+                            continue;
+                        }
+                        out[i] = (a, y, b - a, h);
+                    }
+                    i += 1;
+                }
+            }
         }
         out
     }
@@ -2173,7 +2311,11 @@ impl Engine {
             }
         }
         let (by, base, block) = (self.placed[bi].y, self.placed[bi].src.start, self.placed[bi].block.clone());
-        let (px, py) = (x - self.content_x, y - by);
+        let (mut px, py) = (x - self.content_x, y - by);
+        // Beside a wide table: its visible part, not the cells scrolled out of the column.
+        if let Some(s) = block.scrolls.iter().find(|s| py >= s.y && py < s.y + s.h) {
+            px = px.clamp(s.x, s.x + s.w - 0.5);
+        }
         for t in &block.targets {
             if t.kind == TargetKind::Checkbox && px >= t.x && px <= t.x + t.w && py >= t.y && py <= t.y + t.h {
                 return (base + t.src.start, Affinity::Downstream, Some(base + t.src.start..base + t.src.end));
@@ -2380,6 +2522,10 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
         // Backgrounds of neighbouring runs on this line merge (a tag or code span set in two fonts,
         // `#` and Chinese, is one pill, not two overlapping ones).
         let line_bg = bg.len();
+        // ... and stay inside the line box: with a line height smaller than the font's (headings,
+        // table cells) a highlight running over two lines would overlap itself and look darker there.
+        let lm = line.metrics();
+        let (line_top, line_bottom) = (oy + lm.block_min_coord, oy + lm.block_max_coord);
         for item in line.items() {
             match item {
                 PositionedLayoutItem::GlyphRun(gr) => {
@@ -2399,7 +2545,8 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
                     // Decorations end at the text: a CJK–Latin gap after it is blank.
                     let deco_w = adv - paint.gap;
                     if paint.bg != 0 {
-                        let (l, t, r, b) = (x0 - 2.0, base - m.ascent - 1.0, x0 + deco_w + 2.0, base + m.descent + 1.0);
+                        let (l, r) = (x0 - 2.0, x0 + deco_w + 2.0);
+                        let (t, b) = ((base - m.ascent - 1.0).max(line_top), (base + m.descent + 1.0).min(line_bottom));
                         let this_line = bg.len() > line_bg;
                         match bg.last_mut() {
                             // Only runs that touch (the rectangle reaches 2 pt past its text): a blank
@@ -2472,6 +2619,51 @@ fn no_line_start(c: char) -> bool {
     )
 }
 
+/// A copy of `lb` with its wide tables scrolled by `offs` (one per `HScroll`): what is drawn
+/// between each `Item::Clip` and its `Unclip`, and the paragraphs and caret targets in the table,
+/// move left; everything else stays.
+fn shift_tables(lb: &LaidBlock, offs: &[f32]) -> LaidBlock {
+    let (mut k, mut cur) = (0, 0.0);
+    let items = lb
+        .items
+        .iter()
+        .map(|it| match it {
+            Item::Clip { .. } => {
+                cur = offs.get(k).copied().unwrap_or(0.0);
+                k += 1;
+                it.clone()
+            }
+            Item::Unclip => {
+                cur = 0.0;
+                it.clone()
+            }
+            _ if cur != 0.0 => it.translated(-cur, 0.0),
+            _ => it.clone(),
+        })
+        .collect();
+    let off_at = |x: f32, y: f32| {
+        lb.scrolls.iter().zip(offs).find(|(s, _)| y >= s.y && y < s.y + s.h && x >= s.x - 0.5).map_or(0.0, |(_, o)| *o)
+    };
+    LaidBlock {
+        height: lb.height,
+        items,
+        paras: lb.paras.clone(),
+        places: lb.places.iter().map(|p| ParaPlace { x: p.x - off_at(p.x, p.y), ..p.clone() }).collect(),
+        targets: lb.targets.iter().map(|t| Target { x: t.x - off_at(t.x, t.y), ..t.clone() }).collect(),
+        images: lb.images.clone(),
+        image_sig: lb.image_sig,
+        customs: lb.customs.clone(),
+        custom_sig: lb.custom_sig,
+        frames: lb.frames.clone(),
+        wikis: lb.wikis.clone(),
+        wiki_sig: lb.wiki_sig,
+        embeds: lb.embeds.clone(),
+        embed_sig: lb.embed_sig,
+        embed_boxes: lb.embed_boxes.clone(),
+        scrolls: lb.scrolls.iter().zip(offs).map(|(s, o)| HScroll { offset: *o, ..s.clone() }).collect(),
+    }
+}
+
 /// Blank lines. Between two blocks (`edge` false) the first one is only the ordinary paragraph
 /// gap and not a caret stop; every further one is a full line the caret can sit on. At the
 /// start / end of a container every blank line is such a line.
@@ -2501,6 +2693,7 @@ fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f
         embeds: Vec::new(),
         embed_sig: 0,
         embed_boxes: Vec::new(),
+        scrolls: Vec::new(),
     }
 }
 
@@ -3017,6 +3210,25 @@ mod tests {
         e.set_selection(at, at);
         assert!(e.doc_height() > panel_h, "source (4 lines) is taller than the 2-row panel");
         assert!(e.caret().is_some());
+    }
+
+    #[test]
+    fn a_highlight_over_two_lines_does_not_overlap_itself() {
+        // Headings and table cells have a line height smaller than the font's ascent + descent.
+        let long = "==选项B，“以经济建设为中心”回答正确的理由是什么呢请说明。选项C，“坚持四项基本原则”回答错误的理由==";
+        for src in [format!("{long}\n"), format!("| 题目 |\n|---|\n| {long} |\n"), format!("### {long}\n")] {
+            let mut e = Engine::new(false, 15.0);
+            e.set_text(src.clone());
+            e.layout(360.0);
+            e.paint(0.0, 1e6);
+            let bg = e.theme.highlight_bg;
+            let rows: Vec<(f32, f32)> =
+                e.paint_buf.cmds.iter().filter(|c| c.kind == crate::paint::CMD_FILL_RECT && c.color == bg).map(|c| (c.y, c.y + c.h)).collect();
+            assert!(rows.len() >= 2, "{src:?} wraps: {rows:?}");
+            for w in rows.windows(2) {
+                assert!(w[0].1 <= w[1].0 + 0.01, "{src:?}: line rects overlap: {rows:?}");
+            }
+        }
     }
 
     #[test]

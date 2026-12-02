@@ -78,6 +78,8 @@ impl Engine {
     /// Keeps the folds on their headings when the text changes at `at` (`removed` bytes replaced
     /// by `inserted`); a fold whose heading was deleted goes.
     pub(crate) fn shift_folds(&mut self, at: usize, removed: usize, inserted: &str) {
+        // Wide tables' offsets are kept by position too.
+        self.shift_table_scroll(at, removed, inserted);
         if self.folds.is_empty() {
             return;
         }

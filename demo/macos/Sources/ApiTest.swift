@@ -24,6 +24,7 @@ enum ApiTest {
         footnotesAndHTML()
         pasting()
         customBlocks()
+        wideTables()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -251,6 +252,35 @@ enum ApiTest {
         let wide = spaced.height(forWidth: 300)
         check(wide > narrow && spaced.markdown == mixed && spaced.engine.cjkLatinSpacing,
               "cjkLatinSpacing widens only the display (\(narrow) → \(wide))")
+    }
+
+    /// A table wider than the view scrolls sideways with a horizontal trackpad swipe over it.
+    private static func wideTables() {
+        let cells = (1...8).map { "这一格写了比较长的说明文字\($0)" }
+        let md = "| " + (1...8).map { "第\($0)列" }.joined(separator: " | ") + " |\n|" + String(repeating: "---|", count: 8)
+            + "\n| " + cells.joined(separator: " | ") + " |\n"
+        let view = MarkdownStaticView()
+        view.markdown = md
+        let h = view.height(forWidth: 500)
+        view.frame = NSRect(x: 0, y: 0, width: 500, height: h)
+        let win = window(view)
+        let last = (md as NSString).range(of: cells[7])
+        let hidden = view.engine.rangeRects(last).isEmpty
+        // A swipe to the left (content moves left): AppKit's scrollingDeltaX is negative.
+        let at = win.convertPoint(toScreen: view.convert(NSPoint(x: 200, y: h / 2), to: nil))
+        let screenH = NSScreen.screens.first?.frame.height ?? 0
+        var moved = false
+        if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: -3000, wheel3: 0) {
+            cg.location = CGPoint(x: at.x, y: screenH - at.y)
+            if let ev = NSEvent(cgEvent: cg) {
+                view.scrollWheel(with: ev)
+                moved = !view.engine.rangeRects(last).isEmpty
+            }
+        }
+        check(hidden && moved, "a horizontal swipe scrolls a wide table to its last column (hidden before: \(hidden), shown after: \(moved))")
+        // A vertical scroll is not taken (it scrolls whatever holds the view).
+        let vertical = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -40, wheel2: 0, wheel3: 0).flatMap { NSEvent(cgEvent: $0) }
+        check(vertical.map { !view.engine.scrollTable(with: $0, in: view) } ?? false, "vertical scrolling over a wide table is passed on")
     }
 
     private static func pasting() {

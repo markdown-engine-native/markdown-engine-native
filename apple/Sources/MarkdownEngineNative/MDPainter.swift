@@ -41,7 +41,7 @@ public final class MDFontCache {
 /// Draws the engine's flat command list with Core Graphics / Core Text.
 public enum MDPainter {
     private enum Kind: UInt32 {
-        case glyphs = 1, fillRect, strokeRect, line, fillPath, strokePath, image, custom
+        case glyphs = 1, fillRect, strokeRect, line, fillPath, strokePath, image, custom, clip, unclip
     }
 
     private static var colors: [UInt32: CGColor] = [:]
@@ -124,6 +124,12 @@ public enum MDPainter {
                 }
             case .custom:
                 continue // drawn by the custom block's own view or snapshot (MDCustomBlocks)
+            case .clip:
+                // A table wider than the text column: only its part inside the column.
+                ctx.saveGState()
+                ctx.clip(to: CGRect(x: CGFloat(c.x), y: CGFloat(c.y), width: CGFloat(c.w), height: CGFloat(c.h)))
+            case .unclip:
+                ctx.restoreGState()
             case nil:
                 continue
             }

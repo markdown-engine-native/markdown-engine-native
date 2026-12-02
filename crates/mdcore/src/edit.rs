@@ -169,6 +169,9 @@ pub struct EditState {
     pub(crate) open_line: Option<usize>,
     /// Set while the Enter command runs (its text change may make such a line).
     making_line: bool,
+    /// Dragging a wide table's scroll bar: the table's start, the pointer x and the offset at the
+    /// press, and offset points per pointer point.
+    pub(crate) bar_drag: Option<(usize, f32, f32, f32)>,
 }
 
 impl EditState {
@@ -1400,6 +1403,11 @@ impl Engine {
 
     pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
         self.ed.open_line = None;
+        self.ed.bar_drag = None;
+        // A wide table's scroll bar.
+        if self.bar_press(x, y) {
+            return;
+        }
         // A heading's fold arrow, or the ⋯ of a folded one.
         if let Some(h) = self.fold_target_at(x, y) {
             if clicks == 1 && !shift {
@@ -1453,6 +1461,9 @@ impl Engine {
     }
 
     pub fn mouse_drag(&mut self, x: f32, y: f32) {
+        if self.bar_drag(x) {
+            return;
+        }
         let (p, affinity, _) = self.hit(x, y);
         let p = self.snap(p, 0);
         match self.ed.drag.clone() {

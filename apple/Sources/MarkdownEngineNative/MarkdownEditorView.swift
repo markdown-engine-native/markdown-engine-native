@@ -772,8 +772,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             return
         }
         let collapsed = engine.propertiesCollapsed
+        let sel = engine.selectedRange
         engine.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
-        engineDidChange()
+        // A press on a wide table's scroll bar leaves the caret where it is (maybe off screen).
+        engineDidChange(scroll: engine.selectedRange != sel)
         if engine.propertiesCollapsed != collapsed {
             onPropertiesCollapsedChange?(engine.propertiesCollapsed)
         }
@@ -835,8 +837,18 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     public override func mouseDragged(with event: NSEvent) {
         autoscroll(with: event)
         let p = convert(event.locationInWindow, from: nil)
+        let sel = engine.selectedRange
         engine.mouseDragged(p)
-        engineDidChange()
+        engineDidChange(scroll: engine.selectedRange != sel)
+    }
+
+    /// Sideways movement over a table wider than the column scrolls that table.
+    public override func scrollWheel(with event: NSEvent) {
+        if engine.scrollTable(with: event, in: self) {
+            needsDisplay = true
+            return
+        }
+        super.scrollWheel(with: event)
     }
 
     /// Right-click: spelling suggestions, editing, and table operations in a table; then

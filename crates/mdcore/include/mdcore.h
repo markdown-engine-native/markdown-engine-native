@@ -29,6 +29,8 @@ enum {
     MD_CMD_STROKE_PATH = 6, // path ops [start, start+count), color, size = line width
     MD_CMD_IMAGE = 7,       // font = image id (md_image_*), x, y, w, h: draw the host's picture into the rect
     MD_CMD_CUSTOM = 8,      // font = custom block id (md_custom_*), x, y, w, h: the host draws there / places its view
+    MD_CMD_CLIP = 9,        // x, y, w, h: save the drawing state and clip to the rect (a table scrolled sideways)
+    MD_CMD_UNCLIP = 10,     // restore the state saved by the matching MD_CMD_CLIP
 };
 
 enum {
@@ -265,6 +267,14 @@ void md_set_embeds(MdEngine *e, bool on);
 // them, as Word and CSS text-autospace add (off by default). Display only: the text, copying and
 // the caret stops stay as written.
 void md_set_cjk_spacing(MdEngine *e, bool on);
+
+// Tables wider than the text column are drawn clipped to it (MD_CMD_CLIP ... MD_CMD_UNCLIP) with a
+// thin scroll bar under them, and scroll sideways each on its own. Send horizontal wheel / trackpad
+// movement over one here: dx points (positive shows more of its right side; the opposite of
+// AppKit's scrollingDeltaX). False when there is no wide table under (x, y) (document points, its
+// bar included) or it is already at that end: pass the movement on. Dragging the bar goes through
+// md_mouse; moving the caret into a hidden part scrolls the table to show it.
+bool md_scroll_table(MdEngine *e, float x, float y, float dx);
 
 // [[...]] links resolved by the host. After md_layout, md_wiki_next_request hands out each new target
 // ("name#heading", alias removed; returns id + 1, 0 = none); answer with md_wiki_set: exists (missing

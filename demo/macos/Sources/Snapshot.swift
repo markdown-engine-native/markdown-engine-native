@@ -92,6 +92,10 @@ enum Snapshot {
         if let needle = value(args, "--hover"), let p = utf16(needle) {
             _ = engine.setHover(CGPoint(x: width / 2, y: engine.y(of: p) + 4))
         }
+        // --hscroll <points> --hscroll-at <text>: scroll the wide table holding that text sideways.
+        if let dx = Double(value(args, "--hscroll") ?? ""), let needle = value(args, "--hscroll-at"), let p = utf16(needle) {
+            _ = engine.scrollTable(at: CGPoint(x: width / 2, y: engine.y(of: p) + 4), by: CGFloat(dx))
+        }
         // ![[note]]: the note next to the document.
         engine.setEmbedsEnabled(true)
         func serveEmbeds() -> Bool {

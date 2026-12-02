@@ -262,6 +262,23 @@ public final class MDEngine {
 
     public func embedReset() { md_embed_reset(raw) }
 
+    /// Scrolls the table wider than the text column under `point` sideways by `dx` points
+    /// (positive shows more of its right side). False when there is none there or it is already
+    /// at that end. The views call it for horizontal wheel / trackpad movement.
+    @discardableResult public func scrollTable(at point: CGPoint, by dx: CGFloat) -> Bool {
+        md_scroll_table(raw, Float(point.x), Float(point.y), Float(dx))
+    }
+
+    /// Horizontal wheel / trackpad movement of `event` over a wide table in `view`: scrolls the
+    /// table. False when the movement is mostly vertical or nothing scrolled (pass it on).
+    public func scrollTable(with event: NSEvent, in view: NSView) -> Bool {
+        let (dx, dy) = (event.scrollingDeltaX, event.scrollingDeltaY)
+        guard dx != 0, abs(dx) > abs(dy) else { return false }
+        // A mouse wheel (shift held) reports lines, a trackpad points.
+        let step = event.hasPreciseScrollingDeltas ? dx : dx * 12
+        return scrollTable(at: view.convert(event.locationInWindow, from: nil), by: -step)
+    }
+
     /// Whether `![[note]]` alone on its line is shown as the note (the views turn it on with `resolveEmbed`).
     public func setEmbedsEnabled(_ on: Bool) { md_set_embeds(raw, on) }
 

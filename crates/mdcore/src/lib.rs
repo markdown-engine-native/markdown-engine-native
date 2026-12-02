@@ -11,6 +11,7 @@ pub mod fold;
 pub mod fonts;
 pub mod highlight;
 pub mod html;
+pub mod hscroll;
 pub mod html_in;
 pub mod image;
 pub mod layout;

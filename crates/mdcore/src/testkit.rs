@@ -452,6 +452,9 @@ pub fn run_case(case: &Case) -> Outcome {
     fresh.set_text(e.source().to_string());
     let folds = e.folds().to_vec();
     fresh.set_folds(&folds);
+    // Wide tables scrolled as far as in the incremental run (the view state, like folds).
+    fresh.table_scroll = e.table_scroll.clone();
+    fresh.table_caret_seen = (sel_f, fresh.revision);
     fresh.layout(WIDTH);
     serve_images(&mut fresh, &case.options);
     fresh.set_selection(sel_a, sel_f);

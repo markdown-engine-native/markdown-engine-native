@@ -62,6 +62,9 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 按标题折叠（`onFoldChange` 给出折叠的标题；要记住就存起来，下次 `setText` 之后设回 `engine.folds`；`engine.foldAll(_:)`、`engine.foldAtCaret(_:)`、`engine.unfold(at:)`）。
 折叠的三角画在左页边里，页边太窄（小于字号的 1.2 倍）时不画；`setText` 会清空折叠。
 
+比页面宽的表格横向滚动，两个视图自己处理：横向的触控板 / 鼠标滚动（`scrollWheel` 里交给 `engine.scrollTable(with:in:)`，竖向的照常交给外面的滚动视图）、拖动表格下面的滚动条、光标移进看不见的格子时自动滚过去。
+自己画的宿主要处理两条新的绘制命令：`MD_CMD_CLIP`（保存绘制状态并裁剪到矩形）和 `MD_CMD_UNCLIP`（恢复），`MDPainter` 已经处理。滚动位置按表格在文中的位置记住，跟着编辑移动；`setText` 换了前面的文字时清掉（流式输出只在后面追加，不受影响）。
+
 粘贴和拖入（`paste(from:plain:)`，⌘V、拖放、「服务」都走它）：本视图复制的内容按 Markdown 原文；图片交给 `onPasteImage`（截图、浏览器里复制的图片给 `data`，Finder 里的图片文件给 `fileURL`），宿主存好后返回要写进 `![](…)` 的路径（要自己决定写法时用 `onPasteImageMarkdown`，返回值原样插入，比如 `![[文件名]]`；两个都设时用它），不设就不粘贴图片；
 其他 App 的 HTML 转成 Markdown；其余是纯文字。光标在代码块、公式、属性、表格里，或用 ⌥⇧⌘V（`pasteAsPlainText`）时总是纯文字。演示 App 把图片存进文档旁边的 `assets/`。
 
@@ -104,6 +107,7 @@ scripts/test.sh
 ```bash
 B=demo/macos/build/Build/Products/Debug/MdDemo.app/Contents/MacOS/MdDemo
 $B --snapshot out.png [--file doc.md] [--width 820] [--from 0] [--height 2400] [--dark] [--find 文字 --around-caret] [--cjk-spacing]
+                     [--hscroll 400 --hscroll-at 表格里的文字]   # 把这张宽表格横向滚动 400 点
 $B --compare out.png                         # 同一段文字：系统 Core Text 与引擎上下对比
 $B --keytest "find:文字|key:return|type:abc" # 合成按键送进编辑器视图，打印光标附近的源码
 $B --cases tests/editing                     # 只跑真实按键路径的场景

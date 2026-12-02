@@ -238,6 +238,16 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         needsDisplay = true
     }
 
+    /// Sideways movement over a table wider than the column scrolls that table; the rest goes to
+    /// the scroll view holding this view.
+    public override func scrollWheel(with event: NSEvent) {
+        if acceptsMouse, engine.scrollTable(with: event, in: self) {
+            needsDisplay = true
+            return
+        }
+        super.scrollWheel(with: event)
+    }
+
     public override func hitTest(_ point: NSPoint) -> NSView? {
         acceptsMouse ? super.hitTest(point) : nil
     }
