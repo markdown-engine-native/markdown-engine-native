@@ -834,3 +834,77 @@ pub unsafe extern "C" fn md_custom_frames(e: *const Engine, out: *mut MdCustomFr
     }
     frames.len()
 }
+
+// ---------------------------------------------------------------------------
+// [[…]] links resolved by the host (see wiki.rs)
+// ---------------------------------------------------------------------------
+
+/// The next `[[…]]` target the host has not been asked about (`name#heading`, alias removed).
+/// Returns id + 1, or 0 when there is none. The string stays valid until the next call on `e`.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_wiki_next_request(e: *mut Engine, target: *mut *const u8, target_len: *mut usize) -> u32 {
+    match unsafe { &mut *e }.wikis.next_request() {
+        Some((id, t)) => {
+            unsafe {
+                *target = t.as_ptr();
+                *target_len = t.len();
+            }
+            id + 1
+        }
+        None => 0,
+    }
+}
+
+/// The host's answer for target `id`: whether it exists (missing targets are drawn grey), the
+/// text to show instead of the target when no alias is written (len 0 = the target as written),
+/// and a hover text (len 0 = none). Takes effect at the next md_layout.
+///
+/// # Safety
+/// `e` valid; the strings readable for their lengths (may be null when the length is 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_wiki_set(
+    e: *mut Engine,
+    id: u32,
+    exists: bool,
+    display: *const u8,
+    display_len: usize,
+    tooltip: *const u8,
+    tooltip_len: usize,
+) {
+    let d = String::from_utf8_lossy(unsafe { bytes(display, display_len) }).into_owned();
+    let t = String::from_utf8_lossy(unsafe { bytes(tooltip, tooltip_len) }).into_owned();
+    unsafe { &mut *e }.wikis.set(id, exists, &d, &t);
+}
+
+/// The hover text the host gave for a target (as md_link_at returns it). False when none.
+///
+/// # Safety
+/// `e` valid; `utf8` readable; out pointers writable. Valid until the next call on `e`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_wiki_tooltip(e: *const Engine, utf8: *const u8, len: usize, out: *mut *const u8, out_len: *mut usize) -> bool {
+    let e = unsafe { &*e };
+    let target = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+    match e.wikis.by_target(&target) {
+        Some(crate::wiki::WikiState::Resolved { tooltip: Some(t), .. }) => {
+            unsafe {
+                *out = t.as_ptr();
+                *out_len = t.len();
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Forgets every answer: all targets are asked again at the next layout (notes were created,
+/// renamed or deleted; another document was opened).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_wiki_reset(e: *mut Engine) {
+    unsafe { &mut *e }.wikis.reset();
+}

@@ -18,5 +18,6 @@ pub mod sample;
 pub mod testkit;
 pub mod text;
 pub mod theme;
+pub mod wiki;
 
 pub use layout::Engine;

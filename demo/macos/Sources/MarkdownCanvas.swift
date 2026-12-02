@@ -32,6 +32,8 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
     var images: ImageLibrary?
     /// Measures and shows custom blocks (registered fence languages); nil = none registered.
     var customBlocks: CustomBlockHost?
+    /// Says what a `[[target]]` is: exists (else drawn grey), text to show, hover text.
+    var resolveWiki: ((String) -> (exists: Bool, display: String?, tooltip: String?))?
     var onLayout: (() -> Void)?
     var onDraw: ((Double) -> Void)?
     var onTextChange: (() -> Void)?
@@ -117,7 +119,15 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
     private func serveHosts() -> Bool {
         let a = images?.serve() ?? false
         let b = customBlocks?.serve() ?? false
-        return a || b
+        var c = false
+        if let engine, let resolve = resolveWiki {
+            while let (id, target) = engine.nextWikiRequest() {
+                let r = resolve(target)
+                engine.setWiki(id, exists: r.exists, display: r.display, tooltip: r.tooltip)
+                c = true
+            }
+        }
+        return a || b || c
     }
 
     func documentReplaced() {
@@ -500,11 +510,15 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
 
     private func updatePointer(at p: CGPoint, flags: NSEvent.ModifierFlags) {
         guard bounds.contains(p) else { return }
-        if flags.contains(.command), engine?.link(at: p) != nil {
+        let link = engine?.link(at: p)
+        if flags.contains(.command), link != nil {
             NSCursor.pointingHand.set()
         } else {
             NSCursor.iBeam.set()
         }
+        // Hover text the host gave for a [[…]] target.
+        let tip = link.flatMap { $0.kind == .wiki ? engine?.wikiTooltip($0.target) : nil }
+        if toolTip != tip { toolTip = tip }
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -636,6 +650,7 @@ struct MarkdownCanvas: NSViewRepresentable {
         doc.fontCache = model.fontCache
         doc.images = model.images
         doc.customBlocks = model.customBlocks
+        doc.resolveWiki = { [weak model] target in model?.resolveWiki(target) ?? (true, nil, nil) }
         doc.onLinkClick = { [weak model] link in model?.openLink(link) ?? false }
         model.images.onChange = { [weak doc] in doc?.relayout(force: true) }
         doc.onLayout = { [weak model] in model?.refreshStats() }

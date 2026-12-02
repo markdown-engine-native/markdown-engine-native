@@ -173,6 +173,33 @@ final class MdEngineRef {
         return Link(kind: kind == 2 ? .wiki : .url, target: target, range: NSRange(location: Int(start), length: Int(len)))
     }
 
+    // MARK: [[…]] resolved by the host
+
+    func nextWikiRequest() -> (UInt32, String)? {
+        var p: UnsafePointer<UInt8>?
+        var n = 0
+        let id = md_wiki_next_request(raw, &p, &n)
+        guard id > 0 else { return nil }
+        return (id - 1, p.map { String(decoding: UnsafeBufferPointer(start: $0, count: n), as: UTF8.self) } ?? "")
+    }
+
+    /// `display` nil = show the target as written; `tooltip` nil = none.
+    func setWiki(_ id: UInt32, exists: Bool, display: String?, tooltip: String?) {
+        var d = display ?? "", t = tooltip ?? ""
+        d.withUTF8 { dp in t.withUTF8 { tp in md_wiki_set(raw, id, exists, dp.baseAddress, dp.count, tp.baseAddress, tp.count) } }
+    }
+
+    func wikiTooltip(_ target: String) -> String? {
+        var t = target
+        var p: UnsafePointer<UInt8>?
+        var n = 0
+        let ok = t.withUTF8 { md_wiki_tooltip(raw, $0.baseAddress, $0.count, &p, &n) }
+        guard ok, let p else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self)
+    }
+
+    func wikiReset() { md_wiki_reset(raw) }
+
     // MARK: Outline
 
     struct Heading: Identifiable {

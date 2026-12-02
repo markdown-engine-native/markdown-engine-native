@@ -217,6 +217,17 @@ bool md_custom_info(const MdEngine *e, uint32_t id, const uint8_t **lang, size_t
 void md_custom_set_height(MdEngine *e, uint32_t id, float height);
 size_t md_custom_frames(const MdEngine *e, MdCustomFrame *out, size_t cap);
 
+// [[...]] links resolved by the host. After md_layout, md_wiki_next_request hands out each new target
+// ("name#heading", alias removed; returns id + 1, 0 = none); answer with md_wiki_set: exists (missing
+// targets are drawn grey), display text used when no alias is written (len 0 = as written), hover
+// text (len 0 = none); then lay out again. Unanswered targets look like ordinary links.
+// md_wiki_reset asks again for everything (notes created / renamed / deleted).
+uint32_t md_wiki_next_request(MdEngine *e, const uint8_t **target, size_t *target_len);
+void md_wiki_set(MdEngine *e, uint32_t id, bool exists, const uint8_t *display, size_t display_len,
+                 const uint8_t *tooltip, size_t tooltip_len);
+bool md_wiki_tooltip(const MdEngine *e, const uint8_t *target, size_t len, const uint8_t **out, size_t *out_len);
+void md_wiki_reset(MdEngine *e);
+
 #ifdef __cplusplus
 }
 #endif

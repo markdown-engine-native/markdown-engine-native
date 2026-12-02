@@ -69,6 +69,7 @@ final class DemoModel: ObservableObject {
         // Each later copy gets its lines made unique, so the caches cannot share paragraphs
         // between copies (they never could in a real document). Its pictures are in the bundle.
         images.reset(baseURL: url.deletingLastPathComponent())
+        engine.wikiReset()
         engine.setText(s, repeating: n)
         fileURL = nil
         didLoad(title: n == 1 ? "demo.md" : "demo.md ×\(n)")
@@ -76,6 +77,7 @@ final class DemoModel: ObservableObject {
 
     func newDocument() {
         images.reset(baseURL: nil)
+        engine.wikiReset()
         engine.setText("")
         fileURL = nil
         didLoad(title: L("Untitled"))
@@ -95,9 +97,22 @@ final class DemoModel: ObservableObject {
             return
         }
         images.reset(baseURL: url.deletingLastPathComponent())
+        engine.wikiReset()
         engine.setText(s)
         fileURL = url
         didLoad(title: url.lastPathComponent)
+    }
+
+    /// `[[name#heading]]`: exists when `name.md` is next to the document (grey otherwise).
+    func resolveWiki(_ target: String) -> (exists: Bool, display: String?, tooltip: String?) {
+        var name = target
+        if let hash = name.firstIndex(of: "#") { name = String(name[..<hash]) }
+        if name.isEmpty { return (true, nil, nil) } // [[#heading]] in this document
+        if (name as NSString).pathExtension.isEmpty { name += ".md" }
+        guard let folder = fileURL?.deletingLastPathComponent() ?? images.baseURL else { return (false, nil, nil) }
+        let url = URL(fileURLWithPath: name, relativeTo: folder).standardizedFileURL
+        let exists = FileManager.default.fileExists(atPath: url.path)
+        return (exists, nil, exists ? url.path : String(format: L("Cannot find %@"), name))
     }
 
     /// ⌘-click on a link. `[[name]]` and relative paths open that note from the document's

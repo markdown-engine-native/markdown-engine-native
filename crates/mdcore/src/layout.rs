@@ -112,6 +112,9 @@ pub struct LaidBlock {
     pub customs: Vec<u32>,
     pub custom_sig: u64,
     pub frames: Vec<CustomFrame>,
+    /// `[[…]]` targets shown (same idea: stale once the host answers).
+    pub wikis: Vec<u32>,
+    pub wiki_sig: u64,
 }
 
 /// What an inline box shows.
@@ -284,6 +287,9 @@ pub struct Engine {
     /// Custom blocks: registered fence languages the host draws, and their sizes.
     pub customs: CustomStore,
     block_customs: Vec<u32>,
+    /// `[[…]]` targets and what the host said about them.
+    pub wikis: crate::wiki::WikiStore,
+    block_wikis: Vec<u32>,
     generation: u64,
     pub(crate) content_x: f32,
     doc_height: f32,
@@ -326,6 +332,8 @@ impl Engine {
             block_images: Vec::new(),
             customs: CustomStore::default(),
             block_customs: Vec::new(),
+            wikis: crate::wiki::WikiStore::default(),
+            block_wikis: Vec::new(),
             generation: 0,
             content_x: 0.0,
             doc_height: 0.0,
@@ -437,6 +445,7 @@ impl Engine {
                 let cached = self.block_cache.get(&key).filter(|lb| {
                     (lb.images.is_empty() || lb.image_sig == self.images.signature(&lb.images))
                         && (lb.customs.is_empty() || lb.custom_sig == self.customs.signature(&lb.customs))
+                        && (lb.wikis.is_empty() || lb.wiki_sig == self.wikis.signature(&lb.wikis))
                 });
                 match cached {
                     Some(lb) => {
@@ -453,6 +462,7 @@ impl Engine {
                         let ctx = Ctx { color: self.theme.text, depth: 0 };
                         self.block_images.clear();
                         self.block_customs.clear();
+                        self.block_wikis.clear();
                         let (h, _) = self.layout_block(&text, b, 0.0, 0.0, content_w, ctx, &mut lx);
                         let mut images = std::mem::take(&mut self.block_images);
                         images.sort_unstable();
@@ -460,6 +470,10 @@ impl Engine {
                         let image_sig = self.images.signature(&images);
                         let customs = std::mem::take(&mut self.block_customs);
                         let custom_sig = self.customs.signature(&customs);
+                        let mut wikis = std::mem::take(&mut self.block_wikis);
+                        wikis.sort_unstable();
+                        wikis.dedup();
+                        let wiki_sig = self.wikis.signature(&wikis);
                         let lb = Arc::new(LaidBlock {
                             height: h,
                             items: lx.items,
@@ -471,6 +485,8 @@ impl Engine {
                             customs,
                             custom_sig,
                             frames: lx.frames,
+                            wikis,
+                            wiki_sig,
                         });
                         self.block_cache.insert(key, lb.clone());
                         lb
@@ -1185,11 +1201,21 @@ impl Engine {
                     }
                 }
                 InlineKind::Wiki { display } => {
-                    let link = SpanState { color: self.theme.link, ..span };
+                    // The host may say the target is missing (grey) and what to show for it.
+                    let id = self.wikis.id(crate::wiki::wiki_target(&src[r.clone()]));
+                    self.block_wikis.push(id);
+                    let (exists, shown) = match self.wikis.state(id) {
+                        Some(crate::wiki::WikiState::Resolved { exists, display: d, .. }) => (*exists, d.clone()),
+                        _ => (true, None),
+                    };
+                    let link = SpanState { color: if exists { self.theme.link } else { self.theme.muted }, ..span };
+                    let aliased = src[r.clone()].contains('|');
                     if rv.marks(&r) {
                         f.src(src, r.start..display.start, marker);
                         f.src(src, display.clone(), link);
                         f.src(src, display.end..r.end, marker);
+                    } else if let (Some(text), false) = (shown, aliased) {
+                        f.atomic(&text, display.clone(), link);
                     } else {
                         f.src(src, display.clone(), link);
                     }
@@ -1803,6 +1829,8 @@ fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f
         customs: Vec::new(),
         custom_sig: 0,
         frames: Vec::new(),
+        wikis: Vec::new(),
+        wiki_sig: 0,
     }
 }
 
@@ -2011,6 +2039,32 @@ mod tests {
         e.layout(640.0);
         assert_eq!(image_cmds(&mut e).len(), 1);
         assert!(e.images.next_request().is_none());
+    }
+
+    #[test]
+    fn wiki_links_follow_the_hosts_answers() {
+        let mut e = Engine::new(false, 15.0);
+        let src = "[[书名#page=152]] [[缺失]] [[书名#page=152|别名]]";
+        e.set_text(src.into());
+        e.layout(640.0);
+        let mut asked = Vec::new();
+        while let Some((id, t)) = e.wikis.next_request() {
+            asked.push((id, t.to_string()));
+        }
+        assert_eq!(asked.iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), ["书名#page=152", "缺失"]);
+        let colors = |e: &mut Engine| {
+            e.paint(0.0, 1e6);
+            e.paint_buf.cmds.iter().filter(|c| c.kind == crate::paint::CMD_GLYPHS).map(|c| (c.color, c.count)).collect::<Vec<_>>()
+        };
+        let before = colors(&mut e);
+        e.wikis.set(asked[0].0, true, "p.152", "书名 · 第 152 页");
+        e.wikis.set(asked[1].0, false, "", "");
+        e.layout(640.0);
+        let after = colors(&mut e);
+        assert_ne!(before, after);
+        assert!(after.iter().any(|c| c.0 == e.theme.muted), "missing target drawn grey");
+        // The display override is used where no alias is written ("p.152" is 5 glyphs).
+        assert!(after.iter().any(|c| c.0 == e.theme.link && c.1 == 5), "{after:?}");
     }
 
     #[test]

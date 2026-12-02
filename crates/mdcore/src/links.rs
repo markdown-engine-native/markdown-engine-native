@@ -47,9 +47,7 @@ pub fn link_at_offset(text: &str, nodes: &[Inline], p: usize) -> Option<LinkHit>
                 return Some(LinkHit { kind: LinkKind::Url, target, range: r });
             }
             InlineKind::Wiki { .. } => {
-                let s = &text[r.clone()];
-                let inner = s.trim_start_matches('!').trim_start_matches("[[").trim_end_matches("]]");
-                let target = inner.split('|').next().unwrap_or(inner).trim();
+                let target = crate::wiki::wiki_target(&text[r.clone()]);
                 return Some(LinkHit { kind: LinkKind::Wiki, target: target.to_string(), range: r });
             }
             InlineKind::Delim { children, .. } => {
