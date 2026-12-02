@@ -292,6 +292,23 @@ impl Engine {
     /// Moves `p` to the nearest place the caret may rest: inside a line's content, never inside a
     /// hidden container prefix. `dir` picks the side when `p` is between stops (0 = nearest).
     pub(crate) fn snap(&self, p: usize, dir: i32) -> usize {
+        let q = self.snap_to_stop(p, dir);
+        // Markers never shown: a heading / callout prefix is not a place for the caret.
+        if !self.reveal_markers {
+            let pre = &self.doc.prefixes;
+            let i = pre.partition_point(|r| r.end <= q);
+            if let Some(r) = pre.get(i).filter(|r| r.start <= q && q < r.end) {
+                return if dir < 0 && r.start > 0 && self.snap_to_stop(r.start - 1, -1) < r.start {
+                    self.snap(r.start - 1, -1)
+                } else {
+                    r.end
+                };
+            }
+        }
+        q
+    }
+
+    fn snap_to_stop(&self, p: usize, dir: i32) -> usize {
         let stops = &self.doc.stops;
         let p = floor_boundary(&self.text, p);
         if stops.is_empty() {

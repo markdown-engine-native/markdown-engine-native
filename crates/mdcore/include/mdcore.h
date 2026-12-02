@@ -28,6 +28,7 @@ enum {
     MD_CMD_FILL_PATH = 5,   // path ops [start, start+count), color
     MD_CMD_STROKE_PATH = 6, // path ops [start, start+count), color, size = line width
     MD_CMD_IMAGE = 7,       // font = image id (md_image_*), x, y, w, h: draw the host's picture into the rect
+    MD_CMD_CUSTOM = 8,      // font = custom block id (md_custom_*), x, y, w, h: the host draws there / places its view
 };
 
 enum {
@@ -195,6 +196,26 @@ uint32_t md_outline(MdEngine *e);
 bool md_outline_item(const MdEngine *e, uint32_t i, uint32_t *level, const uint8_t **text, size_t *text_len, uint32_t *start);
 bool md_find_heading(const MdEngine *e, const uint8_t *utf8, size_t len, uint32_t *start);
 float md_y_of(MdEngine *e, uint32_t pos);
+
+// Custom blocks: fenced blocks of languages the host registers (```anim ...) are drawn by the host,
+// usually with a native view over the rectangle the engine reserves. After md_layout, measure the
+// new requests (id, language, source = body lines without fences, width) with md_custom_set_height
+// and lay out again; then md_custom_frames lists where every block is (document coordinates) to
+// place the views. A source edit gives the block a new id; a width change asks again for the same id.
+// With the caret in the block its source is shown above the result.
+typedef struct {
+    uint32_t id;
+    uint32_t source_start; // UTF-16 position of the first source line (set the selection there to edit)
+    float x, y, w, h;
+} MdCustomFrame;
+void md_custom_register(MdEngine *e, const uint8_t *utf8, size_t len);
+void md_custom_clear(MdEngine *e);
+bool md_custom_next_request(MdEngine *e, uint32_t *id, const uint8_t **lang, size_t *lang_len,
+                            const uint8_t **source, size_t *source_len, float *width);
+bool md_custom_info(const MdEngine *e, uint32_t id, const uint8_t **lang, size_t *lang_len,
+                    const uint8_t **source, size_t *source_len);
+void md_custom_set_height(MdEngine *e, uint32_t id, float height);
+size_t md_custom_frames(const MdEngine *e, MdCustomFrame *out, size_t cap);
 
 #ifdef __cplusplus
 }

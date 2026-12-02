@@ -719,3 +719,118 @@ pub unsafe extern "C" fn md_y_of(e: *mut Engine, pos: u32) -> f32 {
     let p = crate::text::u16_to_u8(e.source(), pos as usize);
     e.y_of(p)
 }
+
+// ---------------------------------------------------------------------------
+// Custom blocks (see custom.rs): fenced blocks of registered languages, drawn by the host.
+// ---------------------------------------------------------------------------
+
+/// Registers a fence language the host draws (```anim …). Case-insensitive.
+///
+/// # Safety
+/// `e` valid; `utf8` readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_custom_register(e: *mut Engine, utf8: *const u8, len: usize) {
+    let lang = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+    unsafe { &mut *e }.customs.register(lang.trim());
+}
+
+/// Unregisters every custom language (they become code blocks again).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_custom_clear(e: *mut Engine) {
+    unsafe { &mut *e }.customs.unregister_all();
+}
+
+/// The next custom block to measure: its id, language, source (body lines, no fences) and the
+/// width it gets. Answer with md_custom_set_height, then lay out again. False when none.
+/// Strings stay valid until the next call on `e`.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_custom_next_request(
+    e: *mut Engine,
+    id: *mut u32,
+    lang: *mut *const u8,
+    lang_len: *mut usize,
+    source: *mut *const u8,
+    source_len: *mut usize,
+    width: *mut f32,
+) -> bool {
+    let e = unsafe { &mut *e };
+    let Some((i, entry)) = e.customs.next_request() else { return false };
+    unsafe {
+        *id = i;
+        *lang = entry.lang.as_ptr();
+        *lang_len = entry.lang.len();
+        *source = entry.source.as_ptr();
+        *source_len = entry.source.len();
+        *width = entry.width;
+    }
+    true
+}
+
+/// Language and source of custom block `id`.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_custom_info(
+    e: *const Engine,
+    id: u32,
+    lang: *mut *const u8,
+    lang_len: *mut usize,
+    source: *mut *const u8,
+    source_len: *mut usize,
+) -> bool {
+    let Some(entry) = unsafe { &*e }.customs.get(id) else { return false };
+    unsafe {
+        *lang = entry.lang.as_ptr();
+        *lang_len = entry.lang.len();
+        *source = entry.source.as_ptr();
+        *source_len = entry.source.len();
+    }
+    true
+}
+
+/// The host's measurement of custom block `id` at the width it was asked for.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_custom_set_height(e: *mut Engine, id: u32, height: f32) {
+    unsafe { &mut *e }.customs.set_height(id, height);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MdCustomFrame {
+    pub id: u32,
+    /// UTF-16 position of the block's first source line (put the caret there to edit it).
+    pub source_start: u32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Every measured custom block of the document in document coordinates, after the last
+/// layout. Writes up to `cap` frames; returns how many there are.
+///
+/// # Safety
+/// `e` valid; `out` writable for `cap` frames (may be null when `cap` is 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_custom_frames(e: *const Engine, out: *mut MdCustomFrame, cap: usize) -> usize {
+    let e = unsafe { &*e };
+    let frames = e.custom_frames();
+    let pos: Vec<usize> = frames.iter().map(|f| f.src).collect();
+    let u16s = crate::text::u8_to_u16_sorted(e.source(), &pos);
+    for (k, f) in frames.iter().enumerate().take(cap) {
+        unsafe {
+            *out.add(k) = MdCustomFrame { id: f.id, source_start: u16s[k] as u32, x: f.x, y: f.y, w: f.w, h: f.h };
+        }
+    }
+    frames.len()
+}

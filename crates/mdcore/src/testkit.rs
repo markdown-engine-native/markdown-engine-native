@@ -23,7 +23,8 @@
 //!
 //! `options:` `auto_pair=off`, `reveal=off`; `images=200x100` answers every image source with
 //! that natural size (as the host would after loading it), `images=missing` reports each as
-//! not loadable. Without it, images stay unanswered (placeholders).
+//! not loadable. Without it, images stay unanswered (placeholders). `custom=anim:80` registers
+//! the fence language `anim` as a custom block and answers every measurement with 80 pt.
 //!
 //! Besides comparing the result, every step checks invariants (see `check`): the caret has a
 //! rectangle, rests on a caret stop and does not overlap a paragraph it is not part of; undoing
@@ -285,6 +286,7 @@ fn configured(opts: &[(String, String)]) -> Engine {
         match k.as_str() {
             "auto_pair" => e.auto_pair = on,
             "reveal" => e.reveal_markers = on,
+            "custom" => e.customs.register(v.split(':').next().unwrap_or("")),
             _ => {}
         }
     }
@@ -294,12 +296,20 @@ fn configured(opts: &[(String, String)]) -> Engine {
 /// Plays the host for images (`options: images=WxH | missing`): answers every new request and
 /// lays out again, as the shell does after a layout.
 fn serve_images(e: &mut Engine, opts: &[(String, String)]) {
-    let Some((_, v)) = opts.iter().find(|(k, _)| k == "images") else { return };
-    let (w, h) = v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((0.0, 0.0));
     let mut any = false;
-    while let Some((id, _)) = e.images.next_request() {
-        e.images.set_size(id, w, h);
-        any = true;
+    if let Some((_, v)) = opts.iter().find(|(k, _)| k == "images") {
+        let (w, h) = v.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))).unwrap_or((0.0, 0.0));
+        while let Some((id, _)) = e.images.next_request() {
+            e.images.set_size(id, w, h);
+            any = true;
+        }
+    }
+    if let Some((_, v)) = opts.iter().find(|(k, _)| k == "custom") {
+        let h: f32 = v.split_once(':').and_then(|(_, h)| h.parse().ok()).unwrap_or(60.0);
+        while let Some((id, _)) = e.customs.next_request() {
+            e.customs.set_height(id, h);
+            any = true;
+        }
     }
     if any {
         e.relayout();

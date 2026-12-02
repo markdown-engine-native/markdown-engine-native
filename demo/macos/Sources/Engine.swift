@@ -209,6 +209,61 @@ final class MdEngineRef {
     /// Top of a UTF-16 position in document coordinates.
     func y(of position: Int) -> CGFloat { CGFloat(md_y_of(raw, UInt32(max(0, position)))) }
 
+    // MARK: Custom blocks (see CustomBlocks.swift)
+
+    struct CustomRequest {
+        let id: UInt32
+        let lang: String
+        let source: String
+        let width: CGFloat
+    }
+
+    struct CustomFrame {
+        let id: UInt32
+        /// UTF-16 position of the block's first source line.
+        let sourceStart: Int
+        let rect: CGRect
+    }
+
+    private static func string(_ p: UnsafePointer<UInt8>?, _ n: Int) -> String {
+        p.map { String(decoding: UnsafeBufferPointer(start: $0, count: n), as: UTF8.self) } ?? ""
+    }
+
+    func registerCustom(_ lang: String) {
+        var l = lang
+        l.withUTF8 { md_custom_register(raw, $0.baseAddress, $0.count) }
+    }
+
+    func nextCustomRequest() -> CustomRequest? {
+        var id: UInt32 = 0, width: Float = 0
+        var lp: UnsafePointer<UInt8>?, sp: UnsafePointer<UInt8>?
+        var ln = 0, sn = 0
+        guard md_custom_next_request(raw, &id, &lp, &ln, &sp, &sn, &width) else { return nil }
+        return CustomRequest(id: id, lang: Self.string(lp, ln), source: Self.string(sp, sn), width: CGFloat(width))
+    }
+
+    func customInfo(_ id: UInt32) -> (lang: String, source: String)? {
+        var lp: UnsafePointer<UInt8>?, sp: UnsafePointer<UInt8>?
+        var ln = 0, sn = 0
+        guard md_custom_info(raw, id, &lp, &ln, &sp, &sn) else { return nil }
+        return (Self.string(lp, ln), Self.string(sp, sn))
+    }
+
+    func setCustomHeight(_ id: UInt32, _ height: CGFloat) {
+        md_custom_set_height(raw, id, Float(height))
+    }
+
+    func customFrames() -> [CustomFrame] {
+        let n = md_custom_frames(raw, nil, 0)
+        guard n > 0 else { return [] }
+        var buf = [MdCustomFrame](repeating: MdCustomFrame(), count: n)
+        let got = md_custom_frames(raw, &buf, n)
+        return buf.prefix(min(got, n)).map {
+            CustomFrame(id: $0.id, sourceStart: Int($0.source_start),
+                        rect: CGRect(x: CGFloat($0.x), y: CGFloat($0.y), width: CGFloat($0.w), height: CGFloat($0.h)))
+        }
+    }
+
     // MARK: Images (see ImageLibrary)
 
     /// The next image source the engine met that has not been handed out yet.

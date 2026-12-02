@@ -40,7 +40,7 @@ final class FontCache {
 /// Draws the engine's flat command list with Core Graphics / Core Text.
 enum PaintRenderer {
     private enum Kind: UInt32 {
-        case glyphs = 1, fillRect, strokeRect, line, fillPath, strokePath, image
+        case glyphs = 1, fillRect, strokeRect, line, fillPath, strokePath, image, custom
     }
 
     private static var colors: [UInt32: CGColor] = [:]
@@ -121,6 +121,8 @@ enum PaintRenderer {
                     ctx.setLineWidth(1)
                     ctx.stroke(rect.insetBy(dx: 0.5, dy: 0.5))
                 }
+            case .custom:
+                continue // drawn by the custom block's own view (CustomBlockHost)
             case nil:
                 continue
             }

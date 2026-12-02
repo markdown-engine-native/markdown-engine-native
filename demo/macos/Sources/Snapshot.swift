@@ -54,9 +54,12 @@ enum Snapshot {
         let images = ImageLibrary(engine: engine)
         images.baseURL = value(args, "--file").map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
             ?? Bundle.main.resourceURL
+        let customs = CustomBlockHost(engine: engine)
+        customs.register("swatch", SwatchProvider())
         engine.setText(text, repeating: repeatN)
         _ = engine.layout(width: width)
         images.serve()
+        customs.serve()
         // Editing mode with the caret somewhere: shows what gets revealed around it.
         var caret: Int? = Int(value(args, "--caret") ?? "")
         if let needle = value(args, "--find"), let r = engine.source.range(of: needle) {
@@ -68,7 +71,7 @@ enum Snapshot {
             engine.selectedRange = NSRange(location: caret, length: 0)
         }
         var docHeight = engine.layout(width: width)
-        if images.serve() { docHeight = engine.layout(width: width) }
+        if images.serve() || customs.serve() { docHeight = engine.layout(width: width) }
         var from = fromArg
         if args.contains("--around-caret"), let r = engine.caretRect {
             from = max(0, r.minY - maxHeight / 2)
@@ -90,6 +93,7 @@ enum Snapshot {
         let t0 = CFAbsoluteTimeGetCurrent()
         let list = engine.paint(y0: from, y1: from + height)
         PaintRenderer.draw(list, in: ctx, fonts: fonts, images: images)
+        customs.drawStatic(in: ctx, visible: CGRect(x: 0, y: from, width: width, height: height), dark: dark)
         let drawMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
         if caret != nil, let r = engine.caretRect {
             ctx.setFillColor(CGColor(red: 0.04, green: 0.41, blue: 0.85, alpha: 1))

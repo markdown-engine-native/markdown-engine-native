@@ -3,6 +3,7 @@
 //! Parse → lay out (parley for text, RaTeX for math, own block / table layout) → flat draw
 //! commands for a native shell. See `docs/RESEARCH.md` for the design this spike checks.
 
+pub mod custom;
 pub mod edit;
 pub mod ffi;
 pub mod fonts;

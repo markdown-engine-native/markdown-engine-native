@@ -129,6 +129,9 @@ pub struct Doc {
     pub stops: Vec<R>,
     /// Hidden prefixes that Backspace at their end removes (list markers, quote `> `).
     pub unwrap: Vec<R>,
+    /// Line prefixes that are not caret positions while markers are never shown (heading `## `,
+    /// callout `> [!note] `), sorted.
+    pub prefixes: Vec<R>,
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +192,28 @@ pub fn parse_document(text: &str) -> Doc {
     }
     stops.sort_by_key(|r| (r.start, r.end));
     unwrap.sort_by_key(|r| r.start);
-    Doc { blocks, stops, unwrap }
+    let mut prefixes = Vec::new();
+    line_prefixes(&blocks, &mut prefixes);
+    prefixes.sort_by_key(|r| r.start);
+    Doc { blocks, stops, unwrap, prefixes }
+}
+
+fn line_prefixes(blocks: &[Block], out: &mut Vec<R>) {
+    for b in blocks {
+        match &b.kind {
+            BlockKind::Heading { content, .. } => {
+                let start = content.lines.first().map_or(b.range.end, |l| l.start);
+                out.push(b.range.start..start);
+            }
+            BlockKind::Callout { title, line, children, .. } => {
+                out.push(line.start..title.lines.first().map_or(line.end, |l| l.start));
+                line_prefixes(children, out);
+            }
+            BlockKind::Quote { children } => line_prefixes(children, out),
+            BlockKind::List { items, .. } => items.iter().for_each(|it| line_prefixes(&it.children, out)),
+            _ => {}
+        }
+    }
 }
 
 pub fn block_stops(b: &Block, out: &mut Vec<R>) {

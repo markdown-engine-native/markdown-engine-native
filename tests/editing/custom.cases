@@ -1,0 +1,89 @@
+# 自定义块：App 注册的围栏语言（```anim 等）由 App 自己画，引擎留出位置。
+# custom=anim:80：注册 anim，假装 App 量出来高 80。光标不在块里只显示结果；进去显示源码（结果在下面），像代码块一样编辑。
+
+=== 上一段末尾下移：进入块的源码
+options: custom=anim:80
+before:
+abc‸
+
+```anim
+step 1
+```
+keys: <Down>
+after:
+abc
+
+```anim
+‸step 1
+```
+
+=== 块里编辑：和代码块一样，回车保留缩进
+options: custom=anim:80
+before:
+```anim
+  step 1‸
+```
+keys: <Enter>x
+after:
+```anim
+  step 1
+  x‸
+```
+
+=== 块的最后一行下移：离开块
+options: custom=anim:80
+before:
+```anim
+step 1‸
+```
+
+xyz
+keys: <Down><Down>
+after:
+```anim
+step 1
+```
+
+xyz‸
+
+=== 下一段开头上移：进入块（光标落在源码上）
+options: custom=anim:80
+before:
+```anim
+step 1
+```
+
+‸xyz
+keys: <Up>
+after:
+```anim
+‸step 1
+```
+
+xyz
+
+=== 还没量好的块：占位，光标照常进出
+options: auto_pair=off
+before:
+‸
+keys: ```anim<Enter>a
+after:
+```anim
+a‸
+```
+
+=== 列表项里的自定义块
+options: custom=anim:80
+before:
+- item‸
+
+  ```anim
+  s
+  ```
+keys: <Down>
+after:
+- item
+
+  ```anim
+  ‸s
+  ```

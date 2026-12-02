@@ -209,6 +209,13 @@ enum CaseRunner {
         view.engine = engine
         view.fontCache = FontCache(engine: engine)
         view.spellCheck = false
+        // `custom=anim:80`: a custom block language measured at 80 pt (as mdcore::testkit does).
+        if let v = c.options["custom"] {
+            let parts = v.split(separator: ":").map(String.init)
+            let host = CustomBlockHost(engine: engine)
+            host.register(parts[0], FixedHeightProvider(height: CGFloat(Double(parts.count > 1 ? parts[1] : "") ?? 60)))
+            view.customBlocks = host
+        }
         // `images=WxH` / `images=missing`: answer as the engine runner does (mdcore::testkit).
         if let v = c.options["images"] {
             let p = v.split(separator: "x").compactMap { Double($0) }

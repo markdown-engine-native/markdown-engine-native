@@ -13,6 +13,8 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 - **C 接口**：`crates/mdcore/include/mdcore.h`（手写，和 `ffi.rs` 保持一致）。文字位置一律用 UTF-16，和各平台的文本接口一致。
 - **平台外壳**：只负责把绘制命令画出来（字形、矩形、路径、图片）、转发按键和输入法、读图片。现在只有 macOS（`demo/macos`，Swift + Core Text）。
 - **图片**：核心不读文件、不解码，只把遇到的图片地址交给外壳，外壳读出原始大小告诉核心，再按编号画图（`md_image_*`、`MD_CMD_IMAGE`）。
+- **自定义块**：外壳注册围栏语言（```anim 等），核心留出矩形、问外壳要高度，外壳在那里放自己的视图（`md_custom_*`、`MD_CMD_CUSTOM`；macOS 的写法见 `demo/macos/Sources/CustomBlocks.swift`）。
+- **链接、目录**：核心只回答「点到的是什么链接」（`md_link_at`）和「有哪些标题、在哪」（`md_outline`、`md_find_heading`、`md_y_of`），打开、跳转由外壳决定。
 - **编辑方式**：光标所在的结构显示标记（「露出」），其余隐藏；Markdown 文字是唯一的真实数据，显示只是它的一种样子。
 
 设计的来龙去脉见 [docs/RESEARCH.md](docs/RESEARCH.md)，各阶段的实测结果见 [docs/DEMO-RESULTS.md](docs/DEMO-RESULTS.md)。
@@ -21,7 +23,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 
 | 路径 | 内容 |
 |---|---|
-| `crates/mdcore/src` | `parse.rs` 解析、`layout.rs` 排版与缓存、`edit.rs` 编辑命令、`math.rs` 接 RaTeX、`image.rs` 图片、`paint.rs` 绘制命令、`ffi.rs` C 接口、`testkit.rs` 编辑场景测试 |
+| `crates/mdcore/src` | `parse.rs` 解析、`layout.rs` 排版与缓存、`edit.rs` 编辑命令、`math.rs` 接 RaTeX、`image.rs` 图片、`custom.rs` 自定义块、`links.rs` 链接、`outline.rs` 目录、`paint.rs` 绘制命令、`ffi.rs` C 接口、`testkit.rs` 编辑场景测试 |
 | `crates/mdcore/src/bin/mdbench.rs` | 不开界面的计时程序 |
 | `demo/macos` | macOS 演示 App（xcodegen 生成工程） |
 | `samples/` | 样张 `demo.md` 和它用到的图片 |

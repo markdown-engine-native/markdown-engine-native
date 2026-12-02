@@ -36,6 +36,7 @@ after:
 - 文字块到下一条指令为止；末尾空行会去掉，最后一行写 `⏎` 表示文字以换行结尾。
 - `options: auto_pair=off reveal=off`：关掉自动补全括号 / 光标处显示标记。
   `images=200x100`：假装 App 已经读到每张图片、原始大小 200×100；`images=missing`：每张都读不到；不写就一直是「还没读到」（显示说明文字）。
+  `custom=anim:80`：把围栏语言 `anim` 注册成自定义块，假装 App 量出来的高度都是 80。
 - `ref:` 写这个期望依据什么（Obsidian、原 swift-markdown-engine 的哪个测试、用户截图）；和参照不一样的地方写明原因。
 - 按键：`<Enter> <S-Enter> <Tab> <S-Tab> <BS> <Del> <M-BS> <Left> <Right> <Up> <Down> <Home> <End> <M-Left> <M-Right> <DocStart> <DocEnd>`
   （前面加 `S-` 是按住 Shift 扩展选区），`<Marked:…>` 输入法组字、`<Commit:…>` 上屏、`<Paste:…>` 粘贴（`\n` 是换行），

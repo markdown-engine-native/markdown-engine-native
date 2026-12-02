@@ -27,6 +27,7 @@ final class DemoModel: ObservableObject {
     let engine: MdEngineRef
     let fontCache: FontCache
     let images: ImageLibrary
+    let customBlocks: CustomBlockHost
     weak var documentView: MarkdownDocumentView?
 
     @Published var stats = MdStats()
@@ -57,6 +58,8 @@ final class DemoModel: ObservableObject {
         engine.setEditable(true, revealMarkers: true)
         fontCache = FontCache(engine: engine)
         images = ImageLibrary(engine: engine)
+        customBlocks = CustomBlockHost(engine: engine)
+        customBlocks.register("swatch", SwatchProvider())
         loadSample(repeating: 1)
     }
 

@@ -27,6 +27,8 @@ pub enum Item {
     Path { ops: Vec<PathOp>, color: u32, fill: bool, width: f32 },
     /// A picture the host loaded for image source `id` (see `image.rs`), stretched to the rect.
     Image { id: u32, x: f32, y: f32, w: f32, h: f32 },
+    /// The rectangle of custom block `id` (see `custom.rs`): the host draws it or places a view.
+    Custom { id: u32, x: f32, y: f32, w: f32, h: f32 },
 }
 
 impl Item {
@@ -67,6 +69,7 @@ impl Item {
                 width: *width,
             },
             Item::Image { id, x, y, w, h } => Item::Image { id: *id, x: x + dx, y: y + dy, w: *w, h: *h },
+            Item::Custom { id, x, y, w, h } => Item::Custom { id: *id, x: x + dx, y: y + dy, w: *w, h: *h },
         }
     }
 }
@@ -90,6 +93,7 @@ pub const CMD_LINE: u32 = 4;
 pub const CMD_FILL_PATH: u32 = 5;
 pub const CMD_STROKE_PATH: u32 = 6;
 pub const CMD_IMAGE: u32 = 7;
+pub const CMD_CUSTOM: u32 = 8;
 
 pub const PATH_MOVE: u32 = 0;
 pub const PATH_LINE: u32 = 1;
@@ -194,6 +198,10 @@ impl PaintBuffer {
             }
             Item::Image { id, x, y, w, h } => {
                 cmd.kind = CMD_IMAGE;
+                (cmd.font, cmd.x, cmd.y, cmd.w, cmd.h) = (*id, x + dx, y + dy, *w, *h);
+            }
+            Item::Custom { id, x, y, w, h } => {
+                cmd.kind = CMD_CUSTOM;
                 (cmd.font, cmd.x, cmd.y, cmd.w, cmd.h) = (*id, x + dx, y + dy, *w, *h);
             }
         }

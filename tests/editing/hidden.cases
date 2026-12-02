@@ -1,0 +1,53 @@
+# 关掉「光标处显示标记」（options: reveal=off，安卓所见即所得也是这样）：标记永远不显示，
+# 光标不能停在看不见的前缀里（标题的 `## `、callout 的 `> [!note] `），否则光标没有位置、打字会破坏格式。
+
+=== 从上一段开头下移到标题：落在标题文字开头，不在 ## 里
+ref: 上下移动保持光标的横向位置；段首下移到标题，位置是标题文字开头
+options: reveal=off
+before:
+‸abc
+
+## H
+keys: <Down>
+after:
+abc
+
+## ‸H
+
+=== 标题开头左移：到上一段末尾（不停在 ## 里）
+options: reveal=off
+before:
+abc
+
+## ‸H
+keys: <Left>
+after:
+abc‸
+
+## H
+
+=== 标题开头打字：字进标题里
+options: reveal=off
+before:
+abc
+
+## ‸H
+keys: x
+after:
+abc
+
+## x‸H
+
+=== callout 标题行：光标在标题文字上
+options: reveal=off
+before:
+‸abc
+
+> [!note] 说明
+> 内容
+keys: <Down>
+after:
+abc
+
+> [!note] ‸说明
+> 内容

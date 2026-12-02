@@ -1,0 +1,156 @@
+//! Custom blocks: fenced blocks whose language the host registered (```anim, ```grapher …).
+//! The host draws them — usually with a native view placed over the rectangle the engine
+//! reserves — and the engine treats them like any block: they scroll, reflow and are edited as
+//! source like code blocks.
+//!
+//! ```text
+//! register("anim")
+//! layout ──▶ next_request() → (id, "anim", source, width) ──▶ host measures ──▶ set_height(id, h) ──▶ layout
+//! frames() → [(id, rect, source position)] ──▶ host places / moves its views
+//! ```
+//!
+//! An id stands for one (language, source) pair: editing the source makes a new id, so the host
+//! never shows a stale result. A width change asks again for the same id.
+
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+
+use crate::parse::R;
+
+pub struct CustomEntry {
+    pub lang: String,
+    pub source: String,
+    /// Width the height was asked for.
+    pub width: f32,
+    /// Answered height for `width`; None while asked / not asked yet.
+    pub height: Option<f32>,
+    requested: bool,
+}
+
+/// Where a custom block is, for the host to place its view (block-relative while laid out,
+/// document coordinates in `frames`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CustomFrame {
+    pub id: u32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Start of the block's first source line (put the caret there to edit it).
+    pub src: usize,
+}
+
+#[derive(Default)]
+pub struct CustomStore {
+    langs: HashSet<String>,
+    /// Changes when the registered languages change (part of the block cache key).
+    pub version: u64,
+    entries: Vec<CustomEntry>,
+    ids: HashMap<(String, String), u32>,
+}
+
+impl CustomStore {
+    pub fn register(&mut self, lang: &str) {
+        if self.langs.insert(lang.to_ascii_lowercase()) {
+            self.version += 1;
+        }
+    }
+
+    pub fn unregister_all(&mut self) {
+        if !self.langs.is_empty() {
+            self.langs.clear();
+            self.version += 1;
+        }
+    }
+
+    pub fn handles(&self, lang: &str) -> bool {
+        !lang.is_empty() && self.langs.contains(&lang.to_ascii_lowercase())
+    }
+
+    /// The id for this block at `width`; a new width makes the host measure again.
+    pub fn id(&mut self, lang: &str, source: &str, width: f32) -> u32 {
+        let key = (lang.to_string(), source.to_string());
+        let id = match self.ids.get(&key) {
+            Some(&id) => id,
+            None => {
+                let id = self.entries.len() as u32;
+                self.entries.push(CustomEntry { lang: key.0.clone(), source: key.1.clone(), width, height: None, requested: false });
+                self.ids.insert(key, id);
+                id
+            }
+        };
+        let e = &mut self.entries[id as usize];
+        if (e.width - width).abs() > 0.5 {
+            e.width = width;
+            e.height = None;
+            e.requested = false;
+        }
+        id
+    }
+
+    pub fn get(&self, id: u32) -> Option<&CustomEntry> {
+        self.entries.get(id as usize)
+    }
+
+    /// The next block the host has not been asked to measure.
+    pub fn next_request(&mut self) -> Option<(u32, &CustomEntry)> {
+        let i = self.entries.iter().position(|e| !e.requested && e.height.is_none())?;
+        self.entries[i].requested = true;
+        Some((i as u32, &self.entries[i]))
+    }
+
+    /// The host's answer: height at the width it was asked for (0 = draw nothing).
+    pub fn set_height(&mut self, id: u32, height: f32) {
+        if let Some(e) = self.entries.get_mut(id as usize) {
+            e.height = Some(height.max(0.0));
+            e.requested = true;
+        }
+    }
+
+    /// Forgets the blocks (another document); registered languages stay.
+    pub fn reset(&mut self) {
+        self.entries.clear();
+        self.ids.clear();
+    }
+
+    pub fn signature(&self, ids: &[u32]) -> u64 {
+        let mut h = std::hash::DefaultHasher::new();
+        for &id in ids {
+            let e = self.entries.get(id as usize);
+            (id, e.map(|e| (e.width.to_bits(), e.height.map(f32::to_bits)))).hash(&mut h);
+        }
+        h.finish()
+    }
+}
+
+/// A custom block's source as the host gets it: its body lines joined with newlines.
+pub fn block_source(src: &str, body: &[R]) -> String {
+    body.iter().map(|l| &src[l.clone()]).collect::<Vec<_>>().join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_requests_and_widths() {
+        let mut s = CustomStore::default();
+        s.register("Anim");
+        assert!(s.handles("anim") && !s.handles("rust") && !s.handles(""));
+        let a = s.id("anim", "step 1", 600.0);
+        assert_eq!(s.id("anim", "step 1", 600.0), a);
+        let b = s.id("anim", "step 2", 600.0);
+        assert_ne!(a, b);
+        let (id, e) = s.next_request().map(|(i, e)| (i, (e.lang.clone(), e.source.clone(), e.width))).unwrap();
+        assert_eq!((id, e), (a, ("anim".into(), "step 1".into(), 600.0)));
+        s.set_height(a, 120.0);
+        let sig = s.signature(&[a]);
+        // Another width: measured again.
+        assert_eq!(s.id("anim", "step 1", 400.0), a);
+        assert_ne!(s.signature(&[a]), sig);
+        let mut asked = vec![s.next_request().map(|(i, e)| (i, e.width)).unwrap(), s.next_request().map(|(i, e)| (i, e.width)).unwrap()];
+        asked.sort_by_key(|x| x.0);
+        assert_eq!(asked, [(a, 400.0), (b, 600.0)]);
+        assert!(s.next_request().is_none());
+    }
+}

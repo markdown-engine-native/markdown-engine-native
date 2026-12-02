@@ -30,6 +30,8 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
     var fontCache: FontCache?
     /// Loads the pictures the engine asks for; nil = images stay placeholders.
     var images: ImageLibrary?
+    /// Measures and shows custom blocks (registered fence languages); nil = none registered.
+    var customBlocks: CustomBlockHost?
     var onLayout: (() -> Void)?
     var onDraw: ((Double) -> Void)?
     var onTextChange: (() -> Void)?
@@ -76,9 +78,10 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
         guard width > 0, force || abs(width - lastWidth) > 0.5 else { return }
         lastWidth = width
         var height = engine.layout(width: width)
-        if images?.serve() == true {
+        if serveHosts() {
             height = engine.layout(width: width)
         }
+        customBlocks?.sync(in: self)
         setFrameSize(NSSize(width: width, height: max(height, clip.bounds.height)))
         needsDisplay = true
         scheduleSpellCheck()
@@ -88,10 +91,11 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
     /// After the engine changed the text or the selection (it has already laid out again).
     func engineDidChange() {
         guard let engine, let clip = enclosingScrollView?.contentView else { return }
-        // An edit may have added an image source (the engine laid out already).
-        if images?.serve() == true {
+        // An edit may have added an image source or custom block (the engine laid out already).
+        if serveHosts() {
             _ = engine.layout(width: clip.bounds.width)
         }
+        customBlocks?.sync(in: self)
         setFrameSize(NSSize(width: frame.width, height: max(engine.docHeight, clip.bounds.height)))
         needsDisplay = true
         caretOn = true
@@ -107,6 +111,13 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
             onTextChange?()
         }
         scheduleSpellCheck()
+    }
+
+    /// Answers the engine's image and custom block requests; true when it must lay out again.
+    private func serveHosts() -> Bool {
+        let a = images?.serve() ?? false
+        let b = customBlocks?.serve() ?? false
+        return a || b
     }
 
     func documentReplaced() {
@@ -624,6 +635,7 @@ struct MarkdownCanvas: NSViewRepresentable {
         doc.engine = model.engine
         doc.fontCache = model.fontCache
         doc.images = model.images
+        doc.customBlocks = model.customBlocks
         doc.onLinkClick = { [weak model] link in model?.openLink(link) ?? false }
         model.images.onChange = { [weak doc] in doc?.relayout(force: true) }
         doc.onLayout = { [weak model] in model?.refreshStats() }

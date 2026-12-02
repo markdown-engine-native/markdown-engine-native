@@ -24,6 +24,7 @@ use parley::{
 };
 
 use crate::edit::EditState;
+use crate::custom::{CustomFrame, CustomStore, block_source};
 use crate::fonts::{FontRegistry, MathFonts};
 use crate::image::{ImageState, ImageStore, display_size, placeholder_label};
 use crate::math::{MathBox, typeset};
@@ -107,6 +108,10 @@ pub struct LaidBlock {
     /// Images shown, and the hash of their states when laid out (stale once a size arrives).
     pub images: Vec<u32>,
     pub image_sig: u64,
+    /// Custom blocks shown (same idea), and where (block-relative, source relative to the block).
+    pub customs: Vec<u32>,
+    pub custom_sig: u64,
+    pub frames: Vec<CustomFrame>,
 }
 
 /// What an inline box shows.
@@ -244,6 +249,7 @@ impl Flat {
 
 /// Collects one top-level block's output.
 struct Lx {
+    frames: Vec<CustomFrame>,
     items: Vec<Item>,
     places: Vec<ParaPlace>,
     targets: Vec<Target>,
@@ -275,6 +281,9 @@ pub struct Engine {
     pub images: ImageStore,
     /// Images met while laying out the current top-level block.
     block_images: Vec<u32>,
+    /// Custom blocks: registered fence languages the host draws, and their sizes.
+    pub customs: CustomStore,
+    block_customs: Vec<u32>,
     generation: u64,
     pub(crate) content_x: f32,
     doc_height: f32,
@@ -315,6 +324,8 @@ impl Engine {
             math_cache: HashMap::new(),
             images: ImageStore::default(),
             block_images: Vec::new(),
+            customs: CustomStore::default(),
+            block_customs: Vec::new(),
             generation: 0,
             content_x: 0.0,
             doc_height: 0.0,
@@ -418,11 +429,15 @@ impl Engine {
                     text[b.range.clone()].hash(&mut h);
                     content_w.to_bits().hash(&mut h);
                     self.theme_version.hash(&mut h);
+                    self.customs.version.hash(&mut h);
                     reveal_sig(b, rv).hash(&mut h);
                     h.finish()
                 };
                 live.insert(key);
-                let cached = self.block_cache.get(&key).filter(|lb| lb.images.is_empty() || lb.image_sig == self.images.signature(&lb.images));
+                let cached = self.block_cache.get(&key).filter(|lb| {
+                    (lb.images.is_empty() || lb.image_sig == self.images.signature(&lb.images))
+                        && (lb.customs.is_empty() || lb.custom_sig == self.customs.signature(&lb.customs))
+                });
                 match cached {
                     Some(lb) => {
                         self.stats.blocks_reused += 1;
@@ -434,15 +449,29 @@ impl Engine {
                         lb.clone()
                     }
                     None => {
-                        let mut lx = Lx { items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: b.range.start, rv };
+                        let mut lx = Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: b.range.start, rv };
                         let ctx = Ctx { color: self.theme.text, depth: 0 };
                         self.block_images.clear();
+                        self.block_customs.clear();
                         let (h, _) = self.layout_block(&text, b, 0.0, 0.0, content_w, ctx, &mut lx);
                         let mut images = std::mem::take(&mut self.block_images);
                         images.sort_unstable();
                         images.dedup();
                         let image_sig = self.images.signature(&images);
-                        let lb = Arc::new(LaidBlock { height: h, items: lx.items, paras: lx.paras, places: lx.places, targets: lx.targets, images, image_sig });
+                        let customs = std::mem::take(&mut self.block_customs);
+                        let custom_sig = self.customs.signature(&customs);
+                        let lb = Arc::new(LaidBlock {
+                            height: h,
+                            items: lx.items,
+                            paras: lx.paras,
+                            places: lx.places,
+                            targets: lx.targets,
+                            images,
+                            image_sig,
+                            customs,
+                            custom_sig,
+                            frames: lx.frames,
+                        });
                         self.block_cache.insert(key, lb.clone());
                         lb
                     }
@@ -594,6 +623,9 @@ impl Engine {
                     h += 1.0;
                 }
                 (h, Some(y + r.first_baseline))
+            }
+            BlockKind::Code { lang, open, close, body } if self.customs.handles(lang) => {
+                self.custom_block(src, b, lang, open, close.as_ref(), body, x, y, w, lx)
             }
             BlockKind::Code { open, close, body, .. } => {
                 let pad = base * 0.9;
@@ -938,6 +970,66 @@ impl Engine {
         let h = r.height + 2.0 * pad;
         lx.items.insert(mark, Item::Rect { x, y, w, h, color: self.theme.code_block_bg, radius: 6.0 });
         (h, Some(y + pad + r.first_baseline))
+    }
+
+    /// A custom block: the rectangle the host draws into (its height as the host reported for
+    /// this width; a placeholder until then). With the caret in it, its source above the result,
+    /// like a block formula. Clicks on it that the host's view does not take put the caret in it.
+    #[allow(clippy::too_many_arguments)]
+    fn custom_block(&mut self, src: &str, b: &Block, lang: &str, open: &R, close: Option<&R>, body: &[R], x: f32, y: f32, w: f32, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let source = block_source(src, body);
+        let id = self.customs.id(lang, &source, w);
+        self.block_customs.push(id);
+        let answered = self.customs.get(id).and_then(|e| e.height);
+        let reveal = lx.rv.at(&b.range);
+        let at = body.first().map_or(open.end, |l| l.start);
+        let (mut cy, mut first) = (y, None);
+        if reveal {
+            let st = ParaStyle { size: base * 0.88, color: self.theme.text, bold: false, mono: true, line_height: 1.5, align: Align::None };
+            let mut lines = vec![(open.clone(), true)];
+            lines.extend(body.iter().map(|l| (l.clone(), false)));
+            if let Some(c) = close {
+                lines.push((c.clone(), true));
+            }
+            let (sh, fb) = self.source_box(src, &lines, open.end, &st, base * 0.9, x, y, w, lx);
+            cy += sh + base * 0.5;
+            first = fb;
+        }
+        let h = match answered {
+            Some(h) => {
+                let h = h.max(1.0);
+                lx.items.push(Item::Custom { id, x, y: cy, w, h });
+                lx.frames.push(CustomFrame { id, x, y: cy, w, h, src: at - lx.base });
+                h
+            }
+            None => {
+                let (ph, pad) = (base * 3.0, base * 0.75);
+                let mark = lx.items.len();
+                let st = ParaStyle { size: base * 0.85, color: self.theme.muted, bold: false, mono: true, line_height: 1.4, align: Align::None };
+                let mut f = Flat::default();
+                f.atomic(lang, 0..0, SpanState::default());
+                self.place(f, &st, w - 2.0 * pad, x + pad, cy + pad, lx, false);
+                lx.items.insert(mark, Item::Rect { x, y: cy, w, h: ph, color: self.theme.code_block_bg, radius: 6.0 });
+                ph
+            }
+        };
+        if !reveal {
+            lx.targets.push(Target { src: lx.rel(&(at..at)), x, y: cy, w, h, kind: TargetKind::Line });
+            first = Some(cy + base * 1.2);
+        }
+        (cy + h - y, first)
+    }
+
+    /// Custom blocks on screen, in document coordinates (for the host to place its views).
+    pub fn custom_frames(&self) -> Vec<CustomFrame> {
+        let mut out = Vec::new();
+        for p in &self.placed {
+            for f in &p.block.frames {
+                out.push(CustomFrame { x: f.x + self.content_x, y: f.y + p.y, src: f.src + p.src.start, ..f.clone() });
+            }
+        }
+        out
     }
 
     /// YAML front matter: with the caret in it, its source (like a code block); otherwise a
@@ -1700,7 +1792,18 @@ fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f
             Target { src: l.start - base..l.end - base, x: 0.0, y, w, h: line_h, kind: TargetKind::Line }
         })
         .collect();
-    LaidBlock { height, items: Vec::new(), paras: Vec::new(), places: Vec::new(), targets, images: Vec::new(), image_sig: 0 }
+    LaidBlock {
+        height,
+        items: Vec::new(),
+        paras: Vec::new(),
+        places: Vec::new(),
+        targets,
+        images: Vec::new(),
+        image_sig: 0,
+        customs: Vec::new(),
+        custom_sig: 0,
+        frames: Vec::new(),
+    }
 }
 
 /// Hash of what is revealed in `b` for the caret; 0 when nothing is (so the cache is shared
@@ -1908,6 +2011,54 @@ mod tests {
         e.layout(640.0);
         assert_eq!(image_cmds(&mut e).len(), 1);
         assert!(e.images.next_request().is_none());
+    }
+
+    #[test]
+    fn caret_at_a_hidden_heading_marker_still_has_a_rectangle() {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.reveal_markers = false;
+        let src = "a\n\n## H\n\nb";
+        e.set_text(src.into());
+        e.layout(640.0);
+        let at = src.find("## H").unwrap();
+        e.set_selection(at, at);
+        // The hidden `## ` is not a caret position: the caret goes to the heading's text.
+        assert_eq!(e.ed.focus, at + 3);
+        let caret = e.caret();
+        assert!(caret.is_some(), "focus {} has no caret rectangle", e.ed.focus);
+    }
+
+    #[test]
+    fn custom_blocks_take_the_height_the_host_reports() {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.customs.register("anim");
+        let src = "a\n\n```anim\nstep 1\nstep 2\n```\n\n```rust\nfn x() {}\n```\n\nb";
+        e.set_text(src.into());
+        e.layout(640.0);
+        assert!(e.custom_frames().is_empty(), "not measured yet: placeholder only");
+        let (id, lang, source, width) = e.customs.next_request().map(|(i, en)| (i, en.lang.clone(), en.source.clone(), en.width)).unwrap();
+        assert_eq!((lang.as_str(), source.as_str()), ("anim", "step 1\nstep 2"));
+        assert!(e.customs.next_request().is_none(), "```rust is an ordinary code block");
+        e.customs.set_height(id, 200.0);
+        e.layout(640.0);
+        let f = e.custom_frames();
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].id, f[0].w, f[0].h), (id, width, 200.0));
+        assert_eq!(f[0].src, src.find("step 1").unwrap());
+        assert_eq!(f[0].x, e.content_x);
+        e.paint(0.0, 1e6);
+        assert!(e.paint_buf.cmds.iter().any(|c| c.kind == crate::paint::CMD_CUSTOM && c.font == id));
+        // Caret in the block: source above, the result below it.
+        let top = f[0].y;
+        e.set_selection(f[0].src, f[0].src);
+        let g = e.custom_frames();
+        assert!(g[0].y > top + 40.0, "{top} → {}", g[0].y);
+        // Editing the source asks for a new measurement under a new id.
+        e.insert_text("x", None);
+        let next = e.customs.next_request().map(|(i, en)| (i, en.source.clone()));
+        assert_eq!(next.map(|n| n.1), Some("xstep 1\nstep 2".to_string()));
     }
 
     #[test]
