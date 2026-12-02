@@ -142,7 +142,7 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
 
     val selectedText: String get() = String(MdNative.selectedText(h()))
 
-    /** The caret's rectangle in document points, or null (a selection, read-only). */
+    /** The caret's rectangle in document points (at the selection's moving end), or null (read-only). */
     val caretRect: RectF? get() = MdNative.caretRect(h())?.let { RectF(it[0], it[1], it[0] + it[2], it[1] + it[3]) }
 
     fun firstRect(start: Int, length: Int): RectF? =

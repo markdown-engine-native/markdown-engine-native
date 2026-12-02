@@ -1059,10 +1059,13 @@ impl Engine {
                     if let Ok((_, mb)) = self.math(tex, true, base * 1.15, ctx.color) {
                         h += pad * 2.0;
                         let ox = x + ((w - mb.width) / 2.0).max(0.0);
+                        let mark = lx.items.len();
                         for it in &mb.items {
                             lx.items.push(it.translated(ox, y + h));
                         }
-                        h += mb.ascent + mb.descent;
+                        // A formula wider than the column scrolls sideways.
+                        let fh = mb.ascent + mb.descent;
+                        h += fh + self.scroll_box(lx, mark, b.range.start, x, y + h, w, fh, mb.width + 2.0);
                     }
                     (h, Some(y + spad + r.first_baseline))
                 } else {
@@ -1070,10 +1073,14 @@ impl Engine {
                     let (h, fb) = match self.math(tex, true, base * 1.15, ctx.color) {
                         Ok((_, mb)) => {
                             let ox = x + ((w - mb.width) / 2.0).max(0.0);
+                            let mark = lx.items.len();
                             for it in &mb.items {
                                 lx.items.push(it.translated(ox, y + pad));
                             }
-                            (mb.ascent + mb.descent + 2.0 * pad, Some(y + pad + mb.ascent))
+                            // A formula wider than the column scrolls sideways.
+                            let fh = mb.ascent + mb.descent + 2.0 * pad;
+                            let bar = self.scroll_box(lx, mark, b.range.start, x, y, w, fh, mb.width + 2.0);
+                            (fh + bar, Some(y + pad + mb.ascent))
                         }
                         Err(msg) => self.error_box(tex, &msg, x, y, w, lx),
                     };
@@ -1510,17 +1517,24 @@ impl Engine {
             cx += cw;
             backgrounds.push(Item::Rect { x: cx - 0.5, y, w: 1.0, h, color: line, radius: 0.0 });
         }
-        if wide {
-            backgrounds.insert(0, Item::Clip { x, y: y - 1.0, w, h: h + 2.0 });
-        }
         lx.items.splice(mark..mark, backgrounds);
         lx.items.push(Item::StrokeRect { x: x + 0.5, y: y + 0.5, w: table_w - 1.0, h: h - 1.0, color: line, radius: 6.0, width: 1.0 });
-        if wide {
-            lx.items.push(Item::Unclip);
-            lx.scrolls.push(HScroll { rel: at - lx.base, x, y, w, h, content_w: table_w, offset: 0.0 });
-            return (h + crate::hscroll::BAR_GAP, first);
+        let bar = if wide { self.scroll_box(lx, mark, at, x, y, w, h, table_w) } else { 0.0 };
+        (h + bar, first)
+    }
+
+    /// What was drawn from `mark` on is `content_w` wide, more than the column `w`: when laying
+    /// out the document's own text (not an embedded note or HTML), it is clipped to the column and
+    /// scrolls sideways (hscroll.rs). Returns the height to add for its scroll bar (0: it fits).
+    #[allow(clippy::too_many_arguments)]
+    fn scroll_box(&mut self, lx: &mut Lx, mark: usize, at: usize, x: f32, y: f32, w: f32, h: f32, content_w: f32) -> f32 {
+        if !lx.own || self.embed_depth > 0 || content_w <= w + 0.5 {
+            return 0.0;
         }
-        (h, first)
+        lx.items.insert(mark, Item::Clip { x, y: y - 1.0, w, h: h + 2.0 });
+        lx.items.push(Item::Unclip);
+        lx.scrolls.push(HScroll { rel: at - lx.base, x, y, w, h, content_w, offset: 0.0 });
+        crate::hscroll::BAR_GAP
     }
 
     /// Source lines in a code-coloured box (code blocks; front matter with the caret in it).
@@ -2649,7 +2663,12 @@ fn shift_tables(lb: &LaidBlock, offs: &[f32]) -> LaidBlock {
         items,
         paras: lb.paras.clone(),
         places: lb.places.iter().map(|p| ParaPlace { x: p.x - off_at(p.x, p.y), ..p.clone() }).collect(),
-        targets: lb.targets.iter().map(|t| Target { x: t.x - off_at(t.x, t.y), ..t.clone() }).collect(),
+        // A formula's line target spans the column: it stays where the column is.
+        targets: lb
+            .targets
+            .iter()
+            .map(|t| if t.kind == TargetKind::Line { t.clone() } else { Target { x: t.x - off_at(t.x, t.y), ..t.clone() } })
+            .collect(),
         images: lb.images.clone(),
         image_sig: lb.image_sig,
         customs: lb.customs.clone(),

@@ -1,5 +1,6 @@
-//! Tables wider than the text column scroll sideways, each on its own (as in Obsidian and on
-//! GitHub), instead of squeezing every column to a character or two.
+//! Tables and block formulas wider than the text column scroll sideways, each on its own (as in
+//! Obsidian and on GitHub), instead of squeezing every column to a character or two or running
+//! off the page (a phone is narrow).
 //!
 //! The table is laid out once at its full width (cached like any block); a scrolled table is a
 //! shifted copy of that layout (`layout::shift_tables`), so the caret, clicks and selections need
@@ -221,6 +222,31 @@ mod tests {
         let rects = e.range_rects(0, e.source().len(), 0.0, 1e6);
         let right = e.content_x + s.w;
         assert!(rects.iter().all(|r| r.0 + r.2 <= right + 0.5), "{rects:?}");
+    }
+
+    #[test]
+    fn wide_formulas_scroll_too() {
+        let tex = (1..=16).map(|i| format!("x_{{{i}}}")).collect::<Vec<_>>().join(" + ");
+        let src = format!("前\n\n$$\n{tex}\n$$\n\n后\n");
+        let mut e = engine(&src, false);
+        let t = at(&e);
+        let s = e.placed[t].block.scrolls[0].clone();
+        assert!(s.content_w > s.w + 50.0, "{s:?}");
+        let (x, y) = (e.content_x + 50.0, e.placed[t].y + s.h / 2.0);
+        assert!(e.scroll_table_at(x, y, 80.0));
+        assert_eq!(e.placed[t].block.scrolls[0].offset, 80.0);
+        // A click on it still puts the caret in the formula (its source opens), scrolled as before.
+        let mut e = engine(&src, true);
+        let t = at(&e);
+        assert!(e.scroll_table_at(x, e.placed[t].y + s.h / 2.0, 80.0));
+        let (p, _, _) = e.hit(x, e.placed[t].y + s.h / 2.0);
+        assert!(p > src.find("$$").unwrap() && p < src.rfind("$$").unwrap() + 2, "{p}");
+        e.set_selection(p, p);
+        let t = at(&e);
+        assert_eq!(e.placed[t].block.scrolls[0].offset, 80.0, "the preview under the source keeps its offset");
+        // A short formula fits: no scrolling.
+        let short = engine("$$\na + b\n$$\n", false);
+        assert!(short.placed.iter().all(|p| p.block.scrolls.is_empty()));
     }
 
     #[test]

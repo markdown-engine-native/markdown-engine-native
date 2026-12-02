@@ -4,7 +4,8 @@
 #   2. 编译并安装演示 App（scripts/build-android.sh）
 #   3. 引擎自己的测试在设备上跑（单元测试、编辑场景、随机文本、样张回放；用安卓的系统字体排版）
 #   4. 在 App 里用真实的按键事件和输入法接口跑 tests/editing/*.cases（和 macOS 的 MdDemo --cases 同一批场景）
-#   5. 截一张示例文档的图：demo/macos/build/android-snapshot.png
+#   5. 用合成的触摸检查点按、把手、长按、横扫宽表格、输入法组字和宿主接口
+#   6. 截一张示例文档的图：demo/macos/build/android-snapshot.png
 # 用法：bash scripts/test-android.sh [--no-build]。兼容 macOS 自带的 bash 3.2。
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -85,6 +86,15 @@ if run_mode --es mode cases; then
   report="$("$ADB" shell run-as "$PKG" cat files/cases.txt)"
   printf '%s\n' "$report" | grep -Ev "^✓"
   printf '%s\n' "$report" | grep -q " 0 failed" || failed=1
+else
+  failed=1
+fi
+
+echo "== 安卓：触摸和宿主接口"
+if run_mode --es mode apitest; then
+  report="$("$ADB" shell run-as "$PKG" cat files/apitest.txt)"
+  printf '%s\n' "$report" | grep -Ev "^✓"
+  printf '%s\n' "$report" | grep -q "all passed" || failed=1
 else
   failed=1
 fi

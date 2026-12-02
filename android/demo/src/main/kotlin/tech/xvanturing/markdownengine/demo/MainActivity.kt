@@ -21,6 +21,8 @@ import java.io.File
  *   `cjk` (true: CJK–Latin spacing).
  * - `cases`: runs tests/editing/\*.cases through the editor's real input paths (key events and the
  *   input connection) into files/cases.txt.
+ * - `apitest`: checks touches (tap, handles, long press, swipes), the input method and the host
+ *   interface on the live view ([ApiTest]) into files/apitest.txt.
  *
  * Every test writes files/done when finished (scripts/test-android.sh waits for it).
  */
@@ -34,6 +36,11 @@ class MainActivity : Activity() {
         view.images = { src -> runCatching { assets.open(src.removePrefix("./")).use { BitmapFactory.decodeStream(it) } }.getOrNull() }
         when (intent.getStringExtra("mode")) {
             "snapshot" -> snapshot()
+            "apitest" -> {
+                setContentView(view)
+                view.requestFocus()
+                window.decorView.post { ApiTest(view) { finish(it, "apitest.txt") }.run() }
+            }
             "cases" -> {
                 setContentView(FrameLayout(this))
                 window.decorView.post { finish(CaseRunner(this).runAll(), "cases.txt") }

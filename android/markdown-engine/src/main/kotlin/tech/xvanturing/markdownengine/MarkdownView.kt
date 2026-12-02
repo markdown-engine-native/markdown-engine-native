@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.text.InputType
 import android.util.AttributeSet
@@ -22,6 +23,7 @@ import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.widget.Magnifier
 import android.widget.OverScroller
 import kotlin.math.abs
 import kotlin.math.max
@@ -175,10 +177,12 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
         canvas.scale(density, density)
         canvas.translate(0f, -scrollTop)
         painter.draw(engine.paint(scrollTop, scrollTop + viewHeight), canvas)
-        if (editable && hasFocus() && caretOn) {
+        // The caret blinks; a selection has none (its handles show its ends).
+        if (editable && hasFocus() && caretOn && engine.selection[1] == 0) {
             engine.caretRect?.let { canvas.drawRect(it, caretPaint) }
         }
         canvas.restore()
+        drawHandles(canvas)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -260,7 +264,145 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+        if (handleTouch(event)) return true
         return gestures.onTouchEvent(event) || super.onTouchEvent(event)
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Selection handles (as in Android's text fields)
+    // ---------------------------------------------------------------------------------------
+
+    /** Which handles are shown: none, the caret's (after a tap), or the selection's two ends. */
+    enum class Handles { NONE, CARET, SELECTION }
+
+    /** The handles shown now. */
+    var handles = Handles.NONE
+        private set
+
+    private val handleDrawables: Triple<Drawable?, Drawable?, Drawable?> by lazy {
+        val a = context.obtainStyledAttributes(
+            intArrayOf(android.R.attr.textSelectHandleLeft, android.R.attr.textSelectHandleRight, android.R.attr.textSelectHandle),
+        )
+        val d = Triple(a.getDrawable(0), a.getDrawable(1), a.getDrawable(2))
+        a.recycle()
+        d
+    }
+
+    /** 0: the selection's start, 1: its end, 2: the caret. */
+    private var dragging = -1
+    private var grabDx = 0f
+    private var grabDy = 0f
+    private val magnifier by lazy { Magnifier.Builder(this).build() }
+    private val hideCaretHandle = Runnable {
+        if (handles == Handles.CARET) {
+            handles = Handles.NONE
+            invalidate()
+        }
+    }
+
+    private fun showHandles(h: Handles) {
+        handles = h
+        removeCallbacks(hideCaretHandle)
+        if (h == Handles.CARET) postDelayed(hideCaretHandle, 4000)
+        invalidate()
+    }
+
+    /** Where handle `which` points, in view pixels: (x, the line's bottom, the line's top). */
+    private fun handleAnchor(which: Int): Triple<Float, Float, Float>? {
+        val s = engine.selection
+        val pos = if (which == 1) s[0] + s[1] else s[0]
+        val r = engine.firstRect(pos, 0) ?: return null
+        return Triple(r.left * density, (r.bottom - scrollTop) * density, (r.top - scrollTop) * density)
+    }
+
+    /** Handle `which`'s drawable and its bounds in view pixels. */
+    private fun handleBounds(which: Int): Pair<Drawable, Rect>? {
+        val d = when (which) {
+            0 -> handleDrawables.first
+            1 -> handleDrawables.second
+            else -> handleDrawables.third
+        } ?: return null
+        val (x, bottom, _) = handleAnchor(which) ?: return null
+        val w = d.intrinsicWidth
+        // The tip of a left handle is at its top right, of a right handle at its top left.
+        val hot = when (which) {
+            0 -> w * 3 / 4
+            1 -> w / 4
+            else -> w / 2
+        }
+        val left = (x - hot).toInt()
+        return d to Rect(left, bottom.toInt(), left + w, bottom.toInt() + d.intrinsicHeight)
+    }
+
+    private fun visibleHandles(): List<Int> = when (handles) {
+        Handles.NONE -> emptyList()
+        Handles.CARET -> if (editable && engine.selection[1] == 0) listOf(2) else emptyList()
+        Handles.SELECTION -> if (engine.selection[1] > 0) listOf(0, 1) else emptyList()
+    }
+
+    private fun drawHandles(canvas: Canvas) {
+        for (k in visibleHandles()) {
+            val (d, b) = handleBounds(k) ?: continue
+            d.bounds = b
+            d.draw(canvas)
+        }
+    }
+
+    /** A touch on a handle drags it (the selection's end, or the caret); true when taken. */
+    private fun handleTouch(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                val slop = 12 * density
+                val k = visibleHandles().firstOrNull { k ->
+                    handleBounds(k)?.second?.let { r -> e.x >= r.left - slop && e.x <= r.right + slop && e.y >= r.top - slop && e.y <= r.bottom + slop } == true
+                } ?: return false
+                val (x, bottom, top) = handleAnchor(k) ?: return false
+                dragging = k
+                // Aim at the middle of the line above the handle, wherever the finger took it.
+                grabDx = e.x - x
+                grabDy = e.y - (top + bottom) / 2f
+                removeCallbacks(hideCaretHandle)
+                actionMode?.finish()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (dragging < 0) return false
+                val px = e.x - grabDx
+                val py = e.y - grabDy
+                // Near the top or bottom edge: the page follows.
+                val edge = 32 * density
+                if (py < edge) scrollToY(scrollTop - 8f) else if (py > height - edge) scrollToY(scrollTop + 8f)
+                val at = engine.indexAt(px / density, py / density + scrollTop)
+                val s = engine.selection
+                when (dragging) {
+                    2 -> engine.select(at)
+                    0 -> {
+                        val end = s[0] + s[1]
+                        if (at < end) engine.select(at, end - at) else if (at > end) { engine.select(end, at - end); dragging = 1 }
+                    }
+                    1 -> {
+                        val start = s[0]
+                        if (at > start) engine.select(start, at - start) else if (at < start) { engine.select(at, start - at); dragging = 0 }
+                    }
+                }
+                afterChange(scroll = false)
+                magnifier.show(px.coerceIn(0f, width.toFloat()), py.coerceIn(0f, height.toFloat()))
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (dragging < 0) return false
+                dragging = -1
+                magnifier.dismiss()
+                if (engine.selection[1] > 0) {
+                    showHandles(Handles.SELECTION)
+                    startSelectionMenu()
+                } else {
+                    showHandles(Handles.CARET)
+                }
+                return true
+            }
+        }
+        return dragging >= 0
     }
 
     /** A tap at document point (x, y): opens a link, or puts the caret there. */
@@ -276,13 +418,17 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
             imm()?.showSoftInput(this, 0)
         }
         afterChange(scroll = false)
+        showHandles(if (editable) Handles.CARET else Handles.NONE)
     }
 
     private fun selectWord(x: Float, y: Float) {
         engine.pointer(true, x, y, clicks = 2)
         if (editable) requestFocus()
         afterChange(scroll = false)
-        if (engine.selection[1] > 0) startSelectionMenu()
+        if (engine.selection[1] > 0) {
+            showHandles(Handles.SELECTION)
+            startSelectionMenu()
+        }
     }
 
     private fun openUrl(url: String) {
@@ -443,6 +589,8 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
         val rev = engine.revision
         if (rev != lastRevision) {
             lastRevision = rev
+            // Typing hides the handles (as in Android's text fields).
+            if (dragging < 0) handles = Handles.NONE
             if (serveImages()) engine.layout(laidWidth)
             onTextChange?.invoke(engine.source)
         }
