@@ -84,3 +84,70 @@ after:
 ---
 title: a
 ---‸
+
+=== 值里回车：到下一项的值（就地改值，面板不切成源码）
+ref: UniReader 原属性栏：点值直接改那一项
+before:
+---
+title: a‸
+author: b
+---
+keys: <Enter>
+after:
+---
+title: a
+author: b‸
+---
+
+=== 最后一项的值里回车：离开面板，到正文
+before:
+---
+title: a‸
+---
+
+正文
+keys: <Enter>
+after:
+---
+title: a
+---
+
+‸正文
+
+=== 值的开头退格：不动（否则值会粘到键上）
+before:
+---
+title: ‸a
+---
+keys: <BS>
+after:
+---
+title: ‸a
+---
+
+=== Tab / Shift-Tab：在各项的值之间走
+before:
+---
+a: 1‸
+b: 2
+c: 3
+---
+keys: <Tab><Tab><S-Tab>
+after:
+---
+a: 1
+b: 2‸
+c: 3
+---
+
+=== 值里粘贴多行：换成空格，仍是一行
+options: auto_pair=off
+before:
+---
+title: a‸
+---
+keys: <Paste:x\ny>
+after:
+---
+title: ax y‸
+---

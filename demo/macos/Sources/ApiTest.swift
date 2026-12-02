@@ -117,6 +117,20 @@ enum ApiTest {
         check(opened == "https://example.com", "read-only editor: a plain click opens a link")
         engine.setEditable(true)
 
+        // Properties panel: collapsed state, the empty bar's add, typing a value in place.
+        view.showsEmptyPropertiesBar = true
+        view.setText("# 笔记\n")
+        let barHeight = view.frame.height
+        check(engine.addProperty() && view.text.hasPrefix("---\n\n---\n"), "addProperty makes a front matter block (\(view.text.debugDescription))")
+        view.engineDidChange()
+        view.insertText("title: a", replacementRange: NSRange(location: NSNotFound, length: 0))
+        check(view.text.hasPrefix("---\ntitle: a\n---"), "typing the new property")
+        view.propertiesCollapsed = true
+        check(engine.propertiesCollapsed, "propertiesCollapsed")
+        view.propertiesCollapsed = false
+        view.showsEmptyPropertiesBar = false
+        _ = barHeight
+
         engine.setPage(top: 24, left: 24, bottom: 24, right: 24, maxWidth: 300)
         view.refresh()
         check(abs(engine.contentX - (24 + (640 - 48 - 300) / 2)) < 1, "page margins and centred column (x \(engine.contentX))")

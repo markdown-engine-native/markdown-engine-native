@@ -62,6 +62,9 @@ enum Snapshot {
             ?? Bundle.main.resourceURL
         let customs = MDCustomBlocks(engine: engine)
         customs.register("swatch", SwatchProvider())
+        engine.propertiesCollapsed = args.contains("--collapsed")
+        engine.setShowsEmptyPropertiesBar(args.contains("--properties-bar"))
+        engine.setPropertiesLabel(MDStrings.localize("Properties"))
         engine.setText(text, repeating: repeatN)
         _ = engine.layout(width: width)
         images.serve()

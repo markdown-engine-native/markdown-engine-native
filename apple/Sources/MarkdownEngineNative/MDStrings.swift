@@ -12,6 +12,7 @@ public enum MDStrings {
 
     /// Every key the views use, with its Simplified Chinese text.
     public static let zhHans: [String: String] = [
+        "Properties": "属性",
         "No Guesses Found": "没有拼写建议",
         "Ignore Spelling": "忽略拼写",
         "Learn Spelling": "记住拼写",

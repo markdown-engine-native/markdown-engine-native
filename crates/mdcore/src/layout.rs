@@ -88,6 +88,8 @@ pub enum TargetKind {
     Line,
     /// A task checkbox; `src` is the `[ ]` box.
     Checkbox,
+    /// A properties panel button (`properties::button`).
+    Button(u32),
 }
 
 pub struct Target {
@@ -316,6 +318,15 @@ pub struct Engine {
     theme_values: Vec<(u32, f32)>,
     /// Host highlights drawn under the text: (source range, colour).
     pub underlays: Vec<(R, u32)>,
+    /// Properties panel (front matter): collapsed to its header (the host keeps the state).
+    pub properties_collapsed: bool,
+    /// The panel header's text (the host's language).
+    pub properties_label: String,
+    /// Show an empty properties bar with an add button on documents without front matter.
+    pub properties_bar: bool,
+    /// That bar after the last layout: height, items and buttons (relative to the text column top).
+    pub(crate) bar: Option<(f32, Vec<Item>, Vec<Target>)>,
+    pub(crate) bar_y: f32,
 }
 
 /// Page geometry (points). A negative value means automatic: left / right 6 % of the width
@@ -376,6 +387,11 @@ impl Engine {
             theme_colors: Vec::new(),
             theme_values: Vec::new(),
             underlays: Vec::new(),
+            properties_collapsed: false,
+            properties_label: "Properties".to_string(),
+            properties_bar: false,
+            bar: None,
+            bar_y: 0.0,
         };
         e.stats.init_ms = ms(t0);
         e
@@ -503,6 +519,18 @@ impl Engine {
         let blocks = std::mem::take(&mut self.doc.blocks);
         let n = blocks.len();
         let mut y = if pg.top >= 0.0 { pg.top } else { base * 1.6 };
+        // The empty properties bar (no front matter yet): its add button makes one.
+        self.bar = None;
+        if self.properties_bar && self.editable && !matches!(self.doc.blocks.first().map(|b| &b.kind), Some(BlockKind::FrontMatter { .. })) {
+            let mut lx = Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: 0, rv: Reveal { caret: None, markers: false } };
+            let ctx = Ctx { color: self.theme.text, depth: 0 };
+            let h = self.properties_header(0.0, 0.0, content_w, ctx, true, true, false, &mut lx);
+            let h = h + base * 0.7 * 2.0;
+            lx.items.insert(0, Item::Rect { x: 0.0, y: 0.0, w: content_w, h, color: self.theme.code_block_bg, radius: 6.0 });
+            self.bar_y = y;
+            self.bar = Some((h, lx.items, lx.targets));
+            y += h + base * 0.85;
+        }
         let mut placed = Vec::with_capacity(n);
         let mut live = HashSet::with_capacity(n);
         for (k, b) in blocks.iter().enumerate() {
@@ -520,7 +548,10 @@ impl Engine {
                     content_w.to_bits().hash(&mut h);
                     self.theme_version.hash(&mut h);
                     self.customs.version.hash(&mut h);
-                    reveal_sig(b, rv).hash(&mut h);
+                    reveal_sig(&text, b, rv, self.properties_collapsed).hash(&mut h);
+                    if matches!(b.kind, BlockKind::FrontMatter { .. }) {
+                        (self.properties_collapsed, self.editable, &self.properties_label).hash(&mut h);
+                    }
                     h.finish()
                 };
                 live.insert(key);
@@ -608,6 +639,13 @@ impl Engine {
         let t0 = Instant::now();
         self.paint_buf.clear();
         let start = self.placed.partition_point(|p| p.y + p.block.height < y0);
+        if let Some((h, items, _)) = &self.bar {
+            if self.bar_y < y1 && self.bar_y + h > y0 {
+                for it in items {
+                    self.paint_buf.push(it, self.content_x, self.bar_y);
+                }
+            }
+        }
         // Host highlights under the text (marked passages in a read-only view).
         if !self.underlays.is_empty() {
             for (r, color) in self.underlays.clone() {
@@ -1198,16 +1236,22 @@ impl Engine {
     /// properties panel, one row per key (Obsidian). Clicking the panel puts the caret in it.
     #[allow(clippy::too_many_arguments)]
     fn front_matter(&mut self, src: &str, b: &Block, open: &R, body: &[R], close: &R, x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        use crate::properties::button;
         let base = self.theme.base_size;
-        let rows = if lx.rv.at(&b.range) { Vec::new() } else { yaml_rows(src, body) };
-        if rows.is_empty() {
+        let rows = crate::properties::rows(src, body);
+        let collapsed = self.properties_collapsed;
+        // A caret in a value edits it in the panel; anywhere else in the block opens the YAML.
+        let in_value = lx.rv.caret.is_some_and(|c| !collapsed && rows.iter().any(|r| r.value_src.as_ref().is_some_and(|v| v.start <= c && c <= v.end)));
+        if lx.rv.at(&b.range) && !in_value {
             let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
             let mut lines = vec![(open.clone(), true)];
             lines.extend(body.iter().map(|l| (l.clone(), false)));
             lines.push((close.clone(), true));
             return self.source_box(src, &lines, "yaml", open.end, &st, base * 0.9, x, y, w, lx);
         }
-        let (pad, gap, row_gap) = (base * 0.75, base * 1.2, base * 0.35);
+        let editable = self.editable;
+        let (pad, gap, row_gap) = (base * 0.7, base * 1.2, base * 0.35);
+        let icon = base * 0.62;
         let key_st = ParaStyle { size: base * 0.88, color: self.theme.muted, bold: false, mono: false, line_height: 1.45, align: Align::None };
         let val_st = ParaStyle { color: ctx.color, ..key_st };
         let flat = |t: &str| {
@@ -1215,26 +1259,107 @@ impl Engine {
             f.atomic(if t.is_empty() { " " } else { t }, 0..0, SpanState::default());
             f
         };
-        let mut key_w: f32 = 0.0;
-        for (k, _) in &rows {
-            key_w = key_w.max(self.flat_widths(flat(k), &key_st, lx).max);
-        }
-        let key_w = key_w.min((w - 2.0 * pad) * 0.35);
-        let val_w = (w - 2.0 * pad - key_w - gap).max(40.0);
         let mark = lx.items.len();
         let mut cy = y + pad;
-        let mut first = None;
-        for (k, v) in &rows {
-            let rk = self.place(flat(k), &key_st, key_w, x + pad, cy, lx, false);
-            let rv = self.place(flat(v), &val_st, val_w, x + pad + key_w + gap, cy, lx, false);
-            first.get_or_insert(cy + rv.first_baseline);
-            cy += rk.height.max(rv.height) + row_gap;
+        cy += self.properties_header(x + pad, cy, w - 2.0 * pad, ctx, editable, false, collapsed, lx);
+        let mut first = Some(y + pad + base);
+        if !collapsed && !rows.is_empty() {
+            cy += row_gap * 1.5;
+            lx.items.push(Item::Rect { x: x + pad, y: cy - row_gap * 0.75, w: w - 2.0 * pad, h: 1.0, color: self.theme.rule, radius: 0.0 });
+            let mut key_w: f32 = 0.0;
+            for r in &rows {
+                key_w = key_w.max(self.flat_widths(flat(&r.key), &key_st, lx).max);
+            }
+            let key_w = key_w.min((w - 2.0 * pad) * 0.35);
+            let del_w = if editable { icon + gap * 0.5 } else { 0.0 };
+            let val_w = (w - 2.0 * pad - key_w - gap - del_w).max(40.0);
+            let vx = x + pad + key_w + gap;
+            for (i, r) in rows.iter().enumerate() {
+                let rk = self.place(flat(&r.key), &key_st, key_w, x + pad, cy, lx, false);
+                // Single-line values are edited right here: their text maps to the source.
+                let rv = match (&r.value_src, editable) {
+                    (Some(v), true) => {
+                        let mut f = Flat::default();
+                        f.src(src, v.clone(), SpanState::default());
+                        f.placeholder(v.start);
+                        self.place(f, &val_st, val_w, vx, cy, lx, true)
+                    }
+                    _ => self.place(flat(&r.value), &val_st, val_w, vx, cy, lx, false),
+                };
+                let row_h = rk.height.max(rv.height);
+                // The key opens the YAML at this row.
+                lx.targets.push(Target { src: lx.rel(&(r.lines.start..r.lines.start)), x: x + pad, y: cy, w: key_w + gap * 0.5, h: row_h, kind: TargetKind::Line });
+                if editable {
+                    let (bx, by) = (x + w - pad - icon, cy + (row_h - icon) / 2.0);
+                    let k = icon * 0.3;
+                    for (x0, y0, x1, y1) in [(bx + k, by + k, bx + icon - k, by + icon - k), (bx + icon - k, by + k, bx + k, by + icon - k)] {
+                        lx.items.push(Item::Line { x0, y0, x1, y1, color: self.theme.muted, width: 1.3 });
+                    }
+                    lx.targets.push(Target { src: 0..0, x: bx - 4.0, y: by - 4.0, w: icon + 8.0, h: icon + 8.0, kind: TargetKind::Button(button::DELETE + i as u32) });
+                }
+                cy += row_h + row_gap;
+            }
+            cy -= row_gap;
+            first = rows.first().map(|_| y + pad + base);
         }
-        let h = cy - row_gap + pad - y;
+        let h = cy + pad - y;
         lx.items.insert(mark, Item::Rect { x, y, w, h, color: self.theme.code_block_bg, radius: 6.0 });
+        // Elsewhere on the panel: the YAML at its first line.
         let at = body.first().map_or(close.start, |l| l.start);
         lx.targets.push(Target { src: lx.rel(&(at..at)), x, y, w, h, kind: TargetKind::Line });
         (h, first)
+    }
+
+    /// The panel's header row: disclosure triangle (unless `no_toggle`), label, add button (when
+    /// `editable`). Returns its height.
+    #[allow(clippy::too_many_arguments)]
+    fn properties_header(&mut self, x: f32, y: f32, w: f32, ctx: Ctx, editable: bool, no_toggle: bool, collapsed: bool, lx: &mut Lx) -> f32 {
+        use crate::properties::button;
+        let base = self.theme.base_size;
+        let icon = base * 0.62;
+        let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: true, mono: false, line_height: 1.45, align: Align::None };
+        let mut f = Flat::default();
+        let label = self.properties_label.clone();
+        f.atomic(&label, 0..0, SpanState::default());
+        let (pad_x, pad_y) = if no_toggle { (base * 0.7, base * 0.7) } else { (0.0, 0.0) };
+        let lx0 = x + pad_x + if no_toggle { 0.0 } else { icon + base * 0.4 };
+        let r = self.place(f, &st, (w - 2.0 * pad_x - icon * 3.0).max(40.0), lx0, y + pad_y, lx, false);
+        let mid = y + pad_y + r.height / 2.0;
+        let muted = self.theme.muted;
+        if !no_toggle {
+            let (tx, ty, s) = (x, mid - icon / 2.0, icon);
+            let ops = if collapsed {
+                vec![PathOp::Move(tx + s * 0.25, ty + s * 0.1), PathOp::Line(tx + s * 0.85, ty + s * 0.5), PathOp::Line(tx + s * 0.25, ty + s * 0.9), PathOp::Close]
+            } else {
+                vec![PathOp::Move(tx + s * 0.1, ty + s * 0.25), PathOp::Line(tx + s * 0.9, ty + s * 0.25), PathOp::Line(tx + s * 0.5, ty + s * 0.85), PathOp::Close]
+            };
+            lx.items.push(Item::Path { ops, color: muted, fill: true, width: 0.0 });
+            lx.targets.push(Target { src: 0..0, x: x - 4.0, y: y - 4.0, w: (lx0 - x) + r.height * 4.0, h: r.height + 8.0, kind: TargetKind::Button(button::TOGGLE) });
+        }
+        if editable {
+            let (bx, by) = (x + w - pad_x - icon, mid - icon / 2.0);
+            lx.items.push(Item::Rect { x: bx, y: by + icon / 2.0 - 0.65, w: icon, h: 1.3, color: muted, radius: 0.0 });
+            lx.items.push(Item::Rect { x: bx + icon / 2.0 - 0.65, y: by, w: 1.3, h: icon, color: muted, radius: 0.0 });
+            lx.targets.push(Target { src: 0..0, x: bx - 6.0, y: by - 6.0, w: icon + 12.0, h: icon + 12.0, kind: TargetKind::Button(button::ADD) });
+        }
+        r.height
+    }
+
+    /// The panel button at document point (x, y), if any.
+    pub(crate) fn button_at(&self, x: f32, y: f32) -> Option<u32> {
+        let px = x - self.content_x;
+        let hit = |t: &Target, py: f32| match t.kind {
+            TargetKind::Button(code) if px >= t.x && px <= t.x + t.w && py >= t.y && py <= t.y + t.h => Some(code),
+            _ => None,
+        };
+        if let Some((_, _, targets)) = &self.bar {
+            if let Some(c) = targets.iter().find_map(|t| hit(t, y - self.bar_y)) {
+                return Some(c);
+            }
+        }
+        let i = self.placed.partition_point(|b| b.y + b.block.height < y);
+        let p = self.placed.get(i)?;
+        p.block.targets.iter().find_map(|t| hit(t, y - p.y))
     }
 
     // -----------------------------------------------------------------------
@@ -1938,47 +2063,6 @@ fn no_line_start(c: char) -> bool {
     )
 }
 
-/// Front matter as (key, value) rows: `key: value`, list items under a key joined with commas,
-/// `[a, b]` flow lists, quotes removed. Comments and blank lines are skipped.
-fn yaml_rows(src: &str, body: &[R]) -> Vec<(String, String)> {
-    fn clean(v: &str) -> String {
-        let v = v.trim();
-        let unquote = |s: &str| -> String {
-            let s = s.trim();
-            let q = s.len() >= 2 && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')));
-            if q { s[1..s.len() - 1].to_string() } else { s.to_string() }
-        };
-        match v.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
-            Some(items) => items.split(',').map(unquote).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "),
-            None => unquote(v),
-        }
-    }
-    let mut rows: Vec<(String, String)> = Vec::new();
-    for l in body {
-        let t = &src[l.clone()];
-        let tt = t.trim();
-        if tt.is_empty() || tt.starts_with('#') {
-            continue;
-        }
-        let item = tt.strip_prefix("- ").or((tt == "-").then_some(""));
-        if t.starts_with([' ', '\t']) || item.is_some() {
-            if let Some(last) = rows.last_mut() {
-                let piece = item.map_or_else(|| tt.to_string(), clean);
-                if !last.1.is_empty() {
-                    last.1.push_str(if item.is_some() { ", " } else { " " });
-                }
-                last.1.push_str(&piece);
-                continue;
-            }
-        }
-        match tt.split_once(':') {
-            Some((k, v)) => rows.push((k.trim().to_string(), clean(v))),
-            None => rows.push((String::new(), tt.to_string())),
-        }
-    }
-    rows
-}
-
 /// Blank lines. Between two blocks (`edge` false) the first one is only the ordinary paragraph
 /// gap and not a caret stop; every further one is a full line the caret can sit on. At the
 /// start / end of a container every blank line is such a line.
@@ -2012,10 +2096,16 @@ fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f
 
 /// Hash of what is revealed in `b` for the caret; 0 when nothing is (so the cache is shared
 /// with the caret-less layout).
-fn reveal_sig(b: &Block, rv: Reveal) -> u64 {
+fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
     let Some(c) = rv.caret else { return 0 };
     if c < b.range.start || c > b.range.end {
         return 0;
+    }
+    // Editing a property value in the panel looks like the caret-less panel.
+    if let BlockKind::FrontMatter { body, .. } = &b.kind {
+        if !collapsed && crate::properties::rows(src, body).iter().any(|r| r.value_src.as_ref().is_some_and(|v| v.start <= c && c <= v.end)) {
+            return 0;
+        }
     }
     let base = b.range.start;
     let mut h = DefaultHasher::new();
@@ -2437,7 +2527,8 @@ mod tests {
         assert_eq!(e.ed.focus, src.find("# H").unwrap());
         let panel_h = e.layout(640.0);
         let BlockKind::FrontMatter { body, .. } = &e.doc.blocks[0].kind else { panic!() };
-        assert_eq!(yaml_rows(src, body), [("title".to_string(), "笔记".to_string()), ("tags".to_string(), "a, b".to_string())]);
+        let rows = crate::properties::rows(src, body);
+        assert_eq!(rows.iter().map(|r| (r.key.as_str(), r.value.as_str())).collect::<Vec<_>>(), [("title", "笔记"), ("tags", "a, b")]);
         let at = src.find("title").unwrap();
         e.set_selection(at, at);
         assert!(e.doc_height() > panel_h, "source (4 lines) is taller than the 2-row panel");

@@ -1301,3 +1301,62 @@ mod tests {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// Properties panel (YAML front matter; see properties.rs)
+// ---------------------------------------------------------------------------
+
+/// Collapse the panel to its header (the host keeps this state, e.g. one for all notes).
+/// Takes effect at the next md_layout.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_properties_set_collapsed(e: *mut Engine, collapsed: bool) {
+    guard(move || {
+        unsafe { &mut *e }.properties_collapsed = collapsed;
+    })
+}
+
+/// Whether the panel is collapsed (it changes when its triangle is clicked).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_properties_collapsed(e: *const Engine) -> bool {
+    guard(move || unsafe { &*e }.properties_collapsed)
+}
+
+/// The panel header's text, in the host's language (default "Properties").
+///
+/// # Safety
+/// `e` valid; `utf8` readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_properties_set_label(e: *mut Engine, utf8: *const u8, len: usize) {
+    guard(move || {
+        let label = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        unsafe { &mut *e }.properties_label = label;
+    })
+}
+
+/// Show an empty properties bar with an add button at the top of editable documents that have
+/// no front matter (clicking it creates the `---` block). Takes effect at the next md_layout.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_properties_set_bar(e: *mut Engine, show: bool) {
+    guard(move || {
+        unsafe { &mut *e }.properties_bar = show;
+    })
+}
+
+/// Adds a property (a new line in the front matter, or a new front matter block) and puts the
+/// caret there, as the panel's add button does. False in a read-only engine.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_properties_add(e: *mut Engine) -> bool {
+    guard(move || unsafe { &mut *e }.add_property())
+}

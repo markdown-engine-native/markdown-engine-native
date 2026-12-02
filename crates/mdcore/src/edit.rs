@@ -568,6 +568,10 @@ impl Engine {
             return;
         }
         let (lo, hi) = self.ed.range();
+        // At the start of a property value edited in the panel: would join it to its key.
+        if lo == hi && self.property_value_at(lo).is_some_and(|(_, v)| v.start == lo) {
+            return;
+        }
         if lo != hi {
             return self.replace(lo..hi, "", lo, false);
         }
@@ -613,6 +617,9 @@ impl Engine {
             return;
         }
         let (lo, hi) = self.ed.range();
+        if lo == hi && self.property_value_at(lo).is_some_and(|(_, v)| v.end == lo) {
+            return;
+        }
         if lo != hi {
             return self.replace(lo..hi, "", lo, false);
         }
@@ -639,6 +646,10 @@ impl Engine {
             return;
         }
         let (lo, hi) = self.ed.range();
+        // Enter in a property value: on to the next value, or out of the panel after the last.
+        if let Some((i, _)) = self.property_value_at(lo) {
+            return self.next_property_value(i, false);
+        }
         if let Some(t) = self.table_at(lo) {
             return self.table_move(t, 0, true);
         }
@@ -1206,6 +1217,9 @@ impl Engine {
             return;
         }
         let (lo, _) = self.ed.range();
+        if let Some((i, _)) = self.property_value_at(lo) {
+            return self.next_property_value(i, back);
+        }
         if let Some(t) = self.table_at(lo) {
             return self.table_move(t, if back { -1 } else { 1 }, false);
         }
@@ -1242,6 +1256,20 @@ impl Engine {
             let ins = if self.in_front_matter(lo) { "  " } else { "\t" };
             self.replace(lo..hi, ins, lo + ins.len(), false);
         }
+    }
+
+    /// From property value `i`: the next (or previous) value edited in the panel; past the last,
+    /// out of the panel to the text after it.
+    fn next_property_value(&mut self, i: usize, back: bool) {
+        let Some((block, _, _, rows)) = self.front_matter_rows() else { return };
+        let editable: Vec<(usize, Range<usize>)> = rows.iter().enumerate().filter_map(|(k, r)| r.value_src.clone().map(|v| (k, v))).collect();
+        let next = if back { editable.iter().rev().find(|(k, _)| *k < i) } else { editable.iter().find(|(k, _)| *k > i) };
+        let p = match next {
+            Some((_, v)) => v.end,
+            None if back => return,
+            None => self.snap((block.end + 1).min(self.text.len()), 1),
+        };
+        self.set_selection(p, p);
     }
 
     fn in_front_matter(&self, p: usize) -> bool {
@@ -1308,6 +1336,13 @@ impl Engine {
     // -----------------------------------------------------------------------
 
     pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
+        // Properties panel buttons (collapse, add, delete).
+        if let Some(code) = self.button_at(x, y) {
+            if clicks == 1 && !shift {
+                self.properties_button(code);
+            }
+            return;
+        }
         let (p, affinity, checkbox) = self.hit(x, y);
         if let Some(bx) = checkbox {
             if clicks == 1 && !shift && self.editable {
@@ -1437,6 +1472,8 @@ impl Engine {
             return;
         }
         let s = s.replace("\r\n", "\n").replace('\r', "\n");
+        // A property value is one line: pasted line breaks become spaces.
+        let s = if s.len() > 1 && s.contains('\n') && self.property_value_at(self.ed.range().0).is_some() { s.replace('\n', " ") } else { s };
         if let Some(m) = self.ed.marked.take() {
             let target = repl.map(|(a, l)| self.u16_range(a, l)).unwrap_or(m);
             let (at, orig, sel_before) = self.ed.compose.take().unwrap_or((target.start, String::new(), (self.ed.anchor, self.ed.focus)));

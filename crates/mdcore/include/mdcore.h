@@ -280,6 +280,17 @@ bool md_custom_replace_source(MdEngine *e, uint32_t id, const uint8_t *utf8, siz
 typedef struct { uint32_t start, len, color; } MdHighlight;
 void md_set_highlights(MdEngine *e, const MdHighlight *ranges, size_t count);
 
+// Properties panel (YAML front matter). A header row (disclosure triangle, label, add button) and one row
+// per key (a delete button each); single-line values are edited right in the panel, anything else opens the
+// YAML. Read-only engines only collapse / expand. md_properties_collapsed changes when the triangle is
+// clicked: keep it and set it on other documents. md_properties_set_bar: an empty bar with an add button
+// on editable documents without front matter.
+void md_properties_set_collapsed(MdEngine *e, bool collapsed);
+bool md_properties_collapsed(const MdEngine *e);
+void md_properties_set_label(MdEngine *e, const uint8_t *utf8, size_t len);
+void md_properties_set_bar(MdEngine *e, bool show);
+bool md_properties_add(MdEngine *e);
+
 #ifdef __cplusplus
 }
 #endif

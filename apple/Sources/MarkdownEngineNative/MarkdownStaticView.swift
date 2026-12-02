@@ -26,8 +26,10 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     }
     /// Light / dark changed: set colours resolved for the new appearance, then `refresh()`.
     public var onAppearanceChange: ((MarkdownStaticView) -> Void)?
-    /// The height changed by itself (a web image arrived): resize the row.
+    /// The height changed by itself (a web image arrived, the properties panel was collapsed): resize the row.
     public var onHeightChange: ((CGFloat) -> Void)?
+    /// The user collapsed / expanded the properties panel.
+    public var onPropertiesCollapsedChange: ((Bool) -> Void)?
     /// Fill the background with the theme's colour (off: transparent, for bubbles with their own).
     public var drawsBackground = false { didSet { needsDisplay = true } }
 
@@ -42,6 +44,7 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         super.init(frame: .zero)
         engine.setEditable(false, revealMarkers: false)
         engine.setPage(top: 0, left: 0, bottom: 0, right: 0, maxWidth: 0)
+        engine.setPropertiesLabel(MDL("Properties"))
     }
 
     @available(*, unavailable)
@@ -181,8 +184,13 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
             MarkdownEditorView.open(link, handler: onLinkClick)
             return
         }
+        let collapsed = engine.propertiesCollapsed
         engine.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
         needsDisplay = true
+        if engine.propertiesCollapsed != collapsed {
+            hostAnswered()
+            onPropertiesCollapsedChange?(engine.propertiesCollapsed)
+        }
     }
 
     public override func mouseDragged(with event: NSEvent) {

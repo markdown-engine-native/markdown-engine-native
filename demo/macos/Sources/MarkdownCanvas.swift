@@ -11,6 +11,7 @@ struct MarkdownCanvas: NSViewRepresentable {
         doc.images = model.images
         doc.customBlocks = model.customBlocks
         doc.placeholder = L("Start writing…")
+        doc.showsEmptyPropertiesBar = true
         doc.resolveWiki = { [weak model] target in model?.resolveWiki(target) ?? MDWikiInfo() }
         doc.onLinkClick = { [weak model] link in model?.openLink(link) ?? false }
         doc.onLayout = { [weak model] in model?.refreshStats() }

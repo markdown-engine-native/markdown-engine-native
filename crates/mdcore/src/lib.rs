@@ -16,6 +16,7 @@ pub mod math;
 pub mod outline;
 pub mod paint;
 pub mod parse;
+pub mod properties;
 pub mod sample;
 pub mod testkit;
 pub mod text;

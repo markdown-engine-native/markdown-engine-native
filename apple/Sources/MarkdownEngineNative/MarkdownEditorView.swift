@@ -93,6 +93,25 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     public var menuCustomizer: ((NSMenu, MDMenuContext) -> NSMenu?)?
     /// Light / dark changed: set colours resolved for the new appearance, then `refresh()`.
     public var onAppearanceChange: ((MarkdownEditorView) -> Void)?
+    /// The user collapsed / expanded the properties panel (keep it; set `propertiesCollapsed` on other documents).
+    public var onPropertiesCollapsedChange: ((Bool) -> Void)?
+
+    /// The properties panel shows only its header.
+    public var propertiesCollapsed: Bool {
+        get { engine.propertiesCollapsed }
+        set {
+            engine.propertiesCollapsed = newValue
+            refresh()
+        }
+    }
+
+    /// On documents without front matter: an empty properties bar with an add button.
+    public var showsEmptyPropertiesBar = false {
+        didSet {
+            engine.setShowsEmptyPropertiesBar(showsEmptyPropertiesBar)
+            refresh()
+        }
+    }
 
     /// Drawn while the document is empty.
     public var placeholder: String? { didSet { needsDisplay = true } }
@@ -133,6 +152,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         wantsLayer = true
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         engine.setEditable(true)
+        engine.setPropertiesLabel(MDL("Properties"))
     }
 
     @available(*, unavailable)
@@ -651,8 +671,12 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             MarkdownEditorView.open(link, handler: onLinkClick)
             return
         }
+        let collapsed = engine.propertiesCollapsed
         engine.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
         engineDidChange()
+        if engine.propertiesCollapsed != collapsed {
+            onPropertiesCollapsedChange?(engine.propertiesCollapsed)
+        }
     }
 
     static func open(_ link: MDEngine.Link, handler: ((MDEngine.Link) -> Bool)?) {

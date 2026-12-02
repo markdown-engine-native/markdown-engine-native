@@ -480,6 +480,26 @@ public final class MDEngine {
     /// Whether markers are revealed at the caret (kept for `setEditable(_:)`).
     public private(set) var revealMarkers = true
 
+    // MARK: Properties panel
+
+    /// Collapsed to its header (changes when the user clicks the triangle).
+    public var propertiesCollapsed: Bool {
+        get { md_properties_collapsed(raw) }
+        set { md_properties_set_collapsed(raw, newValue) }
+    }
+
+    /// The panel header's text.
+    public func setPropertiesLabel(_ label: String) {
+        var l = label
+        l.withUTF8 { md_properties_set_label(raw, $0.baseAddress, $0.count) }
+    }
+
+    /// An empty bar with an add button on editable documents without front matter.
+    public func setShowsEmptyPropertiesBar(_ show: Bool) { md_properties_set_bar(raw, show) }
+
+    /// Adds a property and puts the caret there (as the add button does).
+    @discardableResult public func addProperty() -> Bool { md_properties_add(raw) }
+
     // MARK: Engine-free tools
 
     /// nil when RaTeX can lay out `tex` (without `$`), else its error message.
