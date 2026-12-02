@@ -262,6 +262,11 @@ public final class MDEngine {
 
     public func embedReset() { md_embed_reset(raw) }
 
+    /// Rewrites lists whose first item is indented with tabs (from another editor; Markdown shows
+    /// them as plain `- item` lines) with standard indentation, as one undoable change. False when
+    /// there is none. The editor view does it on `setText` with `formatsListIndentation`.
+    @discardableResult public func formatLists() -> Bool { md_format_lists(raw) }
+
     /// Scrolls the table wider than the text column under `point` sideways by `dx` points
     /// (positive shows more of its right side). False when there is none there or it is already
     /// at that end. The views call it for horizontal wheel / trackpad movement.

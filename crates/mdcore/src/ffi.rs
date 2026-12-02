@@ -1245,6 +1245,17 @@ pub unsafe extern "C" fn md_embed_set(e: *mut Engine, id: u32, found: bool, utf8
     })
 }
 
+/// Rewrites lists whose first item is indented four columns or more (tabs from another editor;
+/// Markdown shows them as plain `- item` lines) with standard indentation, as one undoable change.
+/// False when there is none or the engine is read-only.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_format_lists(e: *mut Engine) -> bool {
+    guard(move || unsafe { &mut *e }.format_lists())
+}
+
 /// Scrolls the table wider than the text column under document point (x, y) — its scroll bar
 /// included — sideways by `dx` points (positive shows more of its right side) and lays out again.
 /// False when there is no such table there or it is already at that end (pass the movement on).

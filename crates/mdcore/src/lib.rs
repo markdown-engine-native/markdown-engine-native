@@ -16,6 +16,7 @@ pub mod html_in;
 pub mod image;
 pub mod layout;
 pub mod links;
+pub mod listfmt;
 pub mod math;
 pub mod outline;
 pub mod paint;

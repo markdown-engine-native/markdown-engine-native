@@ -25,6 +25,7 @@ enum ApiTest {
         pasting()
         customBlocks()
         wideTables()
+        tabIndentedLists()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -252,6 +253,26 @@ enum ApiTest {
         let wide = spaced.height(forWidth: 300)
         check(wide > narrow && spaced.markdown == mixed && spaced.engine.cjkLatinSpacing,
               "cjkLatinSpacing widens only the display (\(narrow) → \(wide))")
+    }
+
+    /// Lists indented with tabs from another editor: `setText` formats them when asked, and the
+    /// host hears the change.
+    private static func tabIndentedLists() {
+        let note = "### 权利\n\t- 政治权力\n          - 选举权\n    - 表达权\n\t- 人身权利\n"
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        _ = window(scroll)
+        var heard: String?
+        view.onTextChange = { heard = $0 }
+        view.setText(note)
+        check(engine.source == note && heard == nil, "without formatsListIndentation the text stays as written")
+        view.formatsListIndentation = true
+        view.setText(note)
+        let want = "### 权利\n- 政治权力\n  - 选举权\n  - 表达权\n- 人身权利\n"
+        check(engine.source == want && heard == want, "formatsListIndentation rewrites tab-indented lists and reports it (\(engine.source.debugDescription))")
+        check(engine.undo() && engine.source == note, "the formatting is undone in one step")
     }
 
     /// A table wider than the view scrolls sideways with a horizontal trackpad swipe over it.

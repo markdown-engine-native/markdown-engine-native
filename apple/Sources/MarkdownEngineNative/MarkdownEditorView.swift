@@ -237,6 +237,21 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     public func setText(_ text: String) {
         engine.setTextWithoutLayout(text)
         documentReplaced()
+        if formatsListIndentation {
+            formatListIndentation()
+        }
+    }
+
+    /// Lists whose first item is indented with tabs (written in another editor) are not lists in
+    /// Markdown. On: `setText` rewrites their indentation the standard way, as an undoable change
+    /// that `onTextChange` reports (so the host saves it). Off by default.
+    public var formatsListIndentation = false
+
+    /// Rewrites such lists now (see `formatsListIndentation`). False when there is none.
+    @discardableResult public func formatListIndentation() -> Bool {
+        guard engine.formatLists() else { return false }
+        engineDidChange(scroll: false)
+        return true
     }
 
     /// After the host replaced the document through the engine directly (`engine.setText`):

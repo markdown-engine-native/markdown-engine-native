@@ -276,6 +276,13 @@ void md_set_cjk_spacing(MdEngine *e, bool on);
 // md_mouse; moving the caret into a hidden part scrolls the table to show it.
 bool md_scroll_table(MdEngine *e, float x, float y, float dx);
 
+// Lists whose first item is indented 4 columns or more (written with tabs in another editor, tabs
+// and spaces often mixed) are not lists in Markdown: they show as "- item" lines. This rewrites them
+// with standard indentation (a child under its parent's text, as Tab writes it; nesting as the
+// previous editor read it: a tab counts as two spaces, deeper than the item above = its child) as
+// one undoable change. False when there is none or the engine is read-only.
+bool md_format_lists(MdEngine *e);
+
 // [[...]] links resolved by the host. After md_layout, md_wiki_next_request hands out each new target
 // ("name#heading", alias removed; returns id + 1, 0 = none); answer with md_wiki_set: exists (missing
 // targets are drawn grey), display text used when no alias is written (len 0 = as written), hover
