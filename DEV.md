@@ -57,11 +57,14 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 
 可编辑视图的宿主接口：`setText`（不算用户改动）、`onTextChange`（给出新全文）、`select(_:scrollToVisible:)`、`replace(_:with:)`（一步撤销）、
 `selectedRange()` / `selectedText`、`rects(for:)` / `screenRect(for:)`、`scrollTo(position:)`、`keyInterceptor`（按键先给宿主）、
-`menuCustomizer`（右键菜单再加工）、`onLinkClick`（⌘ 点链接）、`resolveWiki` + `reloadWiki()`、`onAppearanceChange`（深浅色变了，宿主重设颜色后 `refresh()`）、
+`menuCustomizer(menu, context)`（右键菜单再加工；`context` 带点中的位置、是否点在字上、点中的链接）、`onLinkClick`（⌘ 点链接）、`resolveWiki` + `reloadWiki()`、`onAppearanceChange`（深浅色变了，宿主重设颜色后 `refresh()`）、
 `placeholder`、`spellCheck`、`onFind`、`onSelectionChange`。
 
+可编辑视图在 `engine.setEditable(false)` 时按只读处理：不画光标、不启输入法，菜单只有拷贝和全选，⌘X / ⌘V / 撤销不响应，普通点击就打开链接。
+
 只读视图：`markdown`、`height(forWidth:)`、`onHeightChange`（网络图片到了）、`onLinkClick`（普通点击）、`menuCustomizer`、`resolveWiki`、
-`setHighlights`（文字底下的底色）、`clearSelection()`、`purgeCaches()`（滚出屏幕时）、`drawsBackground`、`onAppearanceChange`。页边默认 0。
+`setHighlights`（文字底下的底色）、`clearSelection()`、`purgeCaches()`（滚出屏幕时）、`drawsBackground`、`onAppearanceChange`、
+`acceptsMouse`（关掉后不接鼠标、不设指针，外面的卡片接管点击和拖动）。页边默认 0。`MDCustomBlockProvider` 和 `MDCustomBlocks` 在主线程上（`@MainActor`）。
 
 演示 App（`demo/macos`）就是用这个包写的，可以当例子看。
 

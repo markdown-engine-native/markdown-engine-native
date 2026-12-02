@@ -11,6 +11,7 @@ import MarkdownEngineNative
 ///
 /// Checks after every step that the caret has a rectangle; at the end the result (text and
 /// selection) and that undoing everything restores the original. Exit status 1 if any fails.
+@MainActor
 enum CaseRunner {
     enum Key {
         case enter, shiftEnter, tab, shiftTab, backspace, delete, wordBackspace

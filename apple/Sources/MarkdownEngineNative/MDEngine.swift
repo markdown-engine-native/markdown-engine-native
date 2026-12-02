@@ -52,8 +52,12 @@ public final class MDEngine {
 
     public func setEditable(_ editable: Bool, revealMarkers: Bool) {
         self.revealMarkers = revealMarkers
+        isEditable = editable
         md_set_editable(raw, editable, revealMarkers)
     }
+
+    /// Whether the text can be edited (false: read-only, selection and copy only).
+    public private(set) var isEditable = false
 
     /// Lays out the document at `width`; returns its height.
     @discardableResult public func layout(width: CGFloat) -> CGFloat {

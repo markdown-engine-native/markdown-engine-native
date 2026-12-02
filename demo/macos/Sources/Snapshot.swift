@@ -14,6 +14,7 @@ import UniformTypeIdentifiers
 ///
 /// Draws with exactly the same code path as the window (engine → PaintRenderer → Core Text),
 /// at 2× scale, then prints the engine's timings.
+@MainActor
 enum Snapshot {
     static func runIfRequested() -> Bool {
         let args = CommandLine.arguments

@@ -8,7 +8,7 @@ func L(_ key: String) -> String { NSLocalizedString(key, comment: "") }
 
 @main
 enum Launcher {
-    static func main() {
+    @MainActor static func main() {
         // `MdDemo --snapshot out.png …` renders offscreen and exits (no window, no screen capture).
         if Snapshot.runIfRequested() { return }
         MdDemoApp.main()

@@ -18,6 +18,7 @@ public struct MDCustomBlockContext {
 /// Draws one custom block language (```anim, ```grapher …; see crates/mdcore/src/custom.rs). The
 /// engine asks for the height at a width; editors place `makeView` over the reserved rectangle,
 /// read-only views draw `snapshot`. A new source (an edit) always comes with a new view.
+@MainActor
 public protocol MDCustomBlockProvider: AnyObject {
     func height(source: String, width: CGFloat) -> CGFloat
     /// The interactive view shown over the block in an editor. Clicks it does not handle reach the
@@ -37,6 +38,7 @@ public extension MDCustomBlockProvider {
 /// The host half of custom blocks: answers the engine's measurements, keeps one view per block
 /// inside an editor view (so they scroll with it) or draws snapshots in a read-only view.
 /// Main thread only.
+@MainActor
 public final class MDCustomBlocks {
     private let engine: MDEngine
     private var providers: [String: MDCustomBlockProvider] = [:]

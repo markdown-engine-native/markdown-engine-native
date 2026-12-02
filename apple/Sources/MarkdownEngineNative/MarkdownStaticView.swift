@@ -16,8 +16,14 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     public var resolveWiki: ((String) -> MDWikiInfo)?
     /// A link was clicked. Return true when handled; otherwise web addresses open in the browser.
     public var onLinkClick: ((MDEngine.Link) -> Bool)?
-    /// Gets the context menu the view built (Copy, Select All); return it changed, another, or nil.
-    public var menuCustomizer: ((NSMenu) -> NSMenu?)?
+    /// Gets the context menu the view built (Copy, Select All) and where the click was; return the
+    /// menu changed, another, or nil.
+    public var menuCustomizer: ((NSMenu, MDMenuContext) -> NSMenu?)?
+    /// Off: the view takes no mouse events and sets no pointer (a card around it handles clicks
+    /// and drags; open links yourself with `engine.link(at:)`).
+    public var acceptsMouse = true {
+        didSet { updateTrackingAreas() }
+    }
     /// Light / dark changed: set colours resolved for the new appearance, then `refresh()`.
     public var onAppearanceChange: ((MarkdownStaticView) -> Void)?
     /// The height changed by itself (a web image arrived): resize the row.
@@ -185,9 +191,14 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         needsDisplay = true
     }
 
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        acceptsMouse ? super.hitTest(point) : nil
+    }
+
     public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
+        guard acceptsMouse else { return }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInActiveApp, .inVisibleRect, .cursorUpdate],
                                        owner: self, userInfo: nil))
     }
@@ -220,6 +231,7 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     }
 
     public override func menu(for event: NSEvent) -> NSMenu? {
+        guard acceptsMouse else { return nil }
         window?.makeFirstResponder(self)
         let menu = NSMenu()
         menu.autoenablesItems = false
@@ -231,7 +243,7 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         all.target = self
         menu.addItem(all)
         guard let customize = menuCustomizer else { return menu }
-        return customize(menu)
+        return customize(menu, engine.menuContext(at: convert(event.locationInWindow, from: nil)))
     }
 
     /// Copies the selection as Markdown, plus HTML (tables paste as tables).

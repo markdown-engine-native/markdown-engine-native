@@ -22,6 +22,26 @@ public struct MDWikiInfo {
     }
 }
 
+/// Where a context menu was asked for (passed to `menuCustomizer`).
+public struct MDMenuContext {
+    /// The point in the view (= document) coordinates.
+    public let point: CGPoint
+    /// UTF-16 position of the text under the point; nil when the point is not on text.
+    public let position: Int?
+    /// The link under the point, if any.
+    public let link: MDEngine.Link?
+}
+
+extension MDEngine {
+    /// What a right-click at `p` is on (shared by both views).
+    func menuContext(at p: CGPoint) -> MDMenuContext {
+        let i = index(at: p)
+        let around = [NSRange(location: i, length: 1), NSRange(location: max(i - 1, 0), length: 1)]
+        let onText = around.contains { r in rangeRects(r).contains { $0.insetBy(dx: -1, dy: -1).contains(p) } }
+        return MDMenuContext(point: p, position: onText ? i : nil, link: link(at: p))
+    }
+}
+
 /// Records every input call when ~/Library/Logs/MarkdownEngineNative-input.log exists (create
 /// it to turn the log on): which path a key took is the first thing to know when editing goes wrong.
 enum InputLog {
@@ -68,8 +88,9 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     public var onLinkClick: ((MDEngine.Link) -> Bool)?
     /// Sees every key first; return true to keep it from the editor (a completion list open).
     public var keyInterceptor: ((NSEvent) -> Bool)?
-    /// Gets the context menu the view built; return it changed, another menu, or nil for none.
-    public var menuCustomizer: ((NSMenu) -> NSMenu?)?
+    /// Gets the context menu the view built and where the click was; return the menu changed,
+    /// another menu, or nil for none.
+    public var menuCustomizer: ((NSMenu, MDMenuContext) -> NSMenu?)?
     /// Light / dark changed: set colours resolved for the new appearance, then `refresh()`.
     public var onAppearanceChange: ((MarkdownEditorView) -> Void)?
 
@@ -99,6 +120,11 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
 
     public override var isFlipped: Bool { true }
     public override var acceptsFirstResponder: Bool { true }
+
+    /// No input method while read-only (`engine.setEditable(false)`).
+    public override var inputContext: NSTextInputContext? {
+        engine.isEditable ? super.inputContext : nil
+    }
 
     public init(engine: MDEngine) {
         self.engine = engine
@@ -307,7 +333,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             let origin = engine.caretRect.map { CGPoint(x: $0.minX, y: $0.minY) } ?? CGPoint(x: engine.contentX, y: 16)
             (placeholder as NSString).draw(at: origin, withAttributes: [.font: font, .foregroundColor: placeholderColor])
         }
-        if isFocused, caretOn, engine.selectedRange.length == 0, let r = engine.caretRect {
+        if engine.isEditable, isFocused, caretOn, engine.selectedRange.length == 0, let r = engine.caretRect {
             ctx.setFillColor(NSColor.controlAccentColor.cgColor)
             ctx.fill(CGRect(x: r.minX, y: r.minY, width: 2, height: r.height))
         }
@@ -422,6 +448,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     private func restartBlink() {
         blink?.invalidate()
         caretOn = true
+        guard engine.isEditable else { return }
         blink = Timer.scheduledTimer(withTimeInterval: 0.53, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, let r = self.engine.caretRect else { return }
@@ -454,11 +481,12 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             return super.performKeyEquivalent(with: event)
         }
         let shift = event.modifierFlags.contains(.shift)
+        let editable = engine.isEditable
         switch event.charactersIgnoringModifiers?.lowercased() {
-        case "z": shift ? redo(nil) : undo(nil); return true
+        case "z" where editable: shift ? redo(nil) : undo(nil); return true
         case "c": copy(nil); return true
-        case "x": cut(nil); return true
-        case "v": paste(nil); return true
+        case "x" where editable: cut(nil); return true
+        case "v" where editable: paste(nil); return true
         case "a": selectAll(nil); return true
         case "f" where onFind != nil: onFind?(.show); return true
         case "g" where onFind != nil: onFind?(shift ? .previous : .next); return true
@@ -617,8 +645,9 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     public override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
-        // Typora: ⌘-click opens a link; a plain click puts the caret in it to edit.
-        if event.modifierFlags.contains(.command), event.clickCount == 1, let link = engine.link(at: p) {
+        // Typora: ⌘-click opens a link; a plain click puts the caret in it to edit. Read-only: a plain click opens it.
+        let opens = event.modifierFlags.contains(.command) || (!engine.isEditable && !event.modifierFlags.contains(.shift))
+        if opens, event.clickCount == 1, let link = engine.link(at: p) {
             MarkdownEditorView.open(link, handler: onLinkClick)
             return
         }
@@ -660,7 +689,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     private func updatePointer(at p: CGPoint, flags: NSEvent.ModifierFlags) {
         guard bounds.contains(p) else { return }
         let link = engine.link(at: p)
-        if flags.contains(.command), link != nil {
+        if flags.contains(.command) || !engine.isEditable, link != nil {
             NSCursor.pointingHand.set()
         } else {
             NSCursor.iBeam.set()
@@ -696,6 +725,12 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             item.tag = tag
             item.representedObject = object
             (m ?? menu).addItem(item)
+        }
+        let context = engine.menuContext(at: p)
+        if !engine.isEditable {
+            add(MDL("Copy"), #selector(copy(_:)), enabled: engine.selectedRange.length > 0)
+            add(MDL("Select All"), #selector(selectAll(_:)))
+            return menuCustomizer.map { $0(menu, context) } ?? menu
         }
         if spellCheck, let bad = misspelled.first(where: { index >= $0.location && index <= NSMaxRange($0) }) {
             let (word, _) = engine.substring(bad)
@@ -741,7 +776,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             menu.addItem(alignItem)
         }
         guard let customize = menuCustomizer else { return menu }
-        return customize(menu)
+        return customize(menu, context)
     }
 
     @objc private func tableAction(_ sender: NSMenuItem) {
@@ -790,10 +825,11 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
 
     public func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
-        case #selector(undo(_:)): return engine.canUndo
-        case #selector(redo(_:)): return engine.canRedo
-        case #selector(copy(_:)), #selector(cut(_:)): return engine.selectedRange.length > 0
-        case #selector(paste(_:)): return NSPasteboard.general.string(forType: .string) != nil
+        case #selector(undo(_:)): return engine.isEditable && engine.canUndo
+        case #selector(redo(_:)): return engine.isEditable && engine.canRedo
+        case #selector(copy(_:)): return engine.selectedRange.length > 0
+        case #selector(cut(_:)): return engine.isEditable && engine.selectedRange.length > 0
+        case #selector(paste(_:)): return engine.isEditable && NSPasteboard.general.string(forType: .string) != nil
         default: return true
         }
     }

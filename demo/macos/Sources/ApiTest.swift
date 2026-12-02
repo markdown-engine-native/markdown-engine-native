@@ -8,6 +8,7 @@ import MarkdownEngineNative
 ///     MdDemo --api-test
 ///
 /// Prints one line per check; exit status 1 if any fails.
+@MainActor
 enum ApiTest {
     private static var failures = 0
 
@@ -74,8 +75,10 @@ enum ApiTest {
         check(view.text == before + "x", "keys reach the editor without the interceptor")
 
         var customized = false
-        view.menuCustomizer = { menu in
+        var clickedAt: MDMenuContext?
+        view.menuCustomizer = { menu, ctx in
             customized = true
+            clickedAt = ctx
             menu.addItem(NSMenuItem(title: "Host item", action: nil, keyEquivalent: ""))
             return menu
         }
@@ -83,6 +86,7 @@ enum ApiTest {
                                        windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
             let menu = view.menu(for: ev)
             check(customized && menu?.items.last?.title == "Host item", "menuCustomizer gets the built menu")
+            check(clickedAt != nil, "menuCustomizer gets where the click was (position \(String(describing: clickedAt?.position)))")
         }
 
         var asked: [String] = []
@@ -92,6 +96,26 @@ enum ApiTest {
         check(engine.wikiTooltip("No") == "missing", "wiki hover text kept")
         view.reloadWiki()
         check(asked == ["No", "No"], "reloadWiki asks again (got \(asked))")
+
+        // Read-only editor: no caret, no editing items, a plain click opens a link.
+        engine.setEditable(false)
+        view.setText("see [link](https://example.com) here")
+        if let ev = NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 60, y: 440), modifierFlags: [], timestamp: 0,
+                                       windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+            let titles = view.menu(for: ev)?.items.map(\.title) ?? []
+            check(!titles.contains(MDStrings.localize("Paste")) && !titles.contains(MDStrings.localize("Cut")), "read-only editor menu has no Cut / Paste (\(titles))")
+        }
+        check(view.inputContext == nil, "read-only editor: no input method")
+        var opened: String?
+        view.onLinkClick = { opened = $0.target; return true }
+        let at = (view.text as NSString).range(of: "link")
+        if let r = engine.rangeRects(at).first,
+           let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(NSPoint(x: r.midX, y: r.midY), to: nil), modifierFlags: [],
+                                       timestamp: 0, windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+            view.mouseDown(with: ev)
+        }
+        check(opened == "https://example.com", "read-only editor: a plain click opens a link")
+        engine.setEditable(true)
 
         engine.setPage(top: 24, left: 24, bottom: 24, right: 24, maxWidth: 300)
         view.refresh()
@@ -123,6 +147,9 @@ enum ApiTest {
             view.mouseDown(with: ev)
         }
         check(clicked?.target == "https://example.com", "plain click on a link in a read-only view")
+        view.acceptsMouse = false
+        check(view.hitTest(NSPoint(x: 10, y: 10)) == nil && view.trackingAreas.isEmpty, "acceptsMouse = false: no hits, no tracking")
+        view.acceptsMouse = true
         view.setHighlights([(NSRange(location: 0, length: 6), .systemYellow)])
         view.purgeCaches()
         check(abs(view.height(forWidth: 400) - h2) < 0.5, "purgeCaches, then the same height")
