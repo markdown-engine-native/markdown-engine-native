@@ -195,6 +195,22 @@ pub(crate) fn find_shown(engine: &Engine, q: &str, case: bool) -> Vec<Found> {
     out
 }
 
+/// The text shown for source range `lo..hi` (a selection): the characters whose source lies
+/// inside it, a newline between stretches. What "use the selection for find" should search for:
+/// selecting 粗体English gives 粗体English, not `粗体**English`. Empty when nothing shown is in it.
+pub(crate) fn shown_between(engine: &Engine, lo: usize, hi: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if lo < hi {
+        for u in shown_text(engine) {
+            let s: String = u.chars.iter().zip(&u.map).filter(|(_, r)| lo <= r.start && r.end <= hi).map(|(c, _)| *c).collect();
+            if !s.is_empty() {
+                parts.push(s);
+            }
+        }
+    }
+    parts.join("\n")
+}
+
 /// The source that replaces match `f` by `with`: its first piece becomes `with`, the other pieces
 /// go, and the markers between them stay (`**粗体**English` → `**X**`).
 pub(crate) fn replacement(src: &str, f: &Found, with: &str) -> String {
@@ -264,6 +280,28 @@ mod tests {
         e.layout(600.0);
         assert_eq!(e.find("p.152", false), 1);
         assert_eq!(e.find("page", false), 0);
+    }
+
+    #[test]
+    fn the_selection_as_shown_finds_itself() {
+        for editable in [false, true] {
+            let mut e = engine("**粗体**English 和 [苹果](https://e.com) 再 **粗体**English", editable);
+            let src = e.source().to_string();
+            let lo = src.find("粗体").unwrap();
+            let hi = src.find("English").unwrap() + "English".len();
+            e.set_selection(lo, hi);
+            assert_eq!(e.selected_text(), "粗体**English");
+            assert_eq!(e.selected_shown_text(), "粗体English");
+            assert_eq!(e.find(&e.selected_shown_text(), false), 2);
+            // Link text without its address; a selection of hidden source only gives that source.
+            let lo = src.find("[苹果").unwrap();
+            let hi = src.find(") 再").unwrap() + 1;
+            e.set_selection(lo, hi);
+            assert_eq!(e.selected_shown_text(), "苹果", "editable {editable}");
+            let lo = src.find("https").unwrap();
+            e.set_selection(lo, lo + 5);
+            assert_eq!(e.selected_shown_text(), "https");
+        }
     }
 
     #[test]

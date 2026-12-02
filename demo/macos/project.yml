@@ -11,7 +11,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.23.0"
+    MARKETING_VERSION: "0.23.1"
     CURRENT_PROJECT_VERSION: "6"
     # Debug builds are signed with a fixed certificate, never ad-hoc (Keychain prompts, lost
     # per-app state). Replace DEVELOPMENT_TEAM with your own team to build.

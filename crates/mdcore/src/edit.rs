@@ -409,6 +409,14 @@ impl Engine {
         &self.text[lo..hi]
     }
 
+    /// The selection as shown (markers and link addresses left out), for "use the selection for
+    /// find"; the source itself when none of it is shown.
+    pub fn selected_shown_text(&self) -> String {
+        let (lo, hi) = self.ed.range();
+        let s = crate::findtext::shown_between(self, lo, hi);
+        if s.is_empty() { self.text[lo..hi].to_string() } else { s }
+    }
+
     pub fn caret(&mut self) -> Option<(f32, f32, f32, f32)> {
         self.caret_rect(self.caret_pos(), self.ed.affinity)
     }

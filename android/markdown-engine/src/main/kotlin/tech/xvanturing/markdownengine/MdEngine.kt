@@ -155,6 +155,9 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
 
     val selectedText: String get() = String(MdNative.selectedText(h()))
 
+    /** The selection as shown (markers and link addresses left out): what "use the selection for find" searches for. */
+    val selectedShownText: String get() = String(MdNative.selectedShownText(h()))
+
     /** The caret's rectangle in document points (at the selection's moving end), or null (read-only). */
     val caretRect: RectF? get() = MdNative.caretRect(h())?.let { RectF(it[0], it[1], it[0] + it[2], it[1] + it[3]) }
 

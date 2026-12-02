@@ -65,6 +65,8 @@ enum ApiTest {
 
         view.select(NSRange(location: 0, length: 4))
         check(view.selectedRange() == NSRange(location: 0, length: 4) && view.selectedText == "# 标题", "select / selectedText")
+        view.select(NSRange(location: 0, length: 4))
+        check(view.engine.selectedShownText == "标题", "selectedShownText leaves the heading marker out")
         check(!view.rects(for: NSRange(location: 6, length: 3)).isEmpty, "rects(for:)")
 
         win.makeFirstResponder(view)

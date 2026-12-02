@@ -337,6 +337,13 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_selec
     unsafe { returned(env, p, n) }
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_selectedShownText(env: *mut JNIEnv, _: jclass, h: jlong) -> jbyteArray {
+    let mut n = 0;
+    let p = unsafe { md_selected_shown_text(e(h), &mut n) };
+    unsafe { returned(env, p, n) }
+}
+
 /// The link under document point (x, y): its kind (0 address, 2 `[[…]]`) as the first byte, then
 /// its target; null when there is none.
 #[unsafe(no_mangle)]

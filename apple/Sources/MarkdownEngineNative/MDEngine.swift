@@ -528,6 +528,14 @@ public final class MDEngine {
         guard let p = md_selected_text(raw, &len), len > 0 else { return "" }
         return String(decoding: UnsafeBufferPointer(start: p, count: len), as: UTF8.self)
     }
+
+    /// The selection as shown (markers and link addresses left out): what "use the selection for
+    /// find" searches for, since find matches the text as shown.
+    public var selectedShownText: String {
+        var len = 0
+        guard let p = md_selected_shown_text(raw, &len), len > 0 else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: p, count: len), as: UTF8.self)
+    }
     // MARK: Text and width without layout
 
     /// Replaces the document without laying it out (lay out with the right width next).

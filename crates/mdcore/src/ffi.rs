@@ -707,6 +707,21 @@ pub unsafe extern "C" fn md_selected_text(e: *const Engine, out_len: *mut usize)
     })
 }
 
+/// The selection as shown (markers and link addresses left out): what "use the selection for
+/// find" searches for. Valid until the next call that returns a string.
+///
+/// # Safety
+/// `e` valid; `out_len` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_selected_shown_text(e: *mut Engine, out_len: *mut usize) -> *const u8 {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.scratch = e.selected_shown_text();
+        unsafe { *out_len = e.scratch.len() };
+        e.scratch.as_ptr()
+    })
+}
+
 /// Whether the selection starts in a code block, formula block, the properties, HTML source or a
 /// table cell: paste plain text there (not HTML converted to Markdown).
 ///

@@ -118,7 +118,7 @@ class MdFindBar @JvmOverloads constructor(context: Context, attrs: AttributeSet?
             MdFindAction.NEXT -> next(false)
             MdFindAction.PREVIOUS -> next(true)
             MdFindAction.USE_SELECTION -> {
-                val sel = view?.engine?.selectedText.orEmpty()
+                val sel = view?.engine?.selectedShownText.orEmpty()
                 if (sel.isNotEmpty()) queryField.setText(sel)
                 show()
             }

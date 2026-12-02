@@ -235,6 +235,8 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             // As shown: across formatting, not in link addresses; inSource finds the markers.
             view.setText("**粗体**English，[文档](https://e.com/apple)\n")
             check(view.find("粗体English") == 1 && view.find("apple") == 0 && view.find("**", inSource = true) == 2, "find matches the text as shown (and the source with inSource)")
+            view.engine.select(0, "**粗体**English".length)
+            check(view.engine.selectedText == "**粗体**English" && view.engine.selectedShownText == "粗体English", "selectedShownText is the selection as shown (\"${view.engine.selectedShownText}\")")
             view.find("粗体English")
             view.replaceFound("X")
             check(view.text.startsWith("**X**，"), "replacing across formatting keeps the markers (${view.text.lines().first()})")

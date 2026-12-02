@@ -235,7 +235,7 @@ final class DemoModel: ObservableObject {
             findFocus += 1
             if !findQuery.isEmpty { updateFind() }
         case .useSelection:
-            let s = engine.selectedText
+            let s = engine.selectedShownText
             guard !s.isEmpty else { return }
             findVisible = true
             findQuery = s

@@ -41,6 +41,7 @@ internal object MdNative {
     @JvmStatic external fun undo(h: Long): Boolean
     @JvmStatic external fun redo(h: Long): Boolean
     @JvmStatic external fun selectedText(h: Long): ByteArray
+    @JvmStatic external fun selectedShownText(h: Long): ByteArray
     @JvmStatic external fun linkAt(h: Long, x: Float, y: Float): ByteArray?
     @JvmStatic external fun scrollTable(h: Long, x: Float, y: Float, dx: Float): Boolean
     @JvmStatic external fun setCjkSpacing(h: Long, on: Boolean)

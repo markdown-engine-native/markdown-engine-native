@@ -153,6 +153,9 @@ bool md_redo(MdEngine *e);
 bool md_can_undo(const MdEngine *e);
 bool md_can_redo(const MdEngine *e);
 const uint8_t *md_selected_text(const MdEngine *e, size_t *out_len);
+// The selection as shown (markers and link addresses left out): what "use the selection for find"
+// searches for. Valid until the next call that returns a string.
+const uint8_t *md_selected_shown_text(MdEngine *e, size_t *out_len);
 // The selection starts in a code block, formula block, the properties, HTML source or a table cell:
 // paste plain text there.
 bool md_caret_in_code(const MdEngine *e);
