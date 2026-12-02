@@ -23,6 +23,16 @@ public struct MDWikiInfo {
 }
 
 /// Where a context menu was asked for (passed to `menuCustomizer`).
+/// An image pasted or dropped into the editor (see `MarkdownEditorView.onPasteImage`).
+public struct MDPastedImage {
+    /// The picture's bytes when it came as data (a screenshot, Copy Image in a browser).
+    public let data: Data?
+    /// The file when an image file was copied or dropped from Finder.
+    public let fileURL: URL?
+    /// Extension for a file name: "png", "jpg", "gif" … (screenshots: "png").
+    public let fileExtension: String
+}
+
 public struct MDMenuContext {
     /// The point in the view (= document) coordinates.
     public let point: CGPoint
@@ -99,6 +109,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// moving into a folded section): the folded headings as UTF-16 positions, to keep and set back
     /// through `engine.folds` after `setText`.
     public var onFoldChange: (([Int]) -> Void)?
+    /// An image was pasted or dropped (a screenshot, an image copied in a browser, an image file
+    /// from Finder): store it where the document can reach it and return the path or address to
+    /// write (`![](…)`), or nil to leave it out. Without it images are not pasted.
+    public var onPasteImage: ((MDPastedImage) -> String?)?
 
     /// The properties panel shows only its header.
     public var propertiesCollapsed: Bool {
@@ -158,6 +172,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         layerContentsRedrawPolicy = .onSetNeedsDisplay
         engine.setEditable(true)
         engine.setPropertiesLabel(MDL("Properties"))
+        registerForDraggedTypes([.fileURL, .png, .tiff, .string, .html, Self.markdownType])
     }
 
     @available(*, unavailable)
@@ -520,7 +535,9 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         case "z" where editable: shift ? redo(nil) : undo(nil); return true
         case "c": copy(nil); return true
         case "x" where editable: cut(nil); return true
-        case "v" where editable: paste(nil); return true
+        case "v" where editable:
+            if event.modifierFlags.contains(.option) && shift { pasteAsPlainText(nil) } else { paste(nil) }
+            return true
         case "a": selectAll(nil); return true
         case "f" where onFind != nil: onFind?(.show); return true
         case "g" where onFind != nil: onFind?(shift ? .previous : .next); return true
@@ -674,10 +691,30 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     }
 
     public func readSelection(from pboard: NSPasteboard) -> Bool {
-        guard let s = pboard.string(forType: .string) else { return false }
-        engine.insert(s)
-        engineDidChange()
-        return true
+        paste(from: pboard)
+    }
+
+    // MARK: Drop
+
+    public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        draggingUpdated(sender)
+    }
+
+    /// The caret follows the pointer to show where the drop goes.
+    public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard engine.isEditable else { return [] }
+        let p = convert(sender.draggingLocation, from: nil)
+        engine.selectedRange = NSRange(location: engine.index(at: p), length: 0)
+        engineDidChange(scroll: false)
+        return .copy
+    }
+
+    public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard engine.isEditable else { return false }
+        let p = convert(sender.draggingLocation, from: nil)
+        engine.selectedRange = NSRange(location: engine.index(at: p), length: 0)
+        window?.makeFirstResponder(self)
+        return paste(from: sender.draggingPasteboard)
     }
 
     // MARK: Mouse
@@ -869,7 +906,13 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(s, forType: .string)
         NSPasteboard.general.setString(MDEngine.html(s), forType: .html)
+        NSPasteboard.general.setString(s, forType: markdownType)
     }
+
+    /// Marks what these views copied: pasting it back uses the Markdown, not the HTML next to it.
+    public static let markdownType = NSPasteboard.PasteboardType("tech.xvanturing.markdown-engine.markdown")
+
+    static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "heif", "tif", "tiff", "bmp", "svg", "avif"]
 
     @objc public func cut(_ sender: Any?) {
         guard engine.selectedRange.length > 0 else { return }
@@ -879,9 +922,62 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     }
 
     @objc public func paste(_ sender: Any?) {
-        guard let s = NSPasteboard.general.string(forType: .string) else { return }
+        paste(from: .general)
+    }
+
+    /// Edit ▸ Paste and Match Style (⌥⇧⌘V): always the plain text.
+    @objc public func pasteAsPlainText(_ sender: Any?) {
+        paste(from: .general, plain: true)
+    }
+
+    /// Inserts a pasteboard at the selection (paste and drop): what these views copied as its
+    /// Markdown; images through `onPasteImage`; HTML from other apps (web pages, Word, Pages,
+    /// Google Docs) converted to Markdown; otherwise the plain text. In a code block, formula,
+    /// the properties or a table cell, and with `plain`, always the plain text.
+    @discardableResult public func paste(from pb: NSPasteboard, plain: Bool = false) -> Bool {
+        guard engine.isEditable else { return false }
+        var insert = pb.string(forType: .string)
+        if !plain, !engine.caretInCode, pb.string(forType: Self.markdownType) == nil {
+            if let images = pastedImages(pb) {
+                insert = images
+            } else if let html = pb.string(forType: .html), let md = MDEngine.markdown(fromHTML: html) {
+                insert = md
+            }
+        }
+        guard let s = insert, !s.isEmpty else { return false }
         engine.insert(s)
         engineDidChange()
+        return true
+    }
+
+    /// `![](…)` for the images on a pasteboard, as the host stored them; nil when there are none
+    /// (or no `onPasteImage`).
+    private func pastedImages(_ pb: NSPasteboard) -> String? {
+        guard let store = onPasteImage else { return nil }
+        let markdown = { (path: String) -> String in
+            "![](\(path.contains(where: { " ()".contains($0) }) ? "<\(path)>" : path))"
+        }
+        // Image files (copied or dragged from Finder).
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
+            let images = urls.filter { Self.imageExtensions.contains($0.pathExtension.lowercased()) }
+            guard !images.isEmpty else { return nil }
+            let parts = images.compactMap { url in store(MDPastedImage(data: nil, fileURL: url, fileExtension: url.pathExtension.lowercased())).map(markdown) }
+            return parts.isEmpty ? nil : parts.joined(separator: "\n")
+        }
+        // A picture alone (a screenshot, Copy Image in a browser). Word and Pages put a picture of
+        // the copied text next to the text: then the text wins.
+        guard pb.string(forType: .string) == nil, pb.string(forType: .html) == nil else { return nil }
+        let kinds: [(NSPasteboard.PasteboardType, String)] = [(.png, "png"), (.init("public.jpeg"), "jpg"), (.init("com.compuserve.gif"), "gif"), (.tiff, "png")]
+        for (type, ext) in kinds {
+            guard var data = pb.data(forType: type) else { continue }
+            // Screenshots arrive as TIFF: stored as PNG (smaller, opens everywhere).
+            if type == .tiff {
+                guard let png = NSBitmapImageRep(data: data)?.representation(using: .png, properties: [:]) else { return nil }
+                data = png
+            }
+            return store(MDPastedImage(data: data, fileURL: nil, fileExtension: ext)).map(markdown)
+        }
+        return nil
     }
 
     @objc public override func selectAll(_ sender: Any?) {

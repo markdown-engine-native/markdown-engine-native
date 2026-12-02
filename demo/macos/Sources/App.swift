@@ -118,6 +118,30 @@ final class DemoModel: ObservableObject {
     /// ⌘-click on a link. `[[name]]` and relative paths open that note from the document's
     /// folder (Obsidian looks through the whole vault; this demo only looks next to the file).
     /// Web addresses are left to the view (browser).
+    /// A pasted or dropped image: copied into `assets/` next to the document, written as a relative
+    /// path. Untitled documents have nowhere to put it yet.
+    func storePastedImage(_ image: MDPastedImage) -> String? {
+        guard let folder = fileURL?.deletingLastPathComponent() else { NSSound.beep(); return nil }
+        let assets = folder.appendingPathComponent("assets", isDirectory: true)
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let name = image.fileURL.map { $0.deletingPathExtension().lastPathComponent + "-\(stamp)" } ?? "pasted-\(stamp)"
+        let target = assets.appendingPathComponent("\(name).\(image.fileExtension)")
+        do {
+            try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
+            if let data = image.data {
+                try data.write(to: target)
+            } else if let source = image.fileURL {
+                try FileManager.default.copyItem(at: source, to: target)
+            } else {
+                return nil
+            }
+        } catch {
+            NSSound.beep()
+            return nil
+        }
+        return "assets/\(target.lastPathComponent)"
+    }
+
     func openLink(_ link: MDEngine.Link) -> Bool {
         var path = link.target
         // `#heading` / `[[#heading]]`: a heading of this document.

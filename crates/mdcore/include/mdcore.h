@@ -151,6 +151,9 @@ bool md_redo(MdEngine *e);
 bool md_can_undo(const MdEngine *e);
 bool md_can_redo(const MdEngine *e);
 const uint8_t *md_selected_text(const MdEngine *e, size_t *out_len);
+// The selection starts in a code block, formula block, the properties, HTML source or a table cell:
+// paste plain text there.
+bool md_caret_in_code(const MdEngine *e);
 void md_set_auto_pair(MdEngine *e, bool on);
 
 // Tables: the cell holding the caret, and structure operations (one undo step each).

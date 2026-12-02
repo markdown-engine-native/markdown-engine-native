@@ -18,6 +18,7 @@ struct MarkdownCanvas: NSViewRepresentable {
         doc.onDraw = { [weak model] ms in model?.reportDraw(ms) }
         doc.onTextChange = { [weak model] _ in model?.textChanged() }
         doc.onFind = { [weak model] action in model?.handleFind(action) }
+        doc.onPasteImage = { [weak model] image in model?.storePastedImage(image) }
         let scroll = doc.makeScrollView()
         model.documentView = doc
         DispatchQueue.main.async {

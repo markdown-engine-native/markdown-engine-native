@@ -365,6 +365,24 @@ impl Engine {
         self.relayout();
     }
 
+    /// Whether the selection starts in text that is not Markdown (a code block, a formula block,
+    /// the YAML properties, HTML source) or in a table cell: a paste there should be plain text.
+    pub fn caret_in_code(&self) -> bool {
+        fn walk(blocks: &[Block], p: usize) -> bool {
+            blocks.iter().any(|b| {
+                b.range.start <= p
+                    && p <= b.range.end
+                    && match &b.kind {
+                        BlockKind::Code { .. } | BlockKind::Math { .. } | BlockKind::FrontMatter { .. } | BlockKind::Html { .. } | BlockKind::Table { .. } => true,
+                        BlockKind::Quote { children } | BlockKind::Callout { children, .. } | BlockKind::Footnote { children, .. } => walk(children, p),
+                        BlockKind::List { items, .. } => items.iter().any(|it| walk(&it.children, p)),
+                        _ => false,
+                    }
+            })
+        }
+        walk(&self.doc.blocks, self.ed.range().0)
+    }
+
     pub fn selected_text(&self) -> &str {
         let (lo, hi) = self.ed.range();
         &self.text[lo..hi]

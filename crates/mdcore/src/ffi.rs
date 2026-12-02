@@ -697,6 +697,16 @@ pub unsafe extern "C" fn md_selected_text(e: *const Engine, out_len: *mut usize)
     })
 }
 
+/// Whether the selection starts in a code block, formula block, the properties, HTML source or a
+/// table cell: paste plain text there (not HTML converted to Markdown).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_caret_in_code(e: *const Engine) -> bool {
+    guard(move || unsafe { &*e }.caret_in_code())
+}
+
 // ---------------------------------------------------------------------------
 // Images (see image.rs): the host loads, the engine lays out and says where to draw.
 // ---------------------------------------------------------------------------

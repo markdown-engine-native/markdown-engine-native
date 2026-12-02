@@ -22,6 +22,7 @@ enum ApiTest {
         editor()
         staticView()
         footnotesAndHTML()
+        pasting()
         customBlocks()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
@@ -208,6 +209,51 @@ enum ApiTest {
         }
         check(MDEngine.markdown(fromHTML: "<p>a <b>b</b> <a href=\"https://e.com\">c</a></p>") == "a **b** [c](https://e.com)", "markdown(fromHTML:)")
         check(MDEngine.markdown(fromHTML: "<div style=\"white-space: pre\">let a = 1</div>") == nil, "a code editor's copy pastes as plain text")
+    }
+
+    private static func pasting() {
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        _ = window(scroll)
+        let pb = NSPasteboard(name: NSPasteboard.Name("tech.xvanturing.mdtest.\(UUID().uuidString)"))
+        defer { pb.releaseGlobally() }
+        func put(_ items: [(NSPasteboard.PasteboardType, Any)]) {
+            pb.clearContents()
+            for (t, v) in items {
+                if let s = v as? String { pb.setString(s, forType: t) } else if let d = v as? Data { pb.setData(d, forType: t) }
+            }
+        }
+        view.setText("")
+        put([(.html, "<p>a <b>b</b></p>"), (.string, "a b")])
+        view.paste(from: pb)
+        check(view.text == "a **b**", "pasting from a web page: the HTML becomes Markdown (\(view.text.debugDescription))")
+        view.paste(from: pb, plain: true)
+        check(view.text == "a **b**a b", "Paste and Match Style: the plain text (\(view.text.debugDescription))")
+        // What these views copied pastes back as its Markdown, not as converted HTML.
+        view.setText("")
+        put([(.string, "x *y*"), (.html, "<p>x <em>y</em></p>"), (MarkdownEditorView.markdownType, "x *y*")])
+        view.paste(from: pb)
+        check(view.text == "x *y*", "the editor's own copy pastes as its Markdown")
+        // In a code block: plain text.
+        view.setText("```\n\n```")
+        view.select(NSRange(location: 4, length: 0))
+        put([(.html, "<b>b</b>"), (.string, "b")])
+        view.paste(from: pb)
+        check(view.text == "```\nb\n```", "in a code block: plain text (\(view.text.debugDescription))")
+        // A screenshot: the host stores it and says where.
+        var stored: [MDPastedImage] = []
+        view.onPasteImage = { stored.append($0); return "assets/shot 1.png" }
+        view.setText("")
+        if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2, pixelsHigh: 2, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                      isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+           let tiff = rep.tiffRepresentation {
+            put([(.tiff, tiff)])
+            view.paste(from: pb)
+        }
+        check(view.text == "![](<assets/shot 1.png>)" && stored.first?.fileExtension == "png" && stored.first?.data != nil,
+              "a pasted screenshot: onPasteImage stores it as PNG (\(view.text.debugDescription))")
     }
 
     private static func customBlocks() {

@@ -236,6 +236,10 @@ public final class MDEngine {
         return p.map { String(decoding: UnsafeBufferPointer(start: $0, count: n), as: UTF8.self) } ?? ""
     }
 
+    /// The selection starts in a code block, formula block, the properties, HTML source or a table
+    /// cell: paste plain text there.
+    public var caretInCode: Bool { md_caret_in_code(raw) }
+
     /// HTML (from the clipboard) as Markdown; nil when plain text is the better paste (nothing
     /// left, or a code editor's copy).
     public static func markdown(fromHTML html: String) -> String? {
