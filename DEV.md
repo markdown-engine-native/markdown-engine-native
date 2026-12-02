@@ -58,7 +58,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 可编辑视图的宿主接口：`setText`（不算用户改动）、`onTextChange`（给出新全文）、`select(_:scrollToVisible:)`、`replace(_:with:)`（一步撤销）、
 `selectedRange()` / `selectedText`、`rects(for:)` / `screenRect(for:)`、`scrollTo(position:)`、`keyInterceptor`（按键先给宿主）、
 `menuCustomizer(menu, context)`（右键菜单再加工；`context` 带点中的位置、是否点在字上、点中的链接）、`onLinkClick`（⌘ 点链接）、`resolveWiki` + `reloadWiki()`、`resolveEmbed` + `reloadEmbeds()`（设了才展开单独一行的 `![[笔记]]`：返回那篇笔记的 Markdown，`#标题` 的那一节由引擎挑出来；`.pdf` 等文件不展开）、`onAppearanceChange`（深浅色变了，宿主重设颜色后 `refresh()`）、
-`placeholder`、`spellCheck`、`onFind`、`onSelectionChange`、属性面板（`propertiesCollapsed`、`onPropertiesCollapsedChange`、`showsEmptyPropertiesBar`、`engine.addProperty()`）、
+`placeholder`、`spellCheck`、`cjkLatinSpacing`（汉字和英文字母、数字挨着时显示时隔开四分之一个字宽，像 Word 那样；默认关，文字不变；只读视图也有）、`onFind`、`onSelectionChange`、属性面板（`propertiesCollapsed`、`onPropertiesCollapsedChange`、`showsEmptyPropertiesBar`、`engine.addProperty()`）、
 按标题折叠（`onFoldChange` 给出折叠的标题；要记住就存起来，下次 `setText` 之后设回 `engine.folds`；`engine.foldAll(_:)`、`engine.foldAtCaret(_:)`、`engine.unfold(at:)`）。
 折叠的三角画在左页边里，页边太窄（小于字号的 1.2 倍）时不画；`setText` 会清空折叠。
 
@@ -103,7 +103,7 @@ scripts/test.sh
 
 ```bash
 B=demo/macos/build/Build/Products/Debug/MdDemo.app/Contents/MacOS/MdDemo
-$B --snapshot out.png [--file doc.md] [--width 820] [--from 0] [--height 2400] [--dark] [--find 文字 --around-caret]
+$B --snapshot out.png [--file doc.md] [--width 820] [--from 0] [--height 2400] [--dark] [--find 文字 --around-caret] [--cjk-spacing]
 $B --compare out.png                         # 同一段文字：系统 Core Text 与引擎上下对比
 $B --keytest "find:文字|key:return|type:abc" # 合成按键送进编辑器视图，打印光标附近的源码
 $B --cases tests/editing                     # 只跑真实按键路径的场景

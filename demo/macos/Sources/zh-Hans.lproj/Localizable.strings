@@ -15,6 +15,7 @@
 "Options" = "选项";
 "Close brackets and quotes automatically" = "自动补全括号和引号";
 "Check spelling while typing" = "输入时检查拼写";
+"Space between Chinese and Latin text" = "中文与英文、数字之间加空隙";
 "Previous" = "上一个";
 "Next" = "下一个";
 "Match Case" = "区分大小写";

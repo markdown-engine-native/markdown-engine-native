@@ -242,6 +242,15 @@ enum ApiTest {
         }
         check(opened?.kind == .wiki && opened?.target == "读书#第二章", "a click on an embed opens its note (\(String(describing: opened)))")
         check(MDEngine.markdown(fromHTML: "<div style=\"white-space: pre\">let a = 1</div>") == nil, "a code editor's copy pastes as plain text")
+        // cjkLatinSpacing: the display gets wider (more lines at the same width); the text stays as written.
+        let spaced = MarkdownStaticView()
+        let mixed = String(repeating: "中文abc", count: 40)
+        spaced.markdown = mixed
+        let narrow = spaced.height(forWidth: 300)
+        spaced.cjkLatinSpacing = true
+        let wide = spaced.height(forWidth: 300)
+        check(wide > narrow && spaced.markdown == mixed && spaced.engine.cjkLatinSpacing,
+              "cjkLatinSpacing widens only the display (\(narrow) → \(wide))")
     }
 
     private static func pasting() {

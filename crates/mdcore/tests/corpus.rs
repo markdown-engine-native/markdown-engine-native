@@ -62,6 +62,8 @@ fn corpus_never_panics() {
         // 1. The whole text in a new engine, at two widths (opening a history).
         let ok = catch_unwind(AssertUnwindSafe(|| {
             let mut e = Engine::new(false, 14.0);
+            // Every other text with the CJK–Latin gap.
+            e.set_cjk_spacing(k % 2 == 0);
             e.set_text(text.clone());
             e.layout(560.0);
             e.paint(0.0, 1e7);
@@ -92,6 +94,7 @@ fn corpus_never_panics() {
         let ok = catch_unwind(AssertUnwindSafe(|| {
             let mut e = Engine::new(false, 14.0);
             e.editable = true;
+            e.set_cjk_spacing(k % 2 == 1);
             e.set_text(text.clone());
             e.layout(500.0);
             e.fold_all(true);

@@ -62,6 +62,10 @@ fn random_markdown_never_panics() {
         let edits: Vec<(usize, usize, &str)> =
             (0..3).map(|_| (rng.next(), rng.next(), FRAGMENTS[rng.next() % FRAGMENTS.len()])).collect();
         let step = catch_unwind(AssertUnwindSafe(|| {
+            // Half the rounds with the CJK–Latin gap.
+            if round % 500 == 0 {
+                e.set_cjk_spacing(round % 1000 == 0);
+            }
             e.set_text(t.clone());
             if laid {
                 e.layout(300.0);

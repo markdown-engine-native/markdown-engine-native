@@ -39,6 +39,7 @@ final class DemoModel: ObservableObject {
     @Published var baseSize: Double = 15
     @Published var revealMarkers = true
     @Published var autoPair = true
+    @Published var cjkSpacing = false
     @Published var spellCheck = true
     @Published var message = ""
 
@@ -287,6 +288,7 @@ final class DemoModel: ObservableObject {
 
     func applyOptions() {
         engine.setAutoPair(autoPair)
+        engine.setCJKLatinSpacing(cjkSpacing)
         documentView?.spellCheck = spellCheck
         applyTheme()
     }
@@ -364,6 +366,7 @@ struct ContentView: View {
                     Toggle(L("Show markers at the caret"), isOn: $model.revealMarkers)
                     Toggle(L("Close brackets and quotes automatically"), isOn: $model.autoPair)
                     Toggle(L("Check spelling while typing"), isOn: $model.spellCheck)
+                    Toggle(L("Space between Chinese and Latin text"), isOn: $model.cjkSpacing)
                 }
                 Stepper(value: $model.baseSize, in: 11...28, step: 1) {
                     Text(String(format: L("Text size %.0f"), model.baseSize))
@@ -376,6 +379,7 @@ struct ContentView: View {
         .onChange(of: model.revealMarkers) { _, _ in model.applyTheme() }
         .onChange(of: model.autoPair) { _, _ in model.applyOptions() }
         .onChange(of: model.spellCheck) { _, _ in model.applyOptions() }
+        .onChange(of: model.cjkSpacing) { _, _ in model.applyOptions() }
     }
 }
 

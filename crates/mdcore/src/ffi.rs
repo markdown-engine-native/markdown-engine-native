@@ -1245,6 +1245,18 @@ pub unsafe extern "C" fn md_embed_set(e: *mut Engine, id: u32, found: bool, utf8
     })
 }
 
+/// A quarter-em gap between Chinese / Japanese characters and Latin letters or digits right next
+/// to them (off by default). Only the display changes: the text and the caret stops stay as written.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_cjk_spacing(e: *mut Engine, on: bool) {
+    guard(move || {
+        unsafe { &mut *e }.set_cjk_spacing(on);
+    })
+}
+
 /// Whether the host gives notes for `![[note]]` alone on its line (off by default: those stay
 /// links, as before).
 ///

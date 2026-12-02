@@ -265,6 +265,16 @@ public final class MDEngine {
     /// Whether `![[note]]` alone on its line is shown as the note (the views turn it on with `resolveEmbed`).
     public func setEmbedsEnabled(_ on: Bool) { md_set_embeds(raw, on) }
 
+    /// A quarter-em gap between Chinese / Japanese characters and Latin letters or digits right
+    /// next to them, as Word adds (off by default). Only the display changes: the text, copying and
+    /// the caret stops stay as written. The views' `cjkLatinSpacing` sets it and lays out again.
+    public func setCJKLatinSpacing(_ on: Bool) {
+        cjkLatinSpacing = on
+        md_set_cjk_spacing(raw, on)
+    }
+
+    public private(set) var cjkLatinSpacing = false
+
     /// Markdown → HTML (the clipboard's second flavour: tables paste as tables in Numbers / Word).
     public static func html(_ markdown: String) -> String {
         var m = markdown

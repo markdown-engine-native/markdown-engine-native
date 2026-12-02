@@ -18,6 +18,16 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     public var resolveEmbed: ((String) -> String?)? {
         didSet { engine.setEmbedsEnabled(resolveEmbed != nil) }
     }
+    /// A quarter-em gap between Chinese / Japanese characters and Latin letters or digits right
+    /// next to them (display only; the text stays as written). Off by default.
+    public var cjkLatinSpacing: Bool {
+        get { engine.cjkLatinSpacing }
+        set {
+            guard newValue != engine.cjkLatinSpacing else { return }
+            engine.setCJKLatinSpacing(newValue)
+            refresh()
+        }
+    }
     /// A link was clicked. Return true when handled; otherwise web addresses open in the browser.
     public var onLinkClick: ((MDEngine.Link) -> Bool)?
     /// Gets the context menu the view built (Copy, Select All) and where the click was; return the

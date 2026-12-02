@@ -37,6 +37,9 @@ use crate::theme::{Theme, with_alpha};
 pub struct Paint {
     pub color: u32,
     pub bg: u32,
+    /// The run ends with a CJK–Latin gap that its background / underline should not cover (the
+    /// next character is drawn differently), in points.
+    pub gap: f32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -186,6 +189,8 @@ struct SpanState {
     bg: u32,
     /// 1 = superscript, -1 = subscript (smaller, raised / lowered).
     sup: i8,
+    /// One word (a `#tag`): no CJK–Latin gap inside, which would look like the space ending it.
+    word: bool,
 }
 
 /// Which source positions show their markers: those of constructs containing the caret.
@@ -354,6 +359,8 @@ pub struct Engine {
     pub(crate) fold_hover: Option<usize>,
     /// Increases when the user folds or opens a section (the host may keep the state).
     pub fold_revision: u64,
+    /// A quarter-em gap between CJK and Latin text next to each other (display only).
+    pub(crate) cjk_spacing: bool,
 }
 
 /// Page geometry (points). A negative value means automatic: left / right 6 % of the width
@@ -428,6 +435,7 @@ impl Engine {
             stops_filtered: false,
             fold_hover: None,
             fold_revision: 0,
+            cjk_spacing: false,
         };
         e.stats.init_ms = ms(t0);
         e
@@ -443,6 +451,18 @@ impl Engine {
         self.theme = Theme::new(dark, base_size);
         self.theme.apply(&self.theme_colors, &self.theme_values);
         self.theme_version += 1;
+    }
+
+    /// A quarter-em gap between Chinese / Japanese characters and Latin letters or digits right
+    /// next to them, as Word and CSS `text-autospace` add (off by default). Only the display
+    /// changes: the text, copying and the caret stops stay as written.
+    pub fn set_cjk_spacing(&mut self, on: bool) {
+        if self.cjk_spacing != on {
+            self.cjk_spacing = on;
+            // Every shaped paragraph and laid-out block changes.
+            self.theme_version += 1;
+            self.relayout();
+        }
     }
 
     /// Overrides one colour of the theme (`theme::keys`); kept across `set_theme`.
@@ -1672,7 +1692,7 @@ impl Engine {
                 // An Obsidian tag: a pill in the accent colour (its `#` stays).
                 InlineKind::Tag => {
                     let bg = with_alpha(self.theme.accent, if self.theme.dark { 0x38 } else { 0x1E });
-                    f.src(src, r, SpanState { color: self.theme.accent, bg, ..span });
+                    f.src(src, r, SpanState { color: self.theme.accent, bg, word: true, ..span });
                 }
                 InlineKind::Html { tag, open, close, children } => {
                     let alone = alone_on_line(nodes, k);
@@ -1914,7 +1934,7 @@ impl Engine {
         // Optical size follows the point size, as CoreText does for SF (CSS `font-optical-sizing: auto`).
         b.push_default(optical_size(st.size));
         b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(st.line_height)));
-        b.push_default(StyleProperty::Brush(Paint { color: st.color, bg: 0 }));
+        b.push_default(StyleProperty::Brush(Paint { color: st.color, ..Paint::default() }));
         if st.bold {
             b.push_default(StyleProperty::FontWeight(FontWeight::BOLD));
         }
@@ -1945,8 +1965,8 @@ impl Engine {
             if s.underline {
                 b.push(StyleProperty::Underline(true), r.clone());
             }
-            let paint = Paint { color: if s.color != 0 { s.color } else { st.color }, bg: s.bg };
-            if paint != (Paint { color: st.color, bg: 0 }) {
+            let paint = span_paint(s, st);
+            if paint != (Paint { color: st.color, ..Paint::default() }) {
                 b.push(StyleProperty::Brush(paint), r.clone());
             }
         }
@@ -1954,6 +1974,15 @@ impl Engine {
         // blank half is drawn half-width ('halt'), as CSS `text-spacing-trim: trim-adjacent` does.
         for r in punctuation_to_trim(text) {
             b.push(StyleProperty::FontFeatures(FontFeatures::List(Cow::Borrowed(&HALF_WIDTH))), r);
+        }
+        if self.cjk_spacing && !st.mono {
+            let gap = st.size * CJK_GAP_EM;
+            for (r, edge) in cjk_latin_gaps(text, &f.spans) {
+                b.push(StyleProperty::LetterSpacing(gap), r.clone());
+                if let Some(s) = edge {
+                    b.push(StyleProperty::Brush(Paint { gap, ..span_paint(&s, st) }), r);
+                }
+            }
         }
         for ib in &f.boxes {
             b.push_inline_box(ib.clone());
@@ -2367,8 +2396,10 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
                     let x0 = ox + gr.offset();
                     let base = oy + gr.baseline();
                     let adv = gr.advance();
+                    // Decorations end at the text: a CJK–Latin gap after it is blank.
+                    let deco_w = adv - paint.gap;
                     if paint.bg != 0 {
-                        let (l, t, r, b) = (x0 - 2.0, base - m.ascent - 1.0, x0 + adv + 2.0, base + m.descent + 1.0);
+                        let (l, t, r, b) = (x0 - 2.0, base - m.ascent - 1.0, x0 + deco_w + 2.0, base + m.descent + 1.0);
                         let this_line = bg.len() > line_bg;
                         match bg.last_mut() {
                             // Only runs that touch (the rectangle reaches 2 pt past its text): a blank
@@ -2386,13 +2417,13 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
                         let off = d.offset.unwrap_or(m.underline_offset);
                         let sz = d.size.unwrap_or(m.underline_size).max(1.0);
                         let c = if d.brush.color != 0 { d.brush.color } else { paint.color };
-                        fg.push(Item::Rect { x: x0, y: base - off, w: adv, h: sz, color: c, radius: 0.0 });
+                        fg.push(Item::Rect { x: x0, y: base - off, w: deco_w, h: sz, color: c, radius: 0.0 });
                     }
                     if let Some(d) = &style.strikethrough {
                         let off = d.offset.unwrap_or(m.strikethrough_offset);
                         let sz = d.size.unwrap_or(m.strikethrough_size).max(1.0);
                         let c = if d.brush.color != 0 { d.brush.color } else { paint.color };
-                        fg.push(Item::Rect { x: x0, y: base - off, w: adv, h: sz, color: c, radius: 0.0 });
+                        fg.push(Item::Rect { x: x0, y: base - off, w: deco_w, h: sz, color: c, radius: 0.0 });
                     }
                 }
                 PositionedLayoutItem::InlineBox(ib) => match objs.get(ib.id as usize) {
@@ -2610,6 +2641,63 @@ fn punctuation_to_trim(text: &str) -> Vec<Range<usize>> {
         }
     }
     out
+}
+
+/// The brush of a span in a paragraph of style `st`.
+fn span_paint(s: &SpanState, st: &ParaStyle) -> Paint {
+    Paint { color: if s.color != 0 { s.color } else { st.color }, bg: s.bg, gap: 0.0 }
+}
+
+/// Space between a Chinese / Japanese character and a Latin letter or digit next to it, in ems
+/// of the paragraph's text: a quarter, as Word's "adjust space between Asian and Latin text" and
+/// the Chinese layout requirements (W3C clreq) have it.
+const CJK_GAP_EM: f32 = 0.25;
+
+/// Where a gap goes between CJK and Latin text (CSS `text-autospace: ideograph-alpha
+/// ideograph-numeric`): the character before each boundary, whose advance grows by the gap. Only
+/// the display changes; the text and the caret stops stay as written. Not inside inline code (as
+/// written) or a `#tag`, nor next to a superscript (a footnote number). With `Some(span)` the next character
+/// is drawn differently (code, a link): the character's background / underline stops before
+/// the gap.
+fn cjk_latin_gaps(text: &str, spans: &[(R, SpanState)]) -> Vec<(R, Option<SpanState>)> {
+    let span_at = |i: usize| {
+        let k = spans.partition_point(|(r, _)| r.end <= i);
+        spans.get(k).filter(|(r, _)| r.start <= i).map_or(SpanState::default(), |(_, s)| *s)
+    };
+    let mut out = Vec::new();
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        let Some(&(j, d)) = chars.peek() else { break };
+        if !((is_ideograph(c) && is_latin_alnum(d)) || (is_latin_alnum(c) && is_ideograph(d))) {
+            continue;
+        }
+        let (a, b) = (span_at(i), span_at(j));
+        if (a.mono && b.mono) || (a.word && b.word) || a.sup != 0 || b.sup != 0 {
+            continue;
+        }
+        let deco = |s: &SpanState| (s.bg, s.underline, s.strike);
+        out.push((i..j, (deco(&a) != deco(&b)).then_some(a)));
+    }
+    out
+}
+
+/// Han, kana and bopomofo (not their punctuation, nor Hangul: Korean is written with spaces).
+fn is_ideograph(c: char) -> bool {
+    matches!(c as u32,
+        0x3005..=0x3007 | 0x3021..=0x3029 | 0x3038..=0x303B // 々 〆 〇, Hangzhou numerals
+        | 0x3041..=0x309F // hiragana
+        | 0x30A1..=0x30FA | 0x30FC..=0x30FF // katakana (without ゠ and the middle dot ・)
+        | 0x3105..=0x312F | 0x31A0..=0x31BF // bopomofo
+        | 0x31F0..=0x31FF // katakana extension
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF // Han, compatibility ideographs
+        | 0x20000..=0x3FFFF)
+}
+
+/// A letter or digit of a script written with spaces (Latin, Greek, Cyrillic, …): not full-width,
+/// not Hangul, not ² or ①.
+fn is_latin_alnum(c: char) -> bool {
+    let u = c as u32;
+    (c.is_alphabetic() || c.is_ascii_digit()) && u < 0x2E80 && !(0x1100..=0x11FF).contains(&u)
 }
 
 fn optical_size(size: f32) -> StyleProperty<'static, Paint> {
@@ -2929,6 +3017,82 @@ mod tests {
         e.set_selection(at, at);
         assert!(e.doc_height() > panel_h, "source (4 lines) is taller than the 2-row panel");
         assert!(e.caret().is_some());
+    }
+
+    #[test]
+    fn cjk_latin_gaps_widen_only_the_display() {
+        // x of the caret at `p` in `src` laid out read-only, with and without the gap.
+        let x_at = |src: &str, p: usize, on: bool| {
+            let mut e = Engine::new(false, 15.0);
+            e.set_cjk_spacing(on);
+            e.set_text(src.into());
+            e.layout(640.0);
+            e.caret_rect(p, Affinity::Downstream).unwrap_or_else(|| panic!("no caret at {p} in {src:?}")).0
+        };
+        let widened = |src: &str| {
+            let end = src.find('\n').unwrap_or(src.len());
+            x_at(src, end, true) - x_at(src, end, false)
+        };
+        let gap = 15.0 * CJK_GAP_EM;
+        for (src, gaps) in [
+            ("中文abc中文", 2.0),
+            ("共2026年", 2.0),
+            ("日本語とEnglish", 1.0),
+            // Across hidden markers and into inline code.
+            ("中**ab**中", 2.0),
+            ("用`npm`安装", 2.0),
+            // Already spaced, punctuation, full-width letters, Hangul, ²: nothing to add.
+            ("中文 abc 中文", 0.0),
+            ("中文，abc。", 0.0),
+            ("中文ＡＢＣ", 0.0),
+            ("한국어abc", 0.0),
+            ("面积m²大", 1.0),
+            // Next to a footnote number (superscript) and inside code: none.
+            ("文字[^1]\n\n[^1]: 注", 0.0),
+            ("`a中b`", 0.0),
+            ("读 #读书2026", 0.0),
+            ("```\n中a\n```", 0.0),
+        ] {
+            // Where to measure: after `a` in the code block, before the footnote number, before
+            // the closing backtick (hidden markers have no position).
+            let at = if src.starts_with("```") {
+                src.find("a\n").map(|p| p + 1)
+            } else if src.starts_with('`') {
+                Some(src.len() - 1)
+            } else {
+                src.find("^1]").map(|p| p + 1)
+            };
+            let w = match at {
+                Some(p) => x_at(src, p, true) - x_at(src, p, false),
+                None => widened(src),
+            };
+            assert!((w - gaps * gap).abs() < 0.3, "{src:?}: widened by {w}, expected {gaps} gaps");
+        }
+        // Between the characters the caret still stops at each one.
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.set_cjk_spacing(true);
+        e.set_text("中a".into());
+        e.layout(640.0);
+        let xs: Vec<f32> = (0..=4).filter(|p| [0, 3, 4].contains(p)).map(|p| e.caret_rect(p, Affinity::Downstream).unwrap().0).collect();
+        assert!(xs[0] < xs[1] && xs[1] < xs[2], "{xs:?}");
+        // The code pill keeps its width: the gap after it is blank.
+        let pill = |on: bool| {
+            let mut e = Engine::new(false, 15.0);
+            e.set_cjk_spacing(on);
+            e.set_text("用`npm`安装".into());
+            e.layout(640.0);
+            e.placed[0]
+                .block
+                .items
+                .iter()
+                .find_map(|it| match it {
+                    Item::Rect { w, radius, .. } if *radius == 4.0 => Some(*w),
+                    _ => None,
+                })
+                .expect("pill")
+        };
+        assert!((pill(true) - pill(false)).abs() < 0.01, "{} vs {}", pill(true), pill(false));
     }
 
     #[test]

@@ -27,6 +27,7 @@
 //! not loadable. Without it, images stay unanswered (placeholders). `custom=anim:80` registers
 //! the fence language `anim` as a custom block and answers every measurement with 80 pt.
 //! `fold=all` folds every heading before the keys, `fold=2` the second heading of the outline.
+//! `cjk=on` adds the gap between CJK and Latin text (`Engine::set_cjk_spacing`).
 //!
 //! Besides comparing the result, every step checks invariants (see `check`): the caret has a
 //! rectangle, rests on a caret stop and does not overlap a paragraph it is not part of; undoing
@@ -296,6 +297,7 @@ fn configured(opts: &[(String, String)]) -> Engine {
         match k.as_str() {
             "auto_pair" => e.auto_pair = on,
             "reveal" => e.reveal_markers = on,
+            "cjk" => e.set_cjk_spacing(on),
             "custom" => e.customs.register(v.split(':').next().unwrap_or("")),
             _ => {}
         }

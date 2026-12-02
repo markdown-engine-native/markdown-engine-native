@@ -92,6 +92,16 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     public var resolveEmbed: ((String) -> String?)? {
         didSet { engine.setEmbedsEnabled(resolveEmbed != nil) }
     }
+    /// A quarter-em gap between Chinese / Japanese characters and Latin letters or digits right
+    /// next to them (display only; the text stays as written). Off by default.
+    public var cjkLatinSpacing: Bool {
+        get { engine.cjkLatinSpacing }
+        set {
+            guard newValue != engine.cjkLatinSpacing else { return }
+            engine.setCJKLatinSpacing(newValue)
+            refresh()
+        }
+    }
 
     /// The user (or `replace`) changed the text; gets the whole new text. `setText` does not call it.
     public var onTextChange: ((String) -> Void)?

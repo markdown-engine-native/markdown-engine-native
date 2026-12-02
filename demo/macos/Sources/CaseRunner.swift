@@ -208,6 +208,8 @@ enum CaseRunner {
         let engine = MDEngine(dark: false, baseSize: 15)
         engine.setEditable(true, revealMarkers: c.options["reveal"] != "off")
         engine.setAutoPair(c.options["auto_pair"] != "off")
+        // `cjk=on`: the gap between CJK and Latin text (as mdcore::testkit has it).
+        engine.setCJKLatinSpacing(c.options["cjk"] == "on")
         engine.setText(text)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         let scroll = NSScrollView(frame: window.contentLayoutRect)

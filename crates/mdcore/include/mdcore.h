@@ -261,6 +261,11 @@ void md_embed_set(MdEngine *e, uint32_t id, bool found, const uint8_t *utf8, siz
 void md_embed_reset(MdEngine *e);
 void md_set_embeds(MdEngine *e, bool on);
 
+// A quarter-em gap between Chinese / Japanese characters and Latin letters or digits right next to
+// them, as Word and CSS text-autospace add (off by default). Display only: the text, copying and
+// the caret stops stay as written.
+void md_set_cjk_spacing(MdEngine *e, bool on);
+
 // [[...]] links resolved by the host. After md_layout, md_wiki_next_request hands out each new target
 // ("name#heading", alias removed; returns id + 1, 0 = none); answer with md_wiki_set: exists (missing
 // targets are drawn grey), display text used when no alias is written (len 0 = as written), hover

@@ -63,6 +63,7 @@ enum Snapshot {
         let customs = MDCustomBlocks(engine: engine)
         customs.register("swatch", SwatchProvider())
         engine.propertiesCollapsed = args.contains("--collapsed")
+        engine.setCJKLatinSpacing(args.contains("--cjk-spacing"))
         engine.setShowsEmptyPropertiesBar(args.contains("--properties-bar"))
         engine.setPropertiesLabel(MDStrings.localize("Properties"))
         engine.setText(text, repeating: repeatN)
