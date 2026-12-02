@@ -228,6 +228,10 @@ void md_wiki_set(MdEngine *e, uint32_t id, bool exists, const uint8_t *display, 
 bool md_wiki_tooltip(const MdEngine *e, const uint8_t *target, size_t len, const uint8_t **out, size_t *out_len);
 void md_wiki_reset(MdEngine *e);
 
+// Formula check, no engine needed: can RaTeX lay out this TeX (without $; display = block formula)?
+// On false, err / err_len (may be NULL) get the reason, valid until the next call on this thread.
+bool md_math_check(const uint8_t *utf8, size_t len, bool display, const uint8_t **err, size_t *err_len);
+
 #ifdef __cplusplus
 }
 #endif

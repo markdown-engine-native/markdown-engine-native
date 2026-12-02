@@ -908,3 +908,37 @@ pub unsafe extern "C" fn md_wiki_tooltip(e: *const Engine, utf8: *const u8, len:
 pub unsafe extern "C" fn md_wiki_reset(e: *mut Engine) {
     unsafe { &mut *e }.wikis.reset();
 }
+
+// ---------------------------------------------------------------------------
+// Formula check (no engine needed)
+// ---------------------------------------------------------------------------
+
+thread_local! {
+    static MATH_ERROR: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Whether RaTeX can lay out the TeX `utf8` (without `$`; `display` = block formula). On false,
+/// `err` / `err_len` (may be null) get RaTeX's message, valid until the next call on this thread.
+///
+/// # Safety
+/// `utf8` readable for `len` bytes; `err` / `err_len` writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_math_check(utf8: *const u8, len: usize, display: bool, err: *mut *const u8, err_len: *mut usize) -> bool {
+    let tex = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+    match crate::math::check(&tex, display) {
+        Ok(()) => true,
+        Err(msg) => {
+            MATH_ERROR.with(|m| {
+                let mut m = m.borrow_mut();
+                *m = msg;
+                if !err.is_null() && !err_len.is_null() {
+                    unsafe {
+                        *err = m.as_ptr();
+                        *err_len = m.len();
+                    }
+                }
+            });
+            false
+        }
+    }
+}

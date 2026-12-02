@@ -46,6 +46,12 @@ fn display_list(tex: &str, display: bool, color: u32) -> Result<DisplayList, Str
     .unwrap_or_else(|_| Err("RaTeX panicked on this input".into()))
 }
 
+/// Whether RaTeX can lay out `tex` (inline when `display` is false); the error message when not.
+/// Needs no engine and no fonts.
+pub fn check(tex: &str, display: bool) -> Result<(), String> {
+    display_list(tex, display, 0x0000_00FF).map(|_| ())
+}
+
 pub fn typeset(
     tex: &str,
     display: bool,
@@ -112,4 +118,16 @@ pub fn typeset(
         }
     }
     Ok(MathBox { width: s(dl.width), ascent: s(dl.height), descent: s(dl.depth), items })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn check_reports_errors() {
+        assert!(super::check("\\frac{a}{b}", false).is_ok());
+        assert!(super::check("\\begin{cases} x & y \\\\ z & w \\end{cases}", true).is_ok());
+        let e = super::check("\\frac{1}{\\undefinedcommand}", true).unwrap_err();
+        assert!(e.contains("undefinedcommand"), "{e}");
+        assert!(super::check("x^{", false).is_err());
+    }
 }
