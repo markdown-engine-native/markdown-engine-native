@@ -1,4 +1,6 @@
 import AppKit
+import CMarkdownEngineNative
+import MarkdownEngineNative
 
 /// Runs the editing scenarios in `tests/editing/*.cases` through the real editor view:
 /// synthesized key events go through `keyDown` → input context / key bindings → `doCommand` /
@@ -200,31 +202,29 @@ enum CaseRunner {
         var problems: [String] = []
         let (text, sel) = split(c.before)
         let (wantText, wantSel) = split(c.after)
-        let engine = MdEngineRef(dark: false, baseSize: 15)
+        let engine = MDEngine(dark: false, baseSize: 15)
         engine.setEditable(true, revealMarkers: c.options["reveal"] != "off")
         engine.setAutoPair(c.options["auto_pair"] != "off")
         engine.setText(text)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         let scroll = NSScrollView(frame: window.contentLayoutRect)
-        let view = MarkdownDocumentView(frame: .zero)
-        view.engine = engine
-        view.fontCache = FontCache(engine: engine)
+        let view = MarkdownEditorView(engine: engine)
         view.spellCheck = false
         // `custom=anim:80`: a custom block language measured at 80 pt (as mdcore::testkit does).
         if let v = c.options["custom"] {
             let parts = v.split(separator: ":").map(String.init)
-            let host = CustomBlockHost(engine: engine)
+            let host = MDCustomBlocks(engine: engine)
             host.register(parts[0], FixedHeightProvider(height: CGFloat(Double(parts.count > 1 ? parts[1] : "") ?? 60)))
             view.customBlocks = host
         }
         // `images=WxH` / `images=missing`: answer as the engine runner does (mdcore::testkit).
         if let v = c.options["images"] {
             let p = v.split(separator: "x").compactMap { Double($0) }
-            view.images = ImageLibrary(engine: engine, mode: p.count == 2 ? .fixed(CGSize(width: p[0], height: p[1])) : .missing)
+            view.images = MDImageLoader(engine: engine, mode: p.count == 2 ? .fixed(CGSize(width: p[0], height: p[1])) : .missing)
         }
         scroll.documentView = view
         window.contentView = scroll
-        view.relayout(force: true)
+        view.refresh()
         window.makeFirstResponder(view)
         engine.selectedRange = sel
         if engine.selectedRange != sel {

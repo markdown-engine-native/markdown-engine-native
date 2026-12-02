@@ -1,4 +1,6 @@
 import AppKit
+import CMarkdownEngineNative
+import MarkdownEngineNative
 import CoreGraphics
 import Foundation
 import ImageIO
@@ -17,6 +19,9 @@ enum Snapshot {
         let args = CommandLine.arguments
         if let path = value(args, "--cases") {
             exit(CaseRunner.run(path: path))
+        }
+        if args.contains("--api-test") {
+            exit(ApiTest.run())
         }
         if let script = value(args, "--keytest") {
             keyTest(script: script, file: value(args, "--file"))
@@ -50,11 +55,11 @@ enum Snapshot {
             text = s
         }
 
-        let engine = MdEngineRef(dark: dark, baseSize: size)
-        let images = ImageLibrary(engine: engine)
+        let engine = MDEngine(dark: dark, baseSize: size)
+        let images = MDImageLoader(engine: engine)
         images.baseURL = value(args, "--file").map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
             ?? Bundle.main.resourceURL
-        let customs = CustomBlockHost(engine: engine)
+        let customs = MDCustomBlocks(engine: engine)
         customs.register("swatch", SwatchProvider())
         engine.setText(text, repeating: repeatN)
         _ = engine.layout(width: width)
@@ -87,13 +92,14 @@ enum Snapshot {
         ctx.translateBy(x: 0, y: height * scale)
         ctx.scaleBy(x: scale, y: -scale)
         ctx.translateBy(x: 0, y: -from)
-        ctx.setFillColor(PaintRenderer.color(engine.background))
+        ctx.setFillColor(MDPainter.color(engine.background))
         ctx.fill(CGRect(x: 0, y: from, width: width, height: height))
-        let fonts = FontCache(engine: engine)
+        let fonts = MDFontCache(engine: engine)
         let t0 = CFAbsoluteTimeGetCurrent()
         let list = engine.paint(y0: from, y1: from + height)
-        PaintRenderer.draw(list, in: ctx, fonts: fonts, images: images)
-        customs.drawStatic(in: ctx, visible: CGRect(x: 0, y: from, width: width, height: height), dark: dark)
+        MDPainter.draw(list, in: ctx, fonts: fonts, images: images)
+        customs.drawSnapshots(in: ctx, visible: CGRect(x: 0, y: from, width: width, height: height),
+                              appearance: NSAppearance(named: dark ? .darkAqua : .aqua) ?? NSAppearance.currentDrawing())
         let drawMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000
         if caret != nil, let r = engine.caretRect {
             ctx.setFillColor(CGColor(red: 0.04, green: 0.41, blue: 0.85, alpha: 1))
@@ -134,7 +140,7 @@ enum Snapshot {
         let nativeH = ceil(fit.height)
 
         // Engine: pick the total width whose content column is `width` (padding is 6 % per side).
-        let engine = MdEngineRef(dark: false, baseSize: Float(size))
+        let engine = MDEngine(dark: false, baseSize: Float(size))
         engine.setText(sample)
         let total = width / 0.88
         let pad = (total - width) / 2
@@ -183,8 +189,8 @@ enum Snapshot {
         y += label
         ctx.saveGState()
         ctx.translateBy(x: margin - pad, y: y - topPad)
-        let fonts = FontCache(engine: engine)
-        PaintRenderer.draw(engine.paint(y0: 0, y1: docH), in: ctx, fonts: fonts)
+        let fonts = MDFontCache(engine: engine)
+        MDPainter.draw(engine.paint(y0: 0, y1: docH), in: ctx, fonts: fonts)
         ctx.restoreGState()
         ctx.setStrokeColor(CGColor(gray: 0.85, alpha: 1))
         ctx.stroke(CGRect(x: margin, y: y, width: width, height: docH - topPad * 2))
@@ -217,20 +223,18 @@ enum Snapshot {
             print("no document")
             exit(1)
         }
-        let engine = MdEngineRef(dark: false, baseSize: 15)
+        let engine = MDEngine(dark: false, baseSize: 15)
         engine.setEditable(true, revealMarkers: true)
         engine.setText(text)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 820, height: 700),
                               styleMask: [.titled], backing: .buffered, defer: false)
         let scroll = NSScrollView(frame: window.contentLayoutRect)
-        let view = MarkdownDocumentView(frame: .zero)
-        view.engine = engine
-        view.fontCache = FontCache(engine: engine)
-        view.images = ImageLibrary(engine: engine)
+        let view = MarkdownEditorView(engine: engine)
+        view.images = MDImageLoader(engine: engine)
         view.images?.baseURL = file.map { URL(fileURLWithPath: $0).deletingLastPathComponent() } ?? Bundle.main.resourceURL
         scroll.documentView = view
         window.contentView = scroll
-        view.relayout(force: true)
+        view.refresh()
         window.makeFirstResponder(view)
 
         func show(_ label: String) {

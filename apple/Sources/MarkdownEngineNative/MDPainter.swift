@@ -1,18 +1,19 @@
 import AppKit
+import CMarkdownEngineNative
 import CoreText
 
 /// Native font objects for the engine's font ids. The font bytes belong to the Rust engine (it
 /// keeps them alive as long as it lives), so they are wrapped without copying.
-final class FontCache {
-    private let engine: MdEngineRef
+public final class MDFontCache {
+    private let engine: MDEngine
     private var descriptors: [UInt32: CTFontDescriptor] = [:]
     private var fonts: [UInt64: CTFont] = [:]
 
-    init(engine: MdEngineRef) {
+    public init(engine: MDEngine) {
         self.engine = engine
     }
 
-    func font(_ id: UInt32, size: CGFloat) -> CTFont? {
+    public func font(_ id: UInt32, size: CGFloat) -> CTFont? {
         let key = UInt64(id) << 32 | UInt64(Float(size).bitPattern)
         if let f = fonts[key] { return f }
         guard let desc = descriptor(id) else { return nil }
@@ -38,14 +39,14 @@ final class FontCache {
 }
 
 /// Draws the engine's flat command list with Core Graphics / Core Text.
-enum PaintRenderer {
+public enum MDPainter {
     private enum Kind: UInt32 {
         case glyphs = 1, fillRect, strokeRect, line, fillPath, strokePath, image, custom
     }
 
     private static var colors: [UInt32: CGColor] = [:]
 
-    static func color(_ rgba: UInt32) -> CGColor {
+    public static func color(_ rgba: UInt32) -> CGColor {
         if let c = colors[rgba] { return c }
         let f = { (shift: UInt32) in CGFloat((rgba >> shift) & 0xFF) / 255 }
         let c = CGColor(srgbRed: f(24), green: f(16), blue: f(8), alpha: f(0))
@@ -53,7 +54,7 @@ enum PaintRenderer {
         return c
     }
 
-    static func draw(_ list: MdPaintList, in ctx: CGContext, fonts: FontCache, images: ImageLibrary? = nil) {
+    public static func draw(_ list: MdPaintList, in ctx: CGContext, fonts: MDFontCache, images: MDImageLoader? = nil) {
         guard let cmds = list.cmds else { return }
         var positions: [CGPoint] = []
         for i in 0..<list.cmd_count {
@@ -122,7 +123,7 @@ enum PaintRenderer {
                     ctx.stroke(rect.insetBy(dx: 0.5, dy: 0.5))
                 }
             case .custom:
-                continue // drawn by the custom block's own view (CustomBlockHost)
+                continue // drawn by the custom block's own view or snapshot (MDCustomBlocks)
             case nil:
                 continue
             }
@@ -136,7 +137,7 @@ enum PaintRenderer {
         return CGPath(roundedRect: rect, cornerWidth: r, cornerHeight: r, transform: nil)
     }
 
-    private static func drawGlyphs(_ c: MdCmd, _ list: MdPaintList, _ ctx: CGContext, _ fonts: FontCache,
+    private static func drawGlyphs(_ c: MdCmd, _ list: MdPaintList, _ ctx: CGContext, _ fonts: MDFontCache,
                                    _ positions: inout [CGPoint]) {
         guard let font = fonts.font(c.font, size: CGFloat(c.size)),
               let ids = list.glyph_ids, let pos = list.glyph_pos else { return }

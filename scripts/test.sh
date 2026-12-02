@@ -21,13 +21,17 @@ out="$(cargo test --offline -p mdcore --test editing -- --nocapture 2>&1)" || fa
 printf '%s\n' "$out" | grep -E "^(✗|  - |    want|    got)|^editing scenarios" | awk '!seen[$0]++'
 
 echo "== macOS：真实按键路径"
-cargo build --release --offline -p mdcore --target aarch64-apple-darwin --quiet || exit 1
+bash "$ROOT/scripts/build-xcframework.sh" >/dev/null || exit 1
 cd "$ROOT/demo/macos" || exit 1
 xcodegen generate --quiet || exit 1
 xcodebuild -project MdDemo.xcodeproj -scheme MdDemo -configuration Debug -destination 'platform=macOS' \
   -derivedDataPath build -quiet build 2>&1 | grep -E "error|warning: " || true
 app="$ROOT/demo/macos/build/Build/Products/Debug/MdDemo.app/Contents/MacOS/MdDemo"
 out="$("$app" --cases "$ROOT/tests/editing")" || failed=1
+printf '%s\n' "$out" | grep -Ev "^✓"
+
+echo "== Swift 包的宿主接口"
+out="$("$app" --api-test)" || failed=1
 printf '%s\n' "$out" | grep -Ev "^✓"
 
 if [ "$failed" -ne 0 ]; then

@@ -1,0 +1,250 @@
+import AppKit
+import CMarkdownEngineNative
+
+/// Read-only Markdown (a chat reply, a note bubble, an exercise). Text can be selected and
+/// copied; links open with a plain click; nothing is edited and no markers are shown. Custom
+/// blocks are drawn as snapshots. `height(forWidth:)` lays out synchronously and returns the
+/// height, so a list can size each row. Margins default to 0 (`engine.setPage` changes them).
+public final class MarkdownStaticView: NSView, NSMenuItemValidation {
+    public let engine: MDEngine
+    public let fonts: MDFontCache
+
+    public var images: MDImageLoader? {
+        didSet { images?.onChange = { [weak self] in self?.hostAnswered() } }
+    }
+    public var customBlocks: MDCustomBlocks?
+    public var resolveWiki: ((String) -> MDWikiInfo)?
+    /// A link was clicked. Return true when handled; otherwise web addresses open in the browser.
+    public var onLinkClick: ((MDEngine.Link) -> Bool)?
+    /// Gets the context menu the view built (Copy, Select All); return it changed, another, or nil.
+    public var menuCustomizer: ((NSMenu) -> NSMenu?)?
+    /// Light / dark changed: set colours resolved for the new appearance, then `refresh()`.
+    public var onAppearanceChange: ((MarkdownStaticView) -> Void)?
+    /// The height changed by itself (a web image arrived): resize the row.
+    public var onHeightChange: ((CGFloat) -> Void)?
+    /// Fill the background with the theme's colour (off: transparent, for bubbles with their own).
+    public var drawsBackground = false { didSet { needsDisplay = true } }
+
+    private var laidWidth: CGFloat = -1
+
+    public override var isFlipped: Bool { true }
+    public override var acceptsFirstResponder: Bool { true }
+
+    public init(dark: Bool = false, baseSize: Float = 15) {
+        engine = MDEngine(dark: dark, baseSize: baseSize)
+        fonts = MDFontCache(engine: engine)
+        super.init(frame: .zero)
+        engine.setEditable(false, revealMarkers: false)
+        engine.setPage(top: 0, left: 0, bottom: 0, right: 0, maxWidth: 0)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// The text shown.
+    public var markdown: String {
+        get { engine.source }
+        set {
+            engine.setTextWithoutLayout(newValue)
+            engine.wikiReset()
+            invalidateLayout()
+        }
+    }
+
+    /// Lays out at `width` (synchronously, including the host's answers for images, links and
+    /// custom blocks) and returns the height: top margin + content + bottom margin.
+    public func height(forWidth width: CGFloat) -> CGFloat {
+        layout(at: width)
+        return engine.docHeight
+    }
+
+    /// Lays out again (after changing the page, the theme or anything the host answered).
+    public func refresh() {
+        invalidateLayout()
+    }
+
+    /// Asks `resolveWiki` again for every `[[…]]`.
+    public func reloadWiki() {
+        engine.wikiReset()
+        invalidateLayout()
+    }
+
+    /// Highlights under the text (UTF-16 ranges); an empty list clears them.
+    public func setHighlights(_ items: [(NSRange, NSColor)]) {
+        engine.setHighlights(items)
+        needsDisplay = true
+    }
+
+    public var selectedText: String { engine.selectedText }
+
+    public func clearSelection() {
+        engine.selectedRange = NSRange(location: 0, length: 0)
+        needsDisplay = true
+    }
+
+    /// Frees the layout caches (the row scrolled off screen). Laid out again when drawn or measured.
+    public func purgeCaches() {
+        engine.purgeCaches()
+        customBlocks?.dropSnapshots()
+        laidWidth = -1
+    }
+
+    private func invalidateLayout() {
+        laidWidth = -1
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+    }
+
+    private func layout(at width: CGFloat) {
+        guard width > 0, abs(width - laidWidth) > 0.25 else { return }
+        laidWidth = width
+        engine.layout(width: width)
+        if serveHosts() {
+            engine.layout(width: width)
+        }
+    }
+
+    private func serveHosts() -> Bool {
+        let a = images?.serve() ?? false
+        let b = customBlocks?.serve() ?? false
+        var c = false
+        if let resolve = resolveWiki {
+            while let (id, target) = engine.nextWikiRequest() {
+                let r = resolve(target)
+                engine.setWiki(id, exists: r.exists, display: r.display, tooltip: r.tooltip)
+                c = true
+            }
+        }
+        return a || b || c
+    }
+
+    /// An answer arrived later (a web image): lay out again and report the new height.
+    private func hostAnswered() {
+        let w = laidWidth > 0 ? laidWidth : bounds.width
+        laidWidth = -1
+        guard w > 0 else { return }
+        let h = height(forWidth: w)
+        invalidateIntrinsicContentSize()
+        needsDisplay = true
+        onHeightChange?(h)
+    }
+
+    public override var intrinsicContentSize: NSSize {
+        let w = laidWidth > 0 ? laidWidth : bounds.width
+        guard w > 0 else { return NSSize(width: NSView.noIntrinsicMetric, height: NSView.noIntrinsicMetric) }
+        return NSSize(width: NSView.noIntrinsicMetric, height: height(forWidth: w))
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        let widthChanged = abs(newSize.width - frame.width) > 0.25
+        super.setFrameSize(newSize)
+        if widthChanged {
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        }
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        customBlocks?.dropSnapshots()
+        onAppearanceChange?(self)
+    }
+
+    // MARK: Drawing
+
+    public override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        layout(at: bounds.width)
+        if drawsBackground {
+            ctx.setFillColor(MDPainter.color(engine.background))
+            ctx.fill(dirtyRect)
+        }
+        let list = engine.paint(y0: dirtyRect.minY, y1: dirtyRect.maxY)
+        MDPainter.draw(list, in: ctx, fonts: fonts, images: images)
+        // Snapshots follow the engine's light / dark theme (a bubble pinned light in dark mode stays light).
+        let appearance = NSAppearance(named: engine.dark ? .darkAqua : .aqua) ?? effectiveAppearance
+        customBlocks?.drawSnapshots(in: ctx, visible: dirtyRect, appearance: appearance)
+    }
+
+    // MARK: Mouse and keys
+
+    public override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let p = convert(event.locationInWindow, from: nil)
+        if event.clickCount == 1, !event.modifierFlags.contains(.shift), let link = engine.link(at: p) {
+            MarkdownEditorView.open(link, handler: onLinkClick)
+            return
+        }
+        engine.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
+        needsDisplay = true
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        autoscroll(with: event)
+        engine.mouseDragged(convert(event.locationInWindow, from: nil))
+        needsDisplay = true
+    }
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInActiveApp, .inVisibleRect, .cursorUpdate],
+                                       owner: self, userInfo: nil))
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        updatePointer(convert(event.locationInWindow, from: nil))
+    }
+
+    public override func cursorUpdate(with event: NSEvent) {
+        updatePointer(convert(event.locationInWindow, from: nil))
+    }
+
+    private func updatePointer(_ p: CGPoint) {
+        guard bounds.contains(p) else { return }
+        let link = engine.link(at: p)
+        (link != nil ? NSCursor.pointingHand : NSCursor.iBeam).set()
+        let tip = link.flatMap { $0.kind == .wiki ? engine.wikiTooltip($0.target) : nil }
+        if toolTip != tip { toolTip = tip }
+    }
+
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, event.modifierFlags.contains(.command) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "c": copy(nil); return true
+        case "a": selectAll(nil); return true
+        default: return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        window?.makeFirstResponder(self)
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let copyItem = NSMenuItem(title: MDL("Copy"), action: #selector(copy(_:)), keyEquivalent: "")
+        copyItem.target = self
+        copyItem.isEnabled = engine.selectedRange.length > 0
+        menu.addItem(copyItem)
+        let all = NSMenuItem(title: MDL("Select All"), action: #selector(selectAll(_:)), keyEquivalent: "")
+        all.target = self
+        menu.addItem(all)
+        guard let customize = menuCustomizer else { return menu }
+        return customize(menu)
+    }
+
+    /// Copies the selection as Markdown, plus HTML (tables paste as tables).
+    @objc public func copy(_ sender: Any?) {
+        MarkdownEditorView.copyToPasteboard(engine.selectedText)
+    }
+
+    @objc public override func selectAll(_ sender: Any?) {
+        engine.command(Int(MD_SELECT_ALL))
+        needsDisplay = true
+    }
+
+    public func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(copy(_:)) ? engine.selectedRange.length > 0 : true
+    }
+}

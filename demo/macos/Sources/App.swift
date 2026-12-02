@@ -1,4 +1,6 @@
 import AppKit
+import CMarkdownEngineNative
+import MarkdownEngineNative
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -24,11 +26,10 @@ struct MdDemoApp: App {
 
 @MainActor
 final class DemoModel: ObservableObject {
-    let engine: MdEngineRef
-    let fontCache: FontCache
-    let images: ImageLibrary
-    let customBlocks: CustomBlockHost
-    weak var documentView: MarkdownDocumentView?
+    let engine: MDEngine
+    let images: MDImageLoader
+    let customBlocks: MDCustomBlocks
+    weak var documentView: MarkdownEditorView?
 
     @Published var stats = MdStats()
     @Published var drawMs: Double = 0
@@ -54,11 +55,10 @@ final class DemoModel: ObservableObject {
     private var fileURL: URL?
 
     init() {
-        engine = MdEngineRef(dark: false, baseSize: 15)
+        engine = MDEngine(dark: false, baseSize: 15)
         engine.setEditable(true, revealMarkers: true)
-        fontCache = FontCache(engine: engine)
-        images = ImageLibrary(engine: engine)
-        customBlocks = CustomBlockHost(engine: engine)
+        images = MDImageLoader(engine: engine)
+        customBlocks = MDCustomBlocks(engine: engine)
         customBlocks.register("swatch", SwatchProvider())
         loadSample(repeating: 1)
     }
@@ -104,21 +104,21 @@ final class DemoModel: ObservableObject {
     }
 
     /// `[[name#heading]]`: exists when `name.md` is next to the document (grey otherwise).
-    func resolveWiki(_ target: String) -> (exists: Bool, display: String?, tooltip: String?) {
+    func resolveWiki(_ target: String) -> MDWikiInfo {
         var name = target
         if let hash = name.firstIndex(of: "#") { name = String(name[..<hash]) }
-        if name.isEmpty { return (true, nil, nil) } // [[#heading]] in this document
+        if name.isEmpty { return MDWikiInfo() } // [[#heading]] in this document
         if (name as NSString).pathExtension.isEmpty { name += ".md" }
-        guard let folder = fileURL?.deletingLastPathComponent() ?? images.baseURL else { return (false, nil, nil) }
+        guard let folder = fileURL?.deletingLastPathComponent() ?? images.baseURL else { return MDWikiInfo(exists: false) }
         let url = URL(fileURLWithPath: name, relativeTo: folder).standardizedFileURL
         let exists = FileManager.default.fileExists(atPath: url.path)
-        return (exists, nil, exists ? url.path : String(format: L("Cannot find %@"), name))
+        return MDWikiInfo(exists: exists, tooltip: exists ? url.path : String(format: L("Cannot find %@"), name))
     }
 
     /// ⌘-click on a link. `[[name]]` and relative paths open that note from the document's
     /// folder (Obsidian looks through the whole vault; this demo only looks next to the file).
     /// Web addresses are left to the view (browser).
-    func openLink(_ link: MdEngineRef.Link) -> Bool {
+    func openLink(_ link: MDEngine.Link) -> Bool {
         var path = link.target
         // `#heading` / `[[#heading]]`: a heading of this document.
         if path.hasPrefix("#") {
@@ -167,7 +167,7 @@ final class DemoModel: ObservableObject {
             if images.baseURL?.standardizedFileURL != folder.standardizedFileURL {
                 // Saved somewhere else: relative image paths now start from there.
                 images.reset(baseURL: folder)
-                documentView?.relayout(force: true)
+                documentView?.refresh()
             }
             fileURL = url
             title = url.lastPathComponent
@@ -193,7 +193,7 @@ final class DemoModel: ObservableObject {
 
     // MARK: Find
 
-    func handleFind(_ action: FindAction) {
+    func handleFind(_ action: MDFindAction) {
         switch action {
         case .show:
             findVisible = true
@@ -265,7 +265,7 @@ final class DemoModel: ObservableObject {
     func applyTheme() {
         engine.setTheme(dark: dark, baseSize: Float(baseSize))
         engine.setEditable(true, revealMarkers: revealMarkers)
-        documentView?.relayout(force: true)
+        documentView?.refresh()
     }
 
     /// Called from layout / draw, i.e. possibly inside a SwiftUI update: publish on the next turn.

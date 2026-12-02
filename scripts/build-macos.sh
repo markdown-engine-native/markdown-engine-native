@@ -9,6 +9,9 @@ cd "$ROOT"
 cargo test --offline -p mdcore --lib
 cargo build --release --offline -p mdcore --target aarch64-apple-darwin
 
+# The Swift package needs the XCFramework before Xcode resolves it.
+bash "$ROOT/scripts/build-xcframework.sh"
+
 cd "$ROOT/demo/macos"
 xcodegen generate --quiet
 xcodebuild -project MdDemo.xcodeproj -scheme MdDemo -configuration Debug \

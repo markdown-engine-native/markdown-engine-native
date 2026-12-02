@@ -29,7 +29,7 @@
 
 ## 试用
 
-需要 macOS 15 以上、Xcode 和 Rust，从源码编译，步骤见 [DEV.md](DEV.md)。
+需要 macOS 15 以上、Xcode 和 Rust，从源码编译，步骤见 [DEV.md](DEV.md)。macOS App 可以通过仓库里的 Swift 包直接用上编辑视图和只读视图。
 
 ## 许可证
 

@@ -68,4 +68,5 @@ after:
 - 单元测试：`cargo test -p mdcore --lib`（解析、映射、编辑命令的细节）。
 - 离屏出图：`MdDemo --snapshot out.png [--find 文字 --around-caret]`、`MdDemo --compare out.png`（和原生 Core Text 对比）。
 - 单条按键脚本：`MdDemo --keytest "find:…|key:return|type:…" --out 图.png`，打印光标附近的源码。
-- 输入日志：创建 `~/Library/Logs/MdDemo-input.log` 后，App 记录每次按键走的路径。
+- 输入日志：创建 `~/Library/Logs/MarkdownEngineNative-input.log` 后，用到这个包的 App 都会记录每次按键走的路径。
+- 包的宿主接口：`MdDemo --api-test`，逐条检查设正文、替换、按键拦截、菜单加工、`[[…]]` 解析、页边、只读视图、自定义块写回（`scripts/test.sh` 的最后一步）。

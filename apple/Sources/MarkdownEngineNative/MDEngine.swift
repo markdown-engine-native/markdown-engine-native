@@ -1,15 +1,23 @@
 import AppKit
+import CMarkdownEngineNative
 import CoreGraphics
 import Foundation
 
 /// Swift owner of one Rust engine (`mdcore`). Main thread only. Text positions are UTF-16, the
 /// same unit as `NSRange`.
-final class MdEngineRef {
-    let raw: OpaquePointer
+public final class MDEngine {
+    /// The C engine (crates/mdcore/include/mdcore.h), for calls this wrapper does not cover.
+    public let raw: OpaquePointer
 
-    init(dark: Bool, baseSize: Float) {
+    public init(dark: Bool, baseSize: Float) {
         raw = md_engine_new(dark, baseSize)
+        self.baseSize = baseSize
+        self.dark = dark
     }
+
+    /// Body text size and appearance as last set.
+    public private(set) var baseSize: Float
+    public private(set) var dark: Bool
 
     deinit {
         md_engine_free(raw)
@@ -17,59 +25,62 @@ final class MdEngineRef {
 
     // MARK: Document
 
-    func setText(_ text: String) {
+    public func setText(_ text: String) {
         var text = text
         text.withUTF8 { md_set_text(raw, $0.baseAddress, $0.count) }
     }
 
     /// `n` copies of `text`, every line of each later copy made unique (for honest timings).
-    func setText(_ text: String, repeating n: Int) {
+    public func setText(_ text: String, repeating n: Int) {
         var text = text
         text.withUTF8 { md_set_text_repeated(raw, $0.baseAddress, $0.count, UInt32(max(n, 1))) }
     }
 
-    var source: String {
+    public var source: String {
         var len = 0
         guard let p = md_source(raw, &len), len > 0 else { return "" }
         return String(decoding: UnsafeBufferPointer(start: p, count: len), as: UTF8.self)
     }
 
-    var revision: UInt64 { md_revision(raw) }
+    public var revision: UInt64 { md_revision(raw) }
 
-    func setTheme(dark: Bool, baseSize: Float) {
+    public func setTheme(dark: Bool, baseSize: Float) {
+        self.dark = dark
+        self.baseSize = baseSize
         md_set_theme(raw, dark, baseSize)
     }
 
-    func setEditable(_ editable: Bool, revealMarkers: Bool) {
+    public func setEditable(_ editable: Bool, revealMarkers: Bool) {
+        self.revealMarkers = revealMarkers
         md_set_editable(raw, editable, revealMarkers)
     }
 
     /// Lays out the document at `width`; returns its height.
-    func layout(width: CGFloat) -> CGFloat {
+    @discardableResult public func layout(width: CGFloat) -> CGFloat {
         CGFloat(md_layout(raw, Float(width)))
     }
 
-    var docHeight: CGFloat { CGFloat(md_doc_height(raw)) }
+    public var docHeight: CGFloat { CGFloat(md_doc_height(raw)) }
 
     /// Draw commands for the document rows `y0..<y1`. Valid until the next call on this engine.
-    func paint(y0: CGFloat, y1: CGFloat) -> MdPaintList {
+    public func paint(y0: CGFloat, y1: CGFloat) -> MdPaintList {
         var list = MdPaintList()
         md_paint(raw, Float(y0), Float(y1), &list)
         return list
     }
 
-    func font(_ id: UInt32) -> MdFontInfo? {
+    public func font(_ id: UInt32) -> MdFontInfo? {
         var info = MdFontInfo()
         return md_font(raw, id, &info) ? info : nil
     }
 
-    var stats: MdStats {
+    public var stats: MdStats {
         var s = MdStats()
         md_stats(raw, &s)
         return s
     }
 
-    var background: UInt32 { md_background(raw) }
+    public var background: UInt32 { md_background(raw) }
 
     // MARK: Editing
 
@@ -78,13 +89,13 @@ final class MdEngineRef {
         return (Int64(r.location), Int64(r.length))
     }
 
-    func insert(_ s: String, replacing r: NSRange? = nil) {
+    public func insert(_ s: String, replacing r: NSRange? = nil) {
         var s = s
         let (a, l) = repl(r)
         s.withUTF8 { md_insert_text(raw, $0.baseAddress, $0.count, a, l) }
     }
 
-    func setMarked(_ s: String, selected: NSRange, replacing r: NSRange?) {
+    public func setMarked(_ s: String, selected: NSRange, replacing r: NSRange?) {
         var s = s
         let (a, l) = repl(r)
         s.withUTF8 {
@@ -92,14 +103,14 @@ final class MdEngineRef {
         }
     }
 
-    func unmark() { md_unmark_text(raw) }
+    public func unmark() { md_unmark_text(raw) }
 
-    var markedRange: NSRange? {
+    public var markedRange: NSRange? {
         var s: UInt32 = 0, l: UInt32 = 0
         return md_marked_range(raw, &s, &l) ? NSRange(location: Int(s), length: Int(l)) : nil
     }
 
-    var selectedRange: NSRange {
+    public var selectedRange: NSRange {
         get {
             var s: UInt32 = 0, l: UInt32 = 0
             md_selected_range(raw, &s, &l)
@@ -108,9 +119,9 @@ final class MdEngineRef {
         set { md_set_selected_range(raw, UInt32(newValue.location), UInt32(newValue.length)) }
     }
 
-    var lengthU16: Int { Int(md_length_u16(raw)) }
+    public var lengthU16: Int { Int(md_length_u16(raw)) }
 
-    func substring(_ r: NSRange) -> (String, NSRange) {
+    public func substring(_ r: NSRange) -> (String, NSRange) {
         var len = 0
         var a: UInt32 = 0, l: UInt32 = 0
         guard let p = md_substring(raw, UInt32(max(r.location, 0)), UInt32(max(r.length, 0)), &len, &a, &l) else {
@@ -120,51 +131,51 @@ final class MdEngineRef {
         return (s, NSRange(location: Int(a), length: Int(l)))
     }
 
-    func firstRect(_ r: NSRange) -> CGRect? {
+    public func firstRect(_ r: NSRange) -> CGRect? {
         var out = MdRect()
         return md_first_rect(raw, UInt32(max(r.location, 0)), UInt32(max(r.length, 0)), &out) ? out.cg : nil
     }
 
-    func index(at p: CGPoint) -> Int {
+    public func index(at p: CGPoint) -> Int {
         Int(md_index_at(raw, Float(p.x), Float(p.y)))
     }
 
-    var caretRect: CGRect? {
+    public var caretRect: CGRect? {
         var out = MdRect()
         return md_caret_rect(raw, &out) ? out.cg : nil
     }
 
-    func command(_ c: Int, extend: Bool = false) {
+    public func command(_ c: Int, extend: Bool = false) {
         md_command(raw, UInt32(c) | (extend ? UInt32(MD_EXTEND) : 0))
     }
 
-    func mouseDown(_ p: CGPoint, clicks: Int, shift: Bool) {
+    public func mouseDown(_ p: CGPoint, clicks: Int, shift: Bool) {
         md_mouse(raw, 0, Float(p.x), Float(p.y), UInt32(max(clicks, 1)), shift)
     }
 
-    func mouseDragged(_ p: CGPoint) {
+    public func mouseDragged(_ p: CGPoint) {
         md_mouse(raw, 1, Float(p.x), Float(p.y), 0, false)
     }
 
-    @discardableResult func undo() -> Bool { md_undo(raw) }
-    @discardableResult func redo() -> Bool { md_redo(raw) }
-    var canUndo: Bool { md_can_undo(raw) }
-    var canRedo: Bool { md_can_redo(raw) }
+    @discardableResult public func undo() -> Bool { md_undo(raw) }
+    @discardableResult public func redo() -> Bool { md_redo(raw) }
+    public var canUndo: Bool { md_can_undo(raw) }
+    public var canRedo: Bool { md_can_redo(raw) }
 
-    func setAutoPair(_ on: Bool) { md_set_auto_pair(raw, on) }
+    public func setAutoPair(_ on: Bool) { md_set_auto_pair(raw, on) }
 
     // MARK: Links
 
-    struct Link {
-        enum Kind { case url, wiki }
-        let kind: Kind
+    public struct Link {
+        public enum Kind { case url, wiki }
+        public let kind: Kind
         /// As written: a web address, a relative path / `#heading`, or a note name (`name#heading`).
-        let target: String
-        let range: NSRange
+        public let target: String
+        public let range: NSRange
     }
 
     /// The link drawn at a point in document coordinates (on its text, not just its line).
-    func link(at p: CGPoint) -> Link? {
+    public func link(at p: CGPoint) -> Link? {
         var kind: UInt32 = 0, start: UInt32 = 0, len: UInt32 = 0
         var ptr: UnsafePointer<UInt8>?
         var n = 0
@@ -175,7 +186,7 @@ final class MdEngineRef {
 
     // MARK: [[…]] resolved by the host
 
-    func nextWikiRequest() -> (UInt32, String)? {
+    public func nextWikiRequest() -> (UInt32, String)? {
         var p: UnsafePointer<UInt8>?
         var n = 0
         let id = md_wiki_next_request(raw, &p, &n)
@@ -184,12 +195,12 @@ final class MdEngineRef {
     }
 
     /// `display` nil = show the target as written; `tooltip` nil = none.
-    func setWiki(_ id: UInt32, exists: Bool, display: String?, tooltip: String?) {
+    public func setWiki(_ id: UInt32, exists: Bool, display: String?, tooltip: String?) {
         var d = display ?? "", t = tooltip ?? ""
         d.withUTF8 { dp in t.withUTF8 { tp in md_wiki_set(raw, id, exists, dp.baseAddress, dp.count, tp.baseAddress, tp.count) } }
     }
 
-    func wikiTooltip(_ target: String) -> String? {
+    public func wikiTooltip(_ target: String) -> String? {
         var t = target
         var p: UnsafePointer<UInt8>?
         var n = 0
@@ -198,10 +209,10 @@ final class MdEngineRef {
         return String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self)
     }
 
-    func wikiReset() { md_wiki_reset(raw) }
+    public func wikiReset() { md_wiki_reset(raw) }
 
     /// Markdown → HTML (the clipboard's second flavour: tables paste as tables in Numbers / Word).
-    static func html(_ markdown: String) -> String {
+    public static func html(_ markdown: String) -> String {
         var m = markdown
         var p: UnsafePointer<UInt8>?
         var n = 0
@@ -211,15 +222,15 @@ final class MdEngineRef {
 
     // MARK: Outline
 
-    struct Heading: Identifiable {
-        let level: Int
-        let text: String
+    public struct Heading: Identifiable {
+        public let level: Int
+        public let text: String
         /// UTF-16 position of the heading's line.
-        let position: Int
-        var id: Int { position }
+        public let position: Int
+        public var id: Int { position }
     }
 
-    func outline() -> [Heading] {
+    public func outline() -> [Heading] {
         let n = md_outline(raw)
         var out: [Heading] = []
         out.reserveCapacity(Int(n))
@@ -235,7 +246,7 @@ final class MdEngineRef {
     }
 
     /// UTF-16 position of the heading a `#fragment` points to (heading text or GitHub anchor).
-    func findHeading(_ fragment: String) -> Int? {
+    public func findHeading(_ fragment: String) -> Int? {
         var start: UInt32 = 0
         var f = fragment
         let ok = f.withUTF8 { md_find_heading(raw, $0.baseAddress, $0.count, &start) }
@@ -243,34 +254,34 @@ final class MdEngineRef {
     }
 
     /// Top of a UTF-16 position in document coordinates.
-    func y(of position: Int) -> CGFloat { CGFloat(md_y_of(raw, UInt32(max(0, position)))) }
+    public func y(of position: Int) -> CGFloat { CGFloat(md_y_of(raw, UInt32(max(0, position)))) }
 
     // MARK: Custom blocks (see CustomBlocks.swift)
 
-    struct CustomRequest {
-        let id: UInt32
-        let lang: String
-        let source: String
-        let width: CGFloat
+    public struct CustomRequest {
+        public let id: UInt32
+        public let lang: String
+        public let source: String
+        public let width: CGFloat
     }
 
-    struct CustomFrame {
-        let id: UInt32
+    public struct CustomFrame {
+        public let id: UInt32
         /// UTF-16 position of the block's first source line.
-        let sourceStart: Int
-        let rect: CGRect
+        public let sourceStart: Int
+        public let rect: CGRect
     }
 
     private static func string(_ p: UnsafePointer<UInt8>?, _ n: Int) -> String {
         p.map { String(decoding: UnsafeBufferPointer(start: $0, count: n), as: UTF8.self) } ?? ""
     }
 
-    func registerCustom(_ lang: String) {
+    public func registerCustom(_ lang: String) {
         var l = lang
         l.withUTF8 { md_custom_register(raw, $0.baseAddress, $0.count) }
     }
 
-    func nextCustomRequest() -> CustomRequest? {
+    public func nextCustomRequest() -> CustomRequest? {
         var id: UInt32 = 0, width: Float = 0
         var lp: UnsafePointer<UInt8>?, sp: UnsafePointer<UInt8>?
         var ln = 0, sn = 0
@@ -278,18 +289,18 @@ final class MdEngineRef {
         return CustomRequest(id: id, lang: Self.string(lp, ln), source: Self.string(sp, sn), width: CGFloat(width))
     }
 
-    func customInfo(_ id: UInt32) -> (lang: String, source: String)? {
+    public func customInfo(_ id: UInt32) -> (lang: String, source: String)? {
         var lp: UnsafePointer<UInt8>?, sp: UnsafePointer<UInt8>?
         var ln = 0, sn = 0
         guard md_custom_info(raw, id, &lp, &ln, &sp, &sn) else { return nil }
         return (Self.string(lp, ln), Self.string(sp, sn))
     }
 
-    func setCustomHeight(_ id: UInt32, _ height: CGFloat) {
+    public func setCustomHeight(_ id: UInt32, _ height: CGFloat) {
         md_custom_set_height(raw, id, Float(height))
     }
 
-    func customFrames() -> [CustomFrame] {
+    public func customFrames() -> [CustomFrame] {
         let n = md_custom_frames(raw, nil, 0)
         guard n > 0 else { return [] }
         var buf = [MdCustomFrame](repeating: MdCustomFrame(), count: n)
@@ -303,7 +314,7 @@ final class MdEngineRef {
     // MARK: Images (see ImageLibrary)
 
     /// The next image source the engine met that has not been handed out yet.
-    func nextImageRequest() -> (UInt32, String)? {
+    public func nextImageRequest() -> (UInt32, String)? {
         var p: UnsafePointer<UInt8>?
         var len = 0
         let id = md_image_next_request(raw, &p, &len)
@@ -313,74 +324,182 @@ final class MdEngineRef {
     }
 
     /// Natural size in pixels; `.zero` = cannot be loaded. Takes effect at the next layout.
-    func setImageSize(_ id: UInt32, _ size: CGSize) {
+    public func setImageSize(_ id: UInt32, _ size: CGSize) {
         md_image_set_size(raw, id, Float(size.width), Float(size.height))
     }
 
-    func imageReset() { md_image_reset(raw) }
+    public func imageReset() { md_image_reset(raw) }
 
     // MARK: Tables
 
-    struct TableState {
-        let row: Int, col: Int, rows: Int, cols: Int
+    public struct TableState {
+        public let row: Int, col: Int, rows: Int, cols: Int
     }
 
-    var tableState: TableState? {
+    public var tableState: TableState? {
         var r: UInt32 = 0, c: UInt32 = 0, nr: UInt32 = 0, nc: UInt32 = 0
         guard md_table_state(raw, &r, &c, &nr, &nc) else { return nil }
         return TableState(row: Int(r), col: Int(c), rows: Int(nr), cols: Int(nc))
     }
 
-    @discardableResult func tableOp(_ op: Int) -> Bool { md_table_op(raw, UInt32(op)) }
+    @discardableResult public func tableOp(_ op: Int) -> Bool { md_table_op(raw, UInt32(op)) }
 
     /// The caret column's alignment as an MD_TABLE_ALIGN_* code; 0 outside a table.
-    var tableAlign: Int { Int(md_table_align(raw)) }
+    public var tableAlign: Int { Int(md_table_align(raw)) }
 
     // MARK: Find
 
-    @discardableResult func find(_ q: String, caseSensitive: Bool) -> Int {
+    @discardableResult public func find(_ q: String, caseSensitive: Bool) -> Int {
         var q = q
         return q.withUTF8 { Int(md_find(raw, $0.baseAddress, $0.count, caseSensitive)) }
     }
 
-    @discardableResult func findNext(backwards: Bool) -> Bool { md_find_next(raw, backwards) }
+    @discardableResult public func findNext(backwards: Bool) -> Bool { md_find_next(raw, backwards) }
 
-    var findStatus: (count: Int, current: Int?) {
+    public var findStatus: (count: Int, current: Int?) {
         var n: UInt32 = 0
         var c: Int32 = -1
         md_find_status(raw, &n, &c)
         return (Int(n), c >= 0 ? Int(c) : nil)
     }
 
-    @discardableResult func replace(with s: String, all: Bool) -> Int {
+    @discardableResult public func replace(with s: String, all: Bool) -> Int {
         var s = s
         return s.withUTF8 { Int(md_replace(raw, $0.baseAddress, $0.count, all)) }
     }
 
-    func findClear() { md_find_clear(raw) }
+    public func findClear() { md_find_clear(raw) }
 
     // MARK: Spelling support
 
-    func proseRanges(y0: CGFloat, y1: CGFloat) -> [NSRange] {
+    public func proseRanges(y0: CGFloat, y1: CGFloat) -> [NSRange] {
         let cap = 4096
         var buf = [UInt32](repeating: 0, count: 2 * cap)
         let n = md_prose_ranges(raw, Float(y0), Float(y1), &buf, cap)
         return (0..<min(n, cap)).map { NSRange(location: Int(buf[2 * $0]), length: Int(buf[2 * $0 + 1])) }
     }
 
-    func rangeRects(_ r: NSRange) -> [CGRect] {
+    public func rangeRects(_ r: NSRange) -> [CGRect] {
         var buf = [MdRect](repeating: MdRect(), count: 64)
         let n = md_range_rects(raw, UInt32(r.location), UInt32(r.length), &buf, 64)
         return buf.prefix(n).map(\.cg)
     }
 
-    var selectedText: String {
+    public var selectedText: String {
         var len = 0
         guard let p = md_selected_text(raw, &len), len > 0 else { return "" }
         return String(decoding: UnsafeBufferPointer(start: p, count: len), as: UTF8.self)
     }
+    // MARK: Text and width without layout
+
+    /// Replaces the document without laying it out (lay out with the right width next).
+    public func setTextWithoutLayout(_ text: String) {
+        var text = text
+        text.withUTF8 { md_set_text_no_layout(raw, $0.baseAddress, $0.count) }
+    }
+
+    /// The width edits and `setText` lay out at, without laying out now.
+    public func setWidth(_ width: CGFloat) { md_set_width(raw, Float(width)) }
+
+    /// Replaces a UTF-16 range with `text` as one undo step (the caret goes after it).
+    public func replace(_ range: NSRange, with text: String) {
+        var t = text
+        t.withUTF8 { md_replace_range(raw, UInt32(max(range.location, 0)), UInt32(max(range.length, 0)), $0.baseAddress, $0.count) }
+    }
+
+    // MARK: Page, theme, read-only helpers
+
+    /// Margins and widest text column in points; negative = automatic, `maxWidth` 0 = no limit.
+    public func setPage(top: CGFloat = -1, left: CGFloat = -1, bottom: CGFloat = -1, right: CGFloat = -1, maxWidth: CGFloat = 0) {
+        md_set_page(raw, Float(top), Float(left), Float(bottom), Float(right), Float(maxWidth))
+    }
+
+    /// Left edge of the text column after the last layout.
+    public var contentX: CGFloat { CGFloat(md_content_x(raw)) }
+
+    public func setThemeColor(_ key: MDThemeColor, _ color: NSColor) {
+        md_theme_set_color(raw, key.rawValue, MDEngine.rgba(color))
+    }
+
+    public func setThemeColor(_ key: MDThemeColor, rgba: UInt32) {
+        md_theme_set_color(raw, key.rawValue, rgba)
+    }
+
+    public func setThemeValue(_ key: MDThemeValue, _ value: CGFloat) {
+        md_theme_set_value(raw, key.rawValue, Float(value))
+    }
+
+    /// Heading sizes (× text size) for levels 1–6.
+    public func setHeadingScales(_ scales: [CGFloat]) {
+        for (i, v) in scales.prefix(6).enumerated() { md_theme_set_value(raw, UInt32(MD_THEME_HEADING_SCALE_1) + UInt32(i), Float(v)) }
+    }
+
+    /// Space above headings (× text size) for levels 1–6.
+    public func setHeadingGaps(_ gaps: [CGFloat]) {
+        for (i, v) in gaps.prefix(6).enumerated() { md_theme_set_value(raw, UInt32(MD_THEME_HEADING_GAP_1) + UInt32(i), Float(v)) }
+    }
+
+    public func resetTheme() { md_theme_reset(raw) }
+
+    /// 0xRRGGBBAA of a colour in sRGB (resolve dynamic colours under the right appearance first).
+    public static func rgba(_ color: NSColor) -> UInt32 {
+        let c = color.usingColorSpace(.sRGB) ?? color
+        let f = { (v: CGFloat) in UInt32(max(0, min(255, (v * 255).rounded()))) }
+        return f(c.redComponent) << 24 | f(c.greenComponent) << 16 | f(c.blueComponent) << 8 | f(c.alphaComponent)
+    }
+
+    /// Highlights drawn under the text (UTF-16 ranges); an empty list clears them.
+    public func setHighlights(_ items: [(NSRange, NSColor)]) {
+        var buf = items.map { MdHighlight(start: UInt32(max($0.0.location, 0)), len: UInt32(max($0.0.length, 0)), color: MDEngine.rgba($0.1)) }
+        md_set_highlights(raw, &buf, buf.count)
+    }
+
+    /// Frees layout caches (off screen); lay out again before drawing.
+    public func purgeCaches() { md_purge_caches(raw) }
+
+    /// A custom block's view writes its source back (one undo step).
+    @discardableResult public func replaceCustomSource(_ id: UInt32, _ source: String) -> Bool {
+        var s = source
+        return s.withUTF8 { md_custom_replace_source(raw, id, $0.baseAddress, $0.count) }
+    }
+
+    /// The source of image `id` as written.
+    public func imageSource(_ id: UInt32) -> String? {
+        var p: UnsafePointer<UInt8>?
+        var n = 0
+        guard md_image_url(raw, id, &p, &n) else { return nil }
+        return Self.string(p, n)
+    }
+
+    public func setEditable(_ editable: Bool) { setEditable(editable, revealMarkers: revealMarkers) }
+
+    /// Whether markers are revealed at the caret (kept for `setEditable(_:)`).
+    public private(set) var revealMarkers = true
+
+    // MARK: Engine-free tools
+
+    /// nil when RaTeX can lay out `tex` (without `$`), else its error message.
+    public static func mathError(_ tex: String, display: Bool) -> String? {
+        var t = tex
+        var p: UnsafePointer<UInt8>?
+        var n = 0
+        let ok = t.withUTF8 { md_math_check($0.baseAddress, $0.count, display, &p, &n) }
+        return ok ? nil : string(p, n)
+    }
 }
 
 extension MdRect {
-    var cg: CGRect { CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(w), height: CGFloat(h)) }
+    public var cg: CGRect { CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(w), height: CGFloat(h)) }
+}
+
+/// Theme colours a host can override (`MDEngine.setThemeColor`).
+public enum MDThemeColor: UInt32 {
+    case text = 1, muted, link, marker, codeBlockBackground, codeBackground, quoteBar, tableBorder
+    case tableHeaderBackground, background, accent, highlightBackground, rule, error, findBackground, tableStripe
+}
+
+/// Layout values a host can override (`MDEngine.setThemeValue`; headings: `setHeadingScales` / `setHeadingGaps`).
+public enum MDThemeValue: UInt32 {
+    /// Indent of each list level in points (0 = by marker kind).
+    case listIndent = 120
 }

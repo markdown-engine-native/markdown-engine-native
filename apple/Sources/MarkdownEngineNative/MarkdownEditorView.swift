@@ -1,0 +1,800 @@
+import AppKit
+import CMarkdownEngineNative
+import QuartzCore
+
+public enum MDFindAction {
+    case show, next, previous, useSelection
+}
+
+/// What the host says about a `[[target]]`.
+public struct MDWikiInfo {
+    /// Missing targets are drawn grey.
+    public var exists: Bool
+    /// Shown instead of the target when no alias is written (`[[书名#page=152]]` → `p.152`).
+    public var display: String?
+    /// Hover text.
+    public var tooltip: String?
+
+    public init(exists: Bool = true, display: String? = nil, tooltip: String? = nil) {
+        self.exists = exists
+        self.display = display
+        self.tooltip = tooltip
+    }
+}
+
+/// Records every input call when ~/Library/Logs/MarkdownEngineNative-input.log exists (create
+/// it to turn the log on): which path a key took is the first thing to know when editing goes wrong.
+enum InputLog {
+    private static let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Logs/MarkdownEngineNative-input.log")
+    static let enabled = FileManager.default.fileExists(atPath: url.path)
+
+    static func write(_ line: @autoclosure () -> String) {
+        guard enabled, let h = try? FileHandle(forWritingTo: url) else { return }
+        h.seekToEndOfFile()
+        h.write(Data("\(Date().timeIntervalSince1970) \(line())\n".utf8))
+        try? h.close()
+    }
+}
+
+/// The Markdown editor (live preview: markers show where the caret is). The Rust engine owns the
+/// text, the selection, layout and every editing rule; this view forwards input (keys, input
+/// method, mouse, menus), draws, blinks the caret, keeps it visible and runs the spell checker.
+///
+/// Put it in a scroll view with `makeScrollView()`. All positions are UTF-16 (`NSRange`).
+public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemValidation, NSServicesMenuRequestor {
+    public let engine: MDEngine
+    public let fonts: MDFontCache
+
+    /// Loads the pictures the engine asks for; nil = images stay placeholders.
+    public var images: MDImageLoader? {
+        didSet { images?.onChange = { [weak self] in self?.refresh() } }
+    }
+    /// Measures and shows custom blocks (registered fence languages).
+    public var customBlocks: MDCustomBlocks? {
+        didSet { wireCustomBlocks() }
+    }
+    /// Says what a `[[target]]` is. Nil: every target looks like an ordinary link.
+    public var resolveWiki: ((String) -> MDWikiInfo)?
+
+    /// The user (or `replace`) changed the text; gets the whole new text. `setText` does not call it.
+    public var onTextChange: ((String) -> Void)?
+    public var onSelectionChange: (() -> Void)?
+    public var onLayout: (() -> Void)?
+    /// Milliseconds spent in each `draw`.
+    public var onDraw: ((Double) -> Void)?
+    public var onFind: ((MDFindAction) -> Void)?
+    /// A link was ⌘-clicked. Return true when handled; otherwise web addresses open in the browser.
+    public var onLinkClick: ((MDEngine.Link) -> Bool)?
+    /// Sees every key first; return true to keep it from the editor (a completion list open).
+    public var keyInterceptor: ((NSEvent) -> Bool)?
+    /// Gets the context menu the view built; return it changed, another menu, or nil for none.
+    public var menuCustomizer: ((NSMenu) -> NSMenu?)?
+    /// Light / dark changed: set colours resolved for the new appearance, then `refresh()`.
+    public var onAppearanceChange: ((MarkdownEditorView) -> Void)?
+
+    /// Drawn while the document is empty.
+    public var placeholder: String? { didSet { needsDisplay = true } }
+    public var placeholderColor: NSColor = .placeholderTextColor { didSet { needsDisplay = true } }
+
+    public var spellCheck = true {
+        didSet {
+            misspelled = []
+            if spellCheck { scheduleSpellCheck() }
+            needsDisplay = true
+        }
+    }
+
+    private var lastWidth: CGFloat = -1
+    private var caretOn = true
+    private var blink: Timer?
+    private var lastRevision: UInt64 = 0
+    private var lastSelection = NSRange(location: 0, length: 0)
+    private var misspelled: [NSRange] = []
+    /// Set while a key event is being handled, so one key is never handled twice.
+    private var handledKey = false
+    private var spellWork: DispatchWorkItem?
+    private let spellTag = NSSpellChecker.uniqueSpellDocumentTag()
+    private var observers: [NSObjectProtocol] = []
+
+    public override var isFlipped: Bool { true }
+    public override var acceptsFirstResponder: Bool { true }
+
+    public init(engine: MDEngine) {
+        self.engine = engine
+        fonts = MDFontCache(engine: engine)
+        super.init(frame: .zero)
+        wantsLayer = true
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+        engine.setEditable(true)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        observers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    /// A scroll view with this view as its document: lays out again when its width changes and
+    /// spell-checks what scrolls into view.
+    public func makeScrollView() -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.documentView = self
+        scroll.contentView.postsFrameChangedNotifications = true
+        scroll.contentView.postsBoundsChangedNotifications = true
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: scroll.contentView, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.relayout() }
+        })
+        observers.append(NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: scroll.contentView, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.scheduleSpellCheck() }
+        })
+        return scroll
+    }
+
+    // MARK: Host operations
+
+    /// The document as Markdown.
+    public var text: String { engine.source }
+
+    /// Replaces the document (opening a file): not an edit, so `onTextChange` is not called and
+    /// the undo history starts over. Scrolls to the top.
+    public func setText(_ text: String) {
+        engine.setTextWithoutLayout(text)
+        documentReplaced()
+    }
+
+    /// After the host replaced the document through the engine directly (`engine.setText`):
+    /// same as `setText` without touching the engine. `[[…]]` targets are asked again.
+    public func documentReplaced() {
+        engine.wikiReset()
+        customBlocks?.removeViews()
+        lastRevision = engine.revision
+        lastSelection = engine.selectedRange
+        misspelled = []
+        relayout(force: true)
+        scroll(.zero)
+    }
+
+    /// The selection: `selectedRange()` (an `NSTextInputClient` method) and its text.
+    public var selectedText: String { engine.selectedText }
+
+    /// Selects `range` (a caret when empty) and scrolls it into view.
+    public func select(_ range: NSRange, scrollToVisible: Bool = true) {
+        engine.selectedRange = range
+        engineDidChange(scroll: scrollToVisible)
+        if scrollToVisible, let r = engine.firstRect(range) {
+            self.scrollToVisible(r.insetBy(dx: -8, dy: -40))
+        }
+    }
+
+    /// Replaces `range` with `text` as one undo step (a completion written back); calls `onTextChange`.
+    public func replace(_ range: NSRange, with text: String) {
+        engine.replace(range, with: text)
+        engineDidChange()
+    }
+
+    /// Rectangles of a range in this view's coordinates (one per line).
+    public func rects(for range: NSRange) -> [CGRect] {
+        range.length == 0 ? engine.firstRect(range).map { [$0] } ?? [] : engine.rangeRects(range)
+    }
+
+    /// The first line's rectangle of a range in screen coordinates (to place a popup).
+    public func screenRect(for range: NSRange) -> NSRect {
+        guard let window, let r = engine.firstRect(range) else { return .zero }
+        return window.convertToScreen(convert(r, to: nil))
+    }
+
+    /// Scrolls so that a UTF-16 position (a heading) is near the top.
+    public func scrollTo(position: Int) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        let y = max(0, min(engine.y(of: position) - 16, frame.height - clip.bounds.height))
+        clip.scroll(to: NSPoint(x: 0, y: y))
+        enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
+    /// Asks `resolveWiki` again for every `[[…]]` (notes were created, renamed or deleted).
+    public func reloadWiki() {
+        engine.wikiReset()
+        refresh()
+    }
+
+    /// Lays out again (after changing the page, the theme or anything the host answered).
+    public func refresh() {
+        relayout(force: true)
+    }
+
+    // MARK: Layout
+
+    func relayout(force: Bool = false) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        let width = clip.bounds.width
+        guard width > 0, force || abs(width - lastWidth) > 0.5 else { return }
+        lastWidth = width
+        var height = engine.layout(width: width)
+        if serveHosts() {
+            height = engine.layout(width: width)
+        }
+        customBlocks?.sync(in: self)
+        setFrameSize(NSSize(width: width, height: max(height, clip.bounds.height)))
+        needsDisplay = true
+        scheduleSpellCheck()
+        onLayout?()
+    }
+
+    /// After the engine changed the text or the selection (it has already laid out again). Hosts
+    /// that call the engine directly call this afterwards.
+    public func engineDidChange(scroll: Bool = true) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        // An edit may have added an image, a custom block or a link target.
+        if serveHosts() {
+            _ = engine.layout(width: clip.bounds.width)
+        }
+        customBlocks?.sync(in: self)
+        setFrameSize(NSSize(width: frame.width, height: max(engine.docHeight, clip.bounds.height)))
+        needsDisplay = true
+        caretOn = true
+        restartBlink()
+        if scroll, let r = engine.caretRect {
+            scrollToVisible(r.insetBy(dx: -8, dy: -24))
+        }
+        inputContext?.invalidateCharacterCoordinates()
+        onLayout?()
+        if engine.revision != lastRevision {
+            lastRevision = engine.revision
+            misspelled = [] // positions moved; checked again shortly
+            onTextChange?(engine.source)
+        }
+        let sel = engine.selectedRange
+        if sel != lastSelection {
+            lastSelection = sel
+            onSelectionChange?()
+        }
+        scheduleSpellCheck()
+    }
+
+    /// Answers the engine's image, custom block and link requests; true when it must lay out again.
+    private func serveHosts() -> Bool {
+        let a = images?.serve() ?? false
+        let b = customBlocks?.serve() ?? false
+        var c = false
+        if let resolve = resolveWiki {
+            while let (id, target) = engine.nextWikiRequest() {
+                let r = resolve(target)
+                engine.setWiki(id, exists: r.exists, display: r.display, tooltip: r.tooltip)
+                c = true
+            }
+        }
+        return a || b || c
+    }
+
+    private func wireCustomBlocks() {
+        customBlocks?.replaceSource = { [weak self] id, source in
+            guard let self, self.engine.replaceCustomSource(id, source) else { return }
+            self.engineDidChange()
+        }
+        customBlocks?.editSource = { [weak self] id in
+            guard let self, let f = self.engine.customFrames().first(where: { $0.id == id }) else { return }
+            self.window?.makeFirstResponder(self)
+            self.select(NSRange(location: f.sourceStart, length: 0))
+        }
+    }
+
+    public override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        onAppearanceChange?(self)
+    }
+
+    // MARK: Drawing
+
+    public override func draw(_ dirtyRect: NSRect) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let t0 = CACurrentMediaTime()
+        ctx.setFillColor(MDPainter.color(engine.background))
+        ctx.fill(dirtyRect)
+        let list = engine.paint(y0: dirtyRect.minY, y1: dirtyRect.maxY)
+        MDPainter.draw(list, in: ctx, fonts: fonts, images: images)
+        drawMisspellings(in: ctx, dirty: dirtyRect)
+        if let placeholder, !placeholder.isEmpty, engine.lengthU16 == 0, !hasMarkedText() {
+            let font = NSFont.systemFont(ofSize: CGFloat(engine.baseSize))
+            let origin = engine.caretRect.map { CGPoint(x: $0.minX, y: $0.minY) } ?? CGPoint(x: engine.contentX, y: 16)
+            (placeholder as NSString).draw(at: origin, withAttributes: [.font: font, .foregroundColor: placeholderColor])
+        }
+        if isFocused, caretOn, engine.selectedRange.length == 0, let r = engine.caretRect {
+            ctx.setFillColor(NSColor.controlAccentColor.cgColor)
+            ctx.fill(CGRect(x: r.minX, y: r.minY, width: 2, height: r.height))
+        }
+        onDraw?((CACurrentMediaTime() - t0) * 1000)
+    }
+
+    private func drawMisspellings(in ctx: CGContext, dirty: NSRect) {
+        guard spellCheck, !misspelled.isEmpty else { return }
+        ctx.saveGState()
+        ctx.setStrokeColor(NSColor.systemRed.cgColor)
+        ctx.setLineWidth(1.5)
+        ctx.setLineDash(phase: 0, lengths: [2, 2])
+        for range in misspelled {
+            for r in engine.rangeRects(range) where r.intersects(dirty.insetBy(dx: 0, dy: -4)) {
+                let y = r.minY + r.height * 0.84
+                ctx.move(to: CGPoint(x: r.minX, y: y))
+                ctx.addLine(to: CGPoint(x: r.maxX, y: y))
+            }
+        }
+        ctx.strokePath()
+        ctx.restoreGState()
+    }
+
+    private var isFocused: Bool {
+        window?.isKeyWindow == true && window?.firstResponder === self
+    }
+
+    public override func resetCursorRects() {
+        addCursorRect(visibleRect, cursor: .iBeam)
+    }
+
+    // MARK: Spelling
+
+    private func scheduleSpellCheck() {
+        guard spellCheck else { return }
+        spellWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.runSpellCheck() }
+        spellWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
+    }
+
+    /// Checks the prose visible on screen (code, formulas and link targets are skipped by the
+    /// engine). The word the caret is in is left alone while typing.
+    private func runSpellCheck() {
+        guard spellCheck else { return }
+        let vis = visibleRect.insetBy(dx: 0, dy: -300)
+        let sel = engine.selectedRange
+        var found: [NSRange] = []
+        for r in engine.proseRanges(y0: vis.minY, y1: vis.maxY) {
+            let (s, _) = engine.substring(r)
+            let results = NSSpellChecker.shared.check(
+                s, range: NSRange(location: 0, length: (s as NSString).length),
+                types: NSTextCheckingResult.CheckingType.spelling.rawValue,
+                options: nil, inSpellDocumentWithTag: spellTag, orthography: nil, wordCount: nil)
+            for res in results {
+                // The checker can split mixed Chinese / Latin text into "words" (`排版：parley`) and
+                // flag them; Chinese is never flagged.
+                let word = (s as NSString).substring(with: res.range)
+                if word.unicodeScalars.contains(where: { Self.isCJK($0) }) { continue }
+                let dr = NSRange(location: r.location + res.range.location, length: res.range.length)
+                if sel.length == 0, sel.location >= dr.location, sel.location <= NSMaxRange(dr) { continue }
+                found.append(dr)
+            }
+        }
+        if found != misspelled {
+            misspelled = found
+            needsDisplay = true
+        }
+    }
+
+    private static func isCJK(_ u: Unicode.Scalar) -> Bool {
+        switch u.value {
+        case 0x2E80...0x9FFF, 0xAC00...0xD7AF, 0xF900...0xFAFF, 0xFE30...0xFE4F, 0xFF00...0xFFEF, 0x20000...0x2FA1F: return true
+        default: return false
+        }
+    }
+
+    @objc private func replaceMisspelled(_ sender: NSMenuItem) {
+        guard let info = sender.representedObject as? [Any], info.count == 3,
+              let loc = info[0] as? Int, let len = info[1] as? Int, let word = info[2] as? String else { return }
+        engine.insert(word, replacing: NSRange(location: loc, length: len))
+        engineDidChange()
+    }
+
+    @objc private func ignoreSpelling(_ sender: NSMenuItem) {
+        guard let w = sender.representedObject as? String else { return }
+        NSSpellChecker.shared.ignoreWord(w, inSpellDocumentWithTag: spellTag)
+        runSpellCheck()
+    }
+
+    @objc private func learnSpelling(_ sender: NSMenuItem) {
+        guard let w = sender.representedObject as? String else { return }
+        NSSpellChecker.shared.learnWord(w)
+        runSpellCheck()
+    }
+
+    // MARK: Caret blink
+
+    public override func becomeFirstResponder() -> Bool {
+        restartBlink()
+        needsDisplay = true
+        return true
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        blink?.invalidate()
+        blink = nil
+        needsDisplay = true
+        return true
+    }
+
+    private func restartBlink() {
+        blink?.invalidate()
+        caretOn = true
+        blink = Timer.scheduledTimer(withTimeInterval: 0.53, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, let r = self.engine.caretRect else { return }
+                self.caretOn.toggle()
+                self.setNeedsDisplay(r.insetBy(dx: -3, dy: -1))
+            }
+        }
+    }
+
+    // MARK: Keyboard
+
+    public override func keyDown(with event: NSEvent) {
+        InputLog.write("keyDown code=\(event.keyCode) chars=\(event.characters?.debugDescription ?? "nil") flags=\(event.modifierFlags.rawValue) marked=\(hasMarkedText())")
+        if keyInterceptor?(event) == true { return }
+        // Shift+Return (not while the input method composes): new line inside the same item.
+        let flags = event.modifierFlags.intersection([.shift, .command, .option, .control])
+        if event.keyCode == 36 || event.keyCode == 76, flags == .shift, !hasMarkedText() {
+            engine.command(Int(MD_SOFT_NEWLINE))
+            engineDidChange()
+            return
+        }
+        handledKey = false
+        if inputContext?.handleEvent(event) == true { return }
+        if !handledKey { interpretKeyEvents([event]) }
+    }
+
+    /// Cmd shortcuts work even when the app's menus do not route them here.
+    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard window?.firstResponder === self, event.modifierFlags.contains(.command) else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let shift = event.modifierFlags.contains(.shift)
+        switch event.charactersIgnoringModifiers?.lowercased() {
+        case "z": shift ? redo(nil) : undo(nil); return true
+        case "c": copy(nil); return true
+        case "x": cut(nil); return true
+        case "v": paste(nil); return true
+        case "a": selectAll(nil); return true
+        case "f" where onFind != nil: onFind?(.show); return true
+        case "g" where onFind != nil: onFind?(shift ? .previous : .next); return true
+        case "e" where onFind != nil: onFind?(.useSelection); return true
+        default: return super.performKeyEquivalent(with: event)
+        }
+    }
+
+    /// Edit ▸ Find menu items.
+    @objc public func performFindPanelAction(_ sender: Any?) {
+        switch (sender as? NSMenuItem)?.tag ?? 1 {
+        case 2: onFind?(.next)
+        case 3: onFind?(.previous)
+        case 7: onFind?(.useSelection)
+        default: onFind?(.show)
+        }
+    }
+
+    private static let commands: [String: (Int, Bool)] = [
+        "moveLeft:": (Int(MD_LEFT), false), "moveRight:": (Int(MD_RIGHT), false),
+        "moveBackward:": (Int(MD_LEFT), false), "moveForward:": (Int(MD_RIGHT), false),
+        "moveUp:": (Int(MD_UP), false), "moveDown:": (Int(MD_DOWN), false),
+        "moveLeftAndModifySelection:": (Int(MD_LEFT), true), "moveRightAndModifySelection:": (Int(MD_RIGHT), true),
+        "moveBackwardAndModifySelection:": (Int(MD_LEFT), true), "moveForwardAndModifySelection:": (Int(MD_RIGHT), true),
+        "moveUpAndModifySelection:": (Int(MD_UP), true), "moveDownAndModifySelection:": (Int(MD_DOWN), true),
+        "moveWordLeft:": (Int(MD_WORD_LEFT), false), "moveWordRight:": (Int(MD_WORD_RIGHT), false),
+        "moveWordBackward:": (Int(MD_WORD_LEFT), false), "moveWordForward:": (Int(MD_WORD_RIGHT), false),
+        "moveWordLeftAndModifySelection:": (Int(MD_WORD_LEFT), true), "moveWordRightAndModifySelection:": (Int(MD_WORD_RIGHT), true),
+        "moveWordBackwardAndModifySelection:": (Int(MD_WORD_LEFT), true), "moveWordForwardAndModifySelection:": (Int(MD_WORD_RIGHT), true),
+        "moveToBeginningOfLine:": (Int(MD_LINE_START), false), "moveToLeftEndOfLine:": (Int(MD_LINE_START), false),
+        "moveToEndOfLine:": (Int(MD_LINE_END), false), "moveToRightEndOfLine:": (Int(MD_LINE_END), false),
+        "moveToBeginningOfParagraph:": (Int(MD_LINE_START), false), "moveToEndOfParagraph:": (Int(MD_LINE_END), false),
+        "moveToBeginningOfLineAndModifySelection:": (Int(MD_LINE_START), true),
+        "moveToLeftEndOfLineAndModifySelection:": (Int(MD_LINE_START), true),
+        "moveToEndOfLineAndModifySelection:": (Int(MD_LINE_END), true),
+        "moveToRightEndOfLineAndModifySelection:": (Int(MD_LINE_END), true),
+        "moveToBeginningOfDocument:": (Int(MD_DOC_START), false), "moveToEndOfDocument:": (Int(MD_DOC_END), false),
+        "moveToBeginningOfDocumentAndModifySelection:": (Int(MD_DOC_START), true),
+        "moveToEndOfDocumentAndModifySelection:": (Int(MD_DOC_END), true),
+        "deleteBackward:": (Int(MD_DELETE_BACK), false), "deleteBackwardByDecomposingPreviousCharacter:": (Int(MD_DELETE_BACK), false),
+        "deleteForward:": (Int(MD_DELETE_FORWARD), false), "deleteWordBackward:": (Int(MD_DELETE_WORD_BACK), false),
+        "deleteToBeginningOfLine:": (Int(MD_DELETE_TO_LINE_START), false),
+        "insertNewline:": (Int(MD_NEWLINE), false), "insertLineBreak:": (Int(MD_NEWLINE), false),
+        "insertNewlineIgnoringFieldEditor:": (Int(MD_NEWLINE), false),
+        "insertTab:": (Int(MD_TAB), false), "insertBacktab:": (Int(MD_BACKTAB), false),
+        "selectAll:": (Int(MD_SELECT_ALL), false),
+    ]
+
+    public override func doCommand(by selector: Selector) {
+        let name = NSStringFromSelector(selector)
+        InputLog.write("doCommand \(name)")
+        handledKey = true
+        if let (c, extend) = Self.commands[name] {
+            engine.command(c, extend: extend)
+            engineDidChange()
+            return
+        }
+        switch name {
+        case "scrollPageUp:", "pageUp:": scroll(by: -visibleRect.height * 0.9)
+        case "scrollPageDown:", "pageDown:": scroll(by: visibleRect.height * 0.9)
+        case "cancelOperation:", "noop:": break
+        default: super.doCommand(by: selector)
+        }
+    }
+
+    private func scroll(by dy: CGFloat) {
+        var r = visibleRect
+        r.origin.y += dy
+        scrollToVisible(r)
+    }
+
+    // MARK: NSTextInputClient
+
+    public func insertText(_ string: Any, replacementRange: NSRange) {
+        let s = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        InputLog.write("insertText \(s.debugDescription) replacement=\(replacementRange)")
+        handledKey = true
+        engine.insert(s, replacing: replacementRange)
+        engineDidChange()
+    }
+
+    public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let s = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+        InputLog.write("setMarkedText \(s.debugDescription) selected=\(selectedRange) replacement=\(replacementRange)")
+        handledKey = true
+        engine.setMarked(s, selected: selectedRange, replacing: replacementRange)
+        engineDidChange()
+    }
+
+    public func unmarkText() {
+        InputLog.write("unmarkText")
+        engine.unmark()
+        engineDidChange()
+    }
+
+    public func selectedRange() -> NSRange {
+        engine.selectedRange
+    }
+
+    public func markedRange() -> NSRange {
+        engine.markedRange ?? NSRange(location: NSNotFound, length: 0)
+    }
+
+    public func hasMarkedText() -> Bool {
+        engine.markedRange != nil
+    }
+
+    public func attributedSubstring(forProposedRange range: NSRange, actualRange: NSRangePointer?) -> NSAttributedString? {
+        let (s, actual) = engine.substring(range)
+        actualRange?.pointee = actual
+        return NSAttributedString(string: s)
+    }
+
+    public func validAttributesForMarkedText() -> [NSAttributedString.Key] { [] }
+
+    public func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        guard let window, let r = engine.firstRect(range) else { return .zero }
+        actualRange?.pointee = range
+        return window.convertToScreen(convert(r, to: nil))
+    }
+
+    public func characterIndex(for point: NSPoint) -> Int {
+        guard let window else { return NSNotFound }
+        let p = convert(window.convertPoint(fromScreen: point), from: nil)
+        return engine.index(at: p)
+    }
+
+    // MARK: Services (also the Writing Tools panel)
+
+    public override func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?) -> Any? {
+        let hasSelection = engine.selectedRange.length > 0
+        let sendOK = sendType == nil || (sendType == .string && hasSelection)
+        let returnOK = returnType == nil || returnType == .string
+        if sendOK, returnOK, sendType != nil || returnType != nil {
+            return self
+        }
+        return super.validRequestor(forSendType: sendType, returnType: returnType)
+    }
+
+    public func writeSelection(to pboard: NSPasteboard, types: [NSPasteboard.PasteboardType]) -> Bool {
+        let s = engine.selectedText
+        guard !s.isEmpty else { return false }
+        pboard.clearContents()
+        return pboard.setString(s, forType: .string)
+    }
+
+    public func readSelection(from pboard: NSPasteboard) -> Bool {
+        guard let s = pboard.string(forType: .string) else { return false }
+        engine.insert(s)
+        engineDidChange()
+        return true
+    }
+
+    // MARK: Mouse
+
+    public override func mouseDown(with event: NSEvent) {
+        window?.makeFirstResponder(self)
+        let p = convert(event.locationInWindow, from: nil)
+        // Typora: ⌘-click opens a link; a plain click puts the caret in it to edit.
+        if event.modifierFlags.contains(.command), event.clickCount == 1, let link = engine.link(at: p) {
+            MarkdownEditorView.open(link, handler: onLinkClick)
+            return
+        }
+        engine.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
+        engineDidChange()
+    }
+
+    static func open(_ link: MDEngine.Link, handler: ((MDEngine.Link) -> Bool)?) {
+        if handler?(link) == true { return }
+        guard link.kind == .url, let url = URL(string: link.target), let scheme = url.scheme?.lowercased(),
+              ["http", "https", "mailto"].contains(scheme)
+        else { NSSound.beep(); return }
+        NSWorkspace.shared.open(url)
+    }
+
+    // Pointer shape over links (⌘ held) and hover text of [[…]].
+
+    public override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect, .cursorUpdate],
+                                       owner: self, userInfo: nil))
+    }
+
+    public override func mouseMoved(with event: NSEvent) {
+        updatePointer(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+    }
+
+    public override func flagsChanged(with event: NSEvent) {
+        super.flagsChanged(with: event)
+        guard let window else { return }
+        updatePointer(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), flags: event.modifierFlags)
+    }
+
+    public override func cursorUpdate(with event: NSEvent) {
+        updatePointer(at: convert(event.locationInWindow, from: nil), flags: event.modifierFlags)
+    }
+
+    private func updatePointer(at p: CGPoint, flags: NSEvent.ModifierFlags) {
+        guard bounds.contains(p) else { return }
+        let link = engine.link(at: p)
+        if flags.contains(.command), link != nil {
+            NSCursor.pointingHand.set()
+        } else {
+            NSCursor.iBeam.set()
+        }
+        let tip = link.flatMap { $0.kind == .wiki ? engine.wikiTooltip($0.target) : nil }
+        if toolTip != tip { toolTip = tip }
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        autoscroll(with: event)
+        let p = convert(event.locationInWindow, from: nil)
+        engine.mouseDragged(p)
+        engineDidChange()
+    }
+
+    /// Right-click: spelling suggestions, editing, and table operations in a table; then
+    /// `menuCustomizer`.
+    public override func menu(for event: NSEvent) -> NSMenu? {
+        window?.makeFirstResponder(self)
+        let p = convert(event.locationInWindow, from: nil)
+        let index = engine.index(at: p)
+        let sel = engine.selectedRange
+        if !(sel.length > 0 && index >= sel.location && index <= NSMaxRange(sel)) {
+            engine.mouseDown(p, clicks: 1, shift: false)
+            engineDidChange()
+        }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        func add(_ title: String, _ action: Selector?, enabled: Bool = true, tag: Int = 0, object: Any? = nil, to m: NSMenu? = nil) {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = self
+            item.isEnabled = enabled
+            item.tag = tag
+            item.representedObject = object
+            (m ?? menu).addItem(item)
+        }
+        if spellCheck, let bad = misspelled.first(where: { index >= $0.location && index <= NSMaxRange($0) }) {
+            let (word, _) = engine.substring(bad)
+            let guesses = NSSpellChecker.shared.guesses(
+                forWordRange: NSRange(location: 0, length: (word as NSString).length), in: word,
+                language: nil, inSpellDocumentWithTag: spellTag) ?? []
+            if guesses.isEmpty { add(MDL("No Guesses Found"), nil, enabled: false) }
+            for g in guesses.prefix(6) {
+                add(g, #selector(replaceMisspelled(_:)), object: [bad.location, bad.length, g] as [Any])
+            }
+            menu.addItem(.separator())
+            add(MDL("Ignore Spelling"), #selector(ignoreSpelling(_:)), object: word)
+            add(MDL("Learn Spelling"), #selector(learnSpelling(_:)), object: word)
+            menu.addItem(.separator())
+        }
+        let hasSel = engine.selectedRange.length > 0
+        add(MDL("Cut"), #selector(cut(_:)), enabled: hasSel)
+        add(MDL("Copy"), #selector(copy(_:)), enabled: hasSel)
+        add(MDL("Paste"), #selector(paste(_:)), enabled: NSPasteboard.general.string(forType: .string) != nil)
+        if let t = engine.tableState {
+            menu.addItem(.separator())
+            add(MDL("Insert Row Above"), #selector(tableAction(_:)), enabled: t.row > 0, tag: Int(MD_TABLE_ROW_ABOVE))
+            add(MDL("Insert Row Below"), #selector(tableAction(_:)), tag: Int(MD_TABLE_ROW_BELOW))
+            add(MDL("Insert Column Left"), #selector(tableAction(_:)), tag: Int(MD_TABLE_COL_LEFT))
+            add(MDL("Insert Column Right"), #selector(tableAction(_:)), tag: Int(MD_TABLE_COL_RIGHT))
+            add(MDL("Delete Row"), #selector(tableAction(_:)), enabled: t.row > 0 && t.rows > 1, tag: Int(MD_TABLE_DELETE_ROW))
+            add(MDL("Delete Column"), #selector(tableAction(_:)), enabled: t.cols > 1, tag: Int(MD_TABLE_DELETE_COL))
+            menu.addItem(.separator())
+            add(MDL("Move Row Up"), #selector(tableAction(_:)), enabled: t.row > 1, tag: Int(MD_TABLE_MOVE_ROW_UP))
+            add(MDL("Move Row Down"), #selector(tableAction(_:)), enabled: t.row > 0 && t.row + 1 < t.rows, tag: Int(MD_TABLE_MOVE_ROW_DOWN))
+            add(MDL("Move Column Left"), #selector(tableAction(_:)), enabled: t.col > 0, tag: Int(MD_TABLE_MOVE_COL_LEFT))
+            add(MDL("Move Column Right"), #selector(tableAction(_:)), enabled: t.col + 1 < t.cols, tag: Int(MD_TABLE_MOVE_COL_RIGHT))
+            let alignItem = NSMenuItem(title: MDL("Align Column"), action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            sub.autoenablesItems = false
+            add(MDL("Align Left"), #selector(tableAction(_:)), tag: Int(MD_TABLE_ALIGN_LEFT), to: sub)
+            add(MDL("Align Center"), #selector(tableAction(_:)), tag: Int(MD_TABLE_ALIGN_CENTER), to: sub)
+            add(MDL("Align Right"), #selector(tableAction(_:)), tag: Int(MD_TABLE_ALIGN_RIGHT), to: sub)
+            add(MDL("No Alignment"), #selector(tableAction(_:)), tag: Int(MD_TABLE_ALIGN_NONE), to: sub)
+            let current = engine.tableAlign
+            for item in sub.items { item.state = item.tag == current ? .on : .off }
+            alignItem.submenu = sub
+            menu.addItem(alignItem)
+        }
+        guard let customize = menuCustomizer else { return menu }
+        return customize(menu)
+    }
+
+    @objc private func tableAction(_ sender: NSMenuItem) {
+        if engine.tableOp(sender.tag) { engineDidChange() }
+    }
+
+    // MARK: Menu actions
+
+    /// Copies the selection as Markdown, plus HTML (tables paste as tables in Numbers / Word).
+    @objc public func copy(_ sender: Any?) {
+        MarkdownEditorView.copyToPasteboard(engine.selectedText)
+    }
+
+    static func copyToPasteboard(_ s: String) {
+        guard !s.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(s, forType: .string)
+        NSPasteboard.general.setString(MDEngine.html(s), forType: .html)
+    }
+
+    @objc public func cut(_ sender: Any?) {
+        guard engine.selectedRange.length > 0 else { return }
+        copy(sender)
+        engine.command(Int(MD_DELETE_BACK))
+        engineDidChange()
+    }
+
+    @objc public func paste(_ sender: Any?) {
+        guard let s = NSPasteboard.general.string(forType: .string) else { return }
+        engine.insert(s)
+        engineDidChange()
+    }
+
+    @objc public override func selectAll(_ sender: Any?) {
+        engine.command(Int(MD_SELECT_ALL))
+        engineDidChange()
+    }
+
+    @objc public func undo(_ sender: Any?) {
+        if engine.undo() { engineDidChange() }
+    }
+
+    @objc public func redo(_ sender: Any?) {
+        if engine.redo() { engineDidChange() }
+    }
+
+    public func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        switch item.action {
+        case #selector(undo(_:)): return engine.canUndo
+        case #selector(redo(_:)): return engine.canRedo
+        case #selector(copy(_:)), #selector(cut(_:)): return engine.selectedRange.length > 0
+        case #selector(paste(_:)): return NSPasteboard.general.string(forType: .string) != nil
+        default: return true
+        }
+    }
+}

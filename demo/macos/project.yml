@@ -4,11 +4,15 @@ options:
   deploymentTarget:
     macOS: "15.0"
   developmentLanguage: en
+packages:
+  # This repository's Swift package (Package.swift); run scripts/build-xcframework.sh first.
+  MarkdownEngineNative:
+    path: ../..
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.0"
-    CURRENT_PROJECT_VERSION: "2"
+    MARKETING_VERSION: "0.3.0"
+    CURRENT_PROJECT_VERSION: "3"
     # Debug builds are signed with a fixed certificate, never ad-hoc (Keychain prompts, lost
     # per-app state). Replace DEVELOPMENT_TEAM with your own team to build.
     DEVELOPMENT_TEAM: T8F5T6HKG8
@@ -20,6 +24,8 @@ targets:
   MdDemo:
     type: application
     platform: macOS
+    dependencies:
+      - package: MarkdownEngineNative
     sources:
       - path: Sources
       - path: ../../samples/demo.md
@@ -27,20 +33,9 @@ targets:
       - path: ../../samples/images
         type: folder
         buildPhase: resources
-    preBuildScripts:
-      - name: Build Rust core (mdcore)
-        basedOnDependencyAnalysis: false
-        script: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          cd "$PROJECT_DIR/../.."
-          cargo build --release --offline -p mdcore --lib --target aarch64-apple-darwin
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: tech.xvanturing.MdDemo
         PRODUCT_NAME: MdDemo
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_CFBundleDisplayName: MdDemo
-        SWIFT_OBJC_BRIDGING_HEADER: Sources/MdDemo-Bridging-Header.h
-        HEADER_SEARCH_PATHS: $(PROJECT_DIR)/../../crates/mdcore/include
-        LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/../../target/aarch64-apple-darwin/release
-        OTHER_LDFLAGS: -lmdcore -framework CoreText -framework CoreFoundation -framework CoreGraphics -framework Foundation

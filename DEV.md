@@ -29,11 +29,41 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 |---|---|
 | `crates/mdcore/src` | `parse.rs` 解析、`layout.rs` 排版与缓存、`edit.rs` 编辑命令、`math.rs` 接 RaTeX、`image.rs` 图片、`custom.rs` 自定义块、`links.rs` 链接、`wiki.rs` `[[…]]` 解析、`outline.rs` 目录、`highlight.rs` 代码着色、`html.rs` 转 HTML、`theme.rs` 主题、`paint.rs` 绘制命令、`ffi.rs` C 接口、`testkit.rs` 编辑场景测试 |
 | `crates/mdcore/src/bin/mdbench.rs` | 不开界面的计时程序 |
-| `demo/macos` | macOS 演示 App（xcodegen 生成工程） |
+| `Package.swift`、`apple/Sources/MarkdownEngineNative` | Swift 包：视图和 Rust 核心的 Swift 包装 |
+| `demo/macos` | macOS 演示 App（xcodegen 生成工程，用上面的 Swift 包） |
 | `samples/` | 样张 `demo.md` 和它用到的图片 |
 | `tests/editing/*.cases` | 编辑场景测试 |
 | `scripts/` | `fetch-deps.sh` 下载依赖、`build-macos.sh` 编译、`test.sh` 跑全部测试 |
 | `docs/` | 调研报告、实测结果、测试说明、README 里的预览图 |
+
+## 在 App 里使用（Swift 包）
+
+仓库根目录的 `Package.swift` 提供 `MarkdownEngineNative` 模块（AppKit 视图 + Rust 核心的 Swift 包装），C 接口在 `CMarkdownEngineNative` 模块。
+
+1. 检出一个发布 tag 到一个不改动的目录，在里面运行一次 `scripts/build-xcframework.sh`。
+   它离线编出 `apple/CMarkdownEngineNative.xcframework`（arm64 + x86_64）；没有改动时不重编、不重新打包。
+   Xcode 解析包时这个 xcframework 必须已经存在，所以要在 xcodebuild 之前运行，不能放在编译阶段的脚本里。
+2. 把这个目录作为本地 Swift 包加进工程（xcodegen：`packages: MarkdownEngineNative: path: …`），依赖 `MarkdownEngineNative`。
+3. 部署目标 macOS 14+。
+
+| 类型 | 用途 |
+|---|---|
+| `MarkdownEditorView` | 可编辑视图，`makeScrollView()` 放进滚动视图 |
+| `MarkdownStaticView` | 只读视图，`height(forWidth:)` 同步返回高度，对话列表里一条一个 |
+| `MDEngine` | 引擎包装：页边 `setPage`、主题 `setThemeColor` / `setHeadingScales` / `setHeadingGaps` / `setThemeValue`、目录、表格、查找等；`raw` 可直接调 C 接口 |
+| `MDImageLoader` | 读图片；`resolve` 交给宿主找文件 |
+| `MDCustomBlocks` + `MDCustomBlockProvider` | 自定义块：宿主报高度、给可交互视图（编辑视图里盖上去）、给静态图（只读视图里画）；视图经 `MDCustomBlockContext` 写回源码、把光标放进源码 |
+| `MDStrings.localize` | 视图里的文字（右键菜单）；默认按 App 的语言选中文或英文，宿主可换成自己的本地化 |
+
+可编辑视图的宿主接口：`setText`（不算用户改动）、`onTextChange`（给出新全文）、`select(_:scrollToVisible:)`、`replace(_:with:)`（一步撤销）、
+`selectedRange()` / `selectedText`、`rects(for:)` / `screenRect(for:)`、`scrollTo(position:)`、`keyInterceptor`（按键先给宿主）、
+`menuCustomizer`（右键菜单再加工）、`onLinkClick`（⌘ 点链接）、`resolveWiki` + `reloadWiki()`、`onAppearanceChange`（深浅色变了，宿主重设颜色后 `refresh()`）、
+`placeholder`、`spellCheck`、`onFind`、`onSelectionChange`。
+
+只读视图：`markdown`、`height(forWidth:)`、`onHeightChange`（网络图片到了）、`onLinkClick`（普通点击）、`menuCustomizer`、`resolveWiki`、
+`setHighlights`（文字底下的底色）、`clearSelection()`、`purgeCaches()`（滚出屏幕时）、`drawsBackground`、`onAppearanceChange`。页边默认 0。
+
+演示 App（`demo/macos`）就是用这个包写的，可以当例子看。
 
 ## 编译（macOS）
 
@@ -69,7 +99,7 @@ $B --cases tests/editing                     # 只跑真实按键路径的场景
 target/aarch64-apple-darwin/release/mdbench samples/demo.md 720 20   # 计时：宽 720，样张 ×20
 ```
 
-创建 `~/Library/Logs/MdDemo-input.log` 后，App 会记录每次按键走的路径（keyDown / doCommand / insertText / setMarkedText）。
+创建 `~/Library/Logs/MarkdownEngineNative-input.log` 后，用到这个包的 App 都会记录每次按键走的路径（keyDown / doCommand / insertText / setMarkedText）。
 
 ## README 的预览图
 

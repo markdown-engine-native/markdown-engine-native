@@ -253,3 +253,15 @@ target/aarch64-apple-darwin/release/mdbench samples/demo.md 720 20
 
 接口都写在 `crates/mdcore/include/mdcore.h`（带注释）。
 
+# 第七步：Swift 包（v0.3.0，2026-12-02）
+
+App 不用再自己写 Swift 这一层：仓库根目录的 `Package.swift` 提供 `MarkdownEngineNative`，带可编辑视图和只读视图。接入说明见 DEV.md「在 App 里使用」。
+
+- **打包**：`scripts/build-xcframework.sh` 离线编出 arm64 + x86_64 的 `CMarkdownEngineNative.xcframework`（去掉调试信息的 `dist` 配置），没有改动时跳过。头文件放在和模块同名的子目录里，和别的 xcframework（比如 RaTeX）一起用时不会互相覆盖。
+- **可编辑视图 `MarkdownEditorView`**：原来演示 App 里的编辑视图挪进包里，加上 UniReader 要的口子：设正文不触发改动回调、改动回调给出全文、选中并滚动、替换一段（一步撤销）、按位置取矩形、按键先给宿主拦、右键菜单交宿主加工、链接点击、`[[…]]` 解析和重问、深浅色变化回调、占位文字、拼写检查开关。
+- **只读视图 `MarkdownStaticView`**：同步的 `height(forWidth:)`；能选字、拷贝（同时放 HTML）；普通点击打开链接；文字底下的底色高亮；自定义块画成静态图；释放缓存。
+- **引擎补的接口**：`md_replace_range`（宿主替换，一步撤销）、`md_custom_replace_source`（自定义块写回源码，保留引用、列表的前缀）、`md_set_highlights`（底色高亮）。
+- **右键菜单的文字**：不依赖包里的资源（UniReader 用旧引擎时踩过资源跟不上 App 语言的坑），默认按 App 的语言选中文或英文，宿主可以换成自己的本地化。
+- **演示 App 改用这个包**，所以 97 个真实按键场景测的就是包里的视图；另加 `MdDemo --api-test` 逐条检查宿主接口（22 项）。
+- **修掉的**：`md_purge_caches` 在 v0.2.0 的头文件里漏了声明；加了测试，以后 Rust 导出的函数在头文件里没声明会直接失败。自定义块的静态图按引擎主题的深浅画（之前按系统外观，浅色主题配深色系统时文字是白的）。
+

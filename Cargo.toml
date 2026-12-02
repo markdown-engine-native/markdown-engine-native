@@ -4,3 +4,9 @@ members = ["crates/mdcore"]
 
 [profile.release]
 debug = "line-tables-only"
+
+# For the XCFramework handed to apps (scripts/build-xcframework.sh): no debug info.
+[profile.dist]
+inherits = "release"
+debug = false
+strip = "debuginfo"

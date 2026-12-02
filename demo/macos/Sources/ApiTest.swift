@@ -1,0 +1,183 @@
+import AppKit
+import CMarkdownEngineNative
+import MarkdownEngineNative
+
+/// Checks the MarkdownEngineNative package's host interface (what an app like UniReader calls)
+/// with real views in an offscreen window.
+///
+///     MdDemo --api-test
+///
+/// Prints one line per check; exit status 1 if any fails.
+enum ApiTest {
+    private static var failures = 0
+
+    private static func check(_ ok: Bool, _ what: String) {
+        print("\(ok ? "✓" : "✗") \(what)")
+        if !ok { failures += 1 }
+    }
+
+    static func run() -> Int32 {
+        _ = NSApplication.shared
+        editor()
+        staticView()
+        customBlocks()
+        print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
+        return failures == 0 ? 0 : 1
+    }
+
+    private static func window(_ content: NSView) -> NSWindow {
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
+        w.contentView = content
+        return w
+    }
+
+    private static func key(_ view: NSView, _ window: NSWindow, _ chars: String, _ code: UInt16) {
+        guard let ev = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                        context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
+        else { return }
+        view.keyDown(with: ev)
+    }
+
+    private static func editor() {
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let win = window(scroll)
+        var changes: [String] = []
+        view.onTextChange = { changes.append($0) }
+
+        view.setText("# 标题\n\nsee [[No")
+        check(changes.isEmpty && view.text == "# 标题\n\nsee [[No", "setText: no onTextChange")
+        check(view.frame.height > 0, "setText lays out in the scroll view")
+
+        let r = NSRange(location: (view.text as NSString).range(of: "[[No").location, length: 4)
+        view.replace(r, with: "[[Note]]")
+        check(view.text.hasSuffix("see [[Note]]") && changes.last == view.text && changes.count == 1, "replace: one onTextChange with the new text")
+        _ = engine.undo()
+        view.engineDidChange()
+        check(view.text.hasSuffix("see [[No"), "replace is one undo step")
+
+        view.select(NSRange(location: 0, length: 4))
+        check(view.selectedRange() == NSRange(location: 0, length: 4) && view.selectedText == "# 标题", "select / selectedText")
+        check(!view.rects(for: NSRange(location: 6, length: 3)).isEmpty, "rects(for:)")
+
+        win.makeFirstResponder(view)
+        view.select(NSRange(location: (view.text as NSString).length, length: 0))
+        var seen = 0
+        view.keyInterceptor = { _ in seen += 1; return true }
+        let before = view.text
+        key(view, win, "x", 7)
+        check(seen == 1 && view.text == before, "keyInterceptor keeps the key from the editor")
+        view.keyInterceptor = nil
+        key(view, win, "x", 7)
+        check(view.text == before + "x", "keys reach the editor without the interceptor")
+
+        var customized = false
+        view.menuCustomizer = { menu in
+            customized = true
+            menu.addItem(NSMenuItem(title: "Host item", action: nil, keyEquivalent: ""))
+            return menu
+        }
+        if let ev = NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 60, y: 440), modifierFlags: [], timestamp: 0,
+                                       windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+            let menu = view.menu(for: ev)
+            check(customized && menu?.items.last?.title == "Host item", "menuCustomizer gets the built menu")
+        }
+
+        var asked: [String] = []
+        view.resolveWiki = { t in asked.append(t); return MDWikiInfo(exists: false, tooltip: "missing") }
+        view.setText("see [[No]] and [[No|again]]")
+        check(asked == ["No"], "resolveWiki asked once per target (got \(asked))")
+        check(engine.wikiTooltip("No") == "missing", "wiki hover text kept")
+        view.reloadWiki()
+        check(asked == ["No", "No"], "reloadWiki asks again (got \(asked))")
+
+        engine.setPage(top: 24, left: 24, bottom: 24, right: 24, maxWidth: 300)
+        view.refresh()
+        check(abs(engine.contentX - (24 + (640 - 48 - 300) / 2)) < 1, "page margins and centred column (x \(engine.contentX))")
+    }
+
+    private static func staticView() {
+        let view = MarkdownStaticView()
+        view.markdown = "**粗体** 和 [链接](https://example.com)\n\n- a\n- b\n"
+        let h = view.height(forWidth: 400)
+        check(h > 40, "height(forWidth:) \(h)")
+        view.engine.setPage(top: 10, left: 0, bottom: 10, right: 0, maxWidth: 0)
+        view.refresh()
+        let h2 = view.height(forWidth: 400)
+        check(abs(h2 - (h + 20)) < 0.5, "height = top + content + bottom (\(h) → \(h2))")
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: h2)
+        _ = window(view)
+        view.selectAll(nil)
+        check(view.selectedText == view.markdown, "select all / selectedText in a read-only view")
+        view.engine.insert("x")
+        check(view.markdown.hasPrefix("**粗体**"), "read-only: typing does not change the text")
+        var clicked: MDEngine.Link?
+        view.onLinkClick = { clicked = $0; return true }
+        let at = (view.markdown as NSString).range(of: "链接")
+        if let r = view.engine.rangeRects(at).first,
+           let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(NSPoint(x: r.midX, y: r.midY), to: nil),
+                                       modifierFlags: [], timestamp: 0, windowNumber: view.window?.windowNumber ?? 0, context: nil,
+                                       eventNumber: 0, clickCount: 1, pressure: 1) {
+            view.mouseDown(with: ev)
+        }
+        check(clicked?.target == "https://example.com", "plain click on a link in a read-only view")
+        view.setHighlights([(NSRange(location: 0, length: 6), .systemYellow)])
+        view.purgeCaches()
+        check(abs(view.height(forWidth: 400) - h2) < 0.5, "purgeCaches, then the same height")
+    }
+
+    private static func customBlocks() {
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        _ = window(scroll)
+        let provider = WriteBackProvider()
+        let blocks = MDCustomBlocks(engine: engine)
+        blocks.register("plot", provider)
+        view.customBlocks = blocks
+        view.setText("```plot\ny = x\n```\n")
+        check(provider.views == 1 && view.subviews.count == 1, "custom block gets a view over its rectangle")
+        provider.context?.replaceSource("y = x^2")
+        check(view.text == "```plot\ny = x^2\n```\n", "the view writes its source back")
+        check(provider.views == 2, "a new source gets a new view")
+        provider.context?.editSource()
+        check(view.selectedRange().location == 8, "editSource puts the caret in the source")
+        let stat = MarkdownStaticView()
+        let statBlocks = MDCustomBlocks(engine: stat.engine)
+        statBlocks.register("plot", provider)
+        stat.customBlocks = statBlocks
+        stat.markdown = "```plot\ny = x\n```\n"
+        check(stat.height(forWidth: 400) >= 80, "a custom block takes its height in a read-only view")
+        // MD_API_SHOT=path: a picture of a read-only view (highlights, a custom block snapshot).
+        if let out = ProcessInfo.processInfo.environment["MD_API_SHOT"] {
+            let v = MarkdownStaticView()
+            v.drawsBackground = true
+            let b = MDCustomBlocks(engine: v.engine)
+            b.register("swatch", SwatchProvider())
+            v.customBlocks = b
+            v.engine.setPage(top: 16, left: 16, bottom: 16, right: 16, maxWidth: 0)
+            v.markdown = "## 只读视图\n\n这一段有**底色高亮**，还有 [链接](https://example.com) 和公式 $a^2+b^2=c^2$。\n\n```swatch\n#E8590C 橙\n#1971C2 蓝\n```\n"
+            v.setHighlights([(NSRange(location: 12, length: 8), NSColor.systemYellow.withAlphaComponent(0.45))])
+            let h = v.height(forWidth: 520)
+            v.frame = NSRect(x: 0, y: 0, width: 520, height: h)
+            if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+                v.cacheDisplay(in: v.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
+            }
+        }
+    }
+
+    final class WriteBackProvider: MDCustomBlockProvider {
+        var views = 0
+        var context: MDCustomBlockContext?
+        func height(source: String, width: CGFloat) -> CGFloat { 80 }
+        func makeView(source: String, width: CGFloat, context: MDCustomBlockContext) -> NSView {
+            views += 1
+            self.context = context
+            return NSView()
+        }
+    }
+}

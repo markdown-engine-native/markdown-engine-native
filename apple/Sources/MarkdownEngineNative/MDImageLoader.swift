@@ -9,8 +9,8 @@ import ImageIO
 /// Local files are measured right away (only the header is read), so the first frame already has
 /// the right layout; they are decoded on first draw. Web images load in the background and the
 /// view lays out again when they arrive. Main thread only.
-final class ImageLibrary {
-    enum Mode {
+public final class MDImageLoader {
+    public enum Mode {
         /// Load for real.
         case load
         /// Tests: every image has this natural size and is drawn as a grey box.
@@ -21,12 +21,16 @@ final class ImageLibrary {
         case none
     }
 
-    private let engine: MdEngineRef
-    var mode: Mode
+    private let engine: MDEngine
+    public var mode: Mode
     /// Folder that relative sources are resolved against (the document's folder).
-    var baseURL: URL?
+    public var baseURL: URL?
     /// Called on the main thread after a web image arrived (lay out again and redraw).
-    var onChange: (() -> Void)?
+    public var onChange: (() -> Void)?
+    /// Finds the file (or web address) for an image source, taking over from the built-in rule
+    /// (relative to `baseURL`, absolute paths, `file:` / `http(s):`). Gets the source as written and
+    /// `baseURL`; return nil when it cannot be found (drawn as a placeholder).
+    public var resolve: ((String, URL?) -> URL?)?
 
     private var files: [UInt32: URL] = [:]
     private var pictures: [UInt32: CGImage] = [:]
@@ -37,13 +41,13 @@ final class ImageLibrary {
     /// column; a 6000 px photo would otherwise take ~100 MB).
     private let maxPixels = 3000
 
-    init(engine: MdEngineRef, mode: Mode = .load) {
+    public init(engine: MDEngine, mode: Mode = .load) {
         self.engine = engine
         self.mode = mode
     }
 
     /// Another document: forget every source and picture.
-    func reset(baseURL: URL?) {
+    public func reset(baseURL: URL?) {
         self.baseURL = baseURL
         engine.imageReset()
         files = [:]
@@ -55,7 +59,7 @@ final class ImageLibrary {
     /// Answers the engine's new requests. Returns true when a size was reported, i.e. the
     /// document must be laid out again before drawing.
     @discardableResult
-    func serve() -> Bool {
+    public func serve() -> Bool {
         var changed = false
         while let (id, source) = engine.nextImageRequest() {
             switch mode {
@@ -68,7 +72,7 @@ final class ImageLibrary {
                 engine.setImageSize(id, size)
                 changed = true
             case .load:
-                guard let url = resolve(source) else {
+                guard let url = resolve.map({ $0(source, baseURL) }) ?? builtInResolve(source) else {
                     engine.setImageSize(id, .zero)
                     changed = true
                     continue
@@ -86,7 +90,7 @@ final class ImageLibrary {
     }
 
     /// The picture for an image command, decoded on first use.
-    func picture(_ id: UInt32) -> CGImage? {
+    public func picture(_ id: UInt32) -> CGImage? {
         if let p = pictures[id] { return p }
         guard !failedDecode.contains(id), let url = files[id],
               let src = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -99,14 +103,15 @@ final class ImageLibrary {
         return img
     }
 
-    var isFixed: Bool {
+    public var isFixed: Bool {
         if case .fixed = mode { return true }
         return false
     }
 
     // MARK: Resolving and loading
 
-    func resolve(_ source: String) -> URL? {
+    /// The built-in rule: relative to `baseURL`, absolute / `~` paths, `file:` and `http(s):` addresses.
+    public func builtInResolve(_ source: String) -> URL? {
         let s = source.trimmingCharacters(in: .whitespaces)
         guard !s.isEmpty else { return nil }
         if let u = URL(string: s), let scheme = u.scheme?.lowercased(), scheme.count > 1 {
@@ -120,7 +125,7 @@ final class ImageLibrary {
     }
 
     /// Natural size in pixels from the file header (no decoding), turned by the EXIF orientation.
-    static func pixelSize(of url: URL) -> CGSize? {
+    public static func pixelSize(of url: URL) -> CGSize? {
         guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         return pixelSize(src)
     }
