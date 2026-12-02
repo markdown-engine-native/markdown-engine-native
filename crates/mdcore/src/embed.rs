@@ -99,7 +99,8 @@ pub struct EmbedBox {
 }
 
 /// The note a paragraph embeds: its target (`note#heading`) when the paragraph is a single
-/// `![[…]]` that is not an image (blanks around it allowed).
+/// `![[…]]` of a note (blanks around it allowed). Images are pictures; other files (`a.pdf`,
+/// `b.mp3`) stay links: only names without an extension or ending in `.md` are notes.
 pub(crate) fn embed_target<'a>(src: &'a str, inl: &Inlines) -> Option<&'a str> {
     let mut found = None;
     for n in &inl.nodes {
@@ -111,7 +112,12 @@ pub(crate) fn embed_target<'a>(src: &'a str, inl: &Inlines) -> Option<&'a str> {
     }
     let n: &Inline = found?;
     let target = crate::wiki::wiki_target(&src[n.range.clone()]);
-    (!target.is_empty()).then_some(target)
+    let name = target.split('#').next().unwrap_or(target);
+    let note = match name.rsplit_once('.') {
+        Some((_, ext)) => ext.eq_ignore_ascii_case("md") || ext.contains([' ', '/']) || ext.chars().any(|c| !c.is_ascii_alphanumeric()),
+        None => true,
+    };
+    (!target.is_empty() && note).then_some(target)
 }
 
 /// The part of note `md` that `fragment` (after `#`) points to: a heading's section, heading
@@ -183,7 +189,8 @@ mod tests {
     #[test]
     fn embeds_are_asked_for_and_laid_out() {
         let mut e = Engine::new(false, 15.0);
-        e.set_text("前\n\n![[读书#第二章]]\n\n后 ![[不展开]] 文字\n".into());
+        e.embeds_on = true;
+        e.set_text("前\n\n![[读书#第二章]]\n\n后 ![[不展开]] 文字\n\n![[资料.pdf]]\n".into());
         let before = e.layout(600.0);
         let (id, target) = e.embeds.next_request().map(|(i, t)| (i, t.to_string())).expect("asked");
         assert_eq!(target, "读书#第二章");
@@ -209,11 +216,17 @@ mod tests {
     #[test]
     fn embeds_of_embeds_stay_links() {
         let mut e = Engine::new(false, 15.0);
+        e.embeds_on = true;
         e.set_text("![[a]]\n".into());
         e.layout(600.0);
         let (id, _) = e.embeds.next_request().unwrap();
         e.embeds.set(id, Some("text\n\n![[a]]\n"));
         e.layout(600.0);
         assert!(e.embeds.next_request().is_none(), "the note embedding itself is not asked for again");
+        // Off (the host gives no notes): `![[a]]` stays a link.
+        let mut e = Engine::new(false, 15.0);
+        e.set_text("![[a]]\n".into());
+        e.layout(600.0);
+        assert!(e.embeds.next_request().is_none());
     }
 }

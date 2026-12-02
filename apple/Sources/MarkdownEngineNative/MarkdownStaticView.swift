@@ -15,7 +15,9 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     public var customBlocks: MDCustomBlocks?
     public var resolveWiki: ((String) -> MDWikiInfo)?
     /// `![[note]]` alone on its line: the note's Markdown, or nil when there is no such note.
-    public var resolveEmbed: ((String) -> String?)?
+    public var resolveEmbed: ((String) -> String?)? {
+        didSet { engine.setEmbedsEnabled(resolveEmbed != nil) }
+    }
     /// A link was clicked. Return true when handled; otherwise web addresses open in the browser.
     public var onLinkClick: ((MDEngine.Link) -> Bool)?
     /// Gets the context menu the view built (Copy, Select All) and where the click was; return the

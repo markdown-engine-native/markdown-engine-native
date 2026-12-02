@@ -213,6 +213,8 @@ enum CaseRunner {
         let scroll = NSScrollView(frame: window.contentLayoutRect)
         let view = MarkdownEditorView(engine: engine)
         view.spellCheck = false
+        // ![[note]] boxes, as mdcore::testkit has them (no note given).
+        view.resolveEmbed = { _ in nil }
         // `custom=anim:80`: a custom block language measured at 80 pt (as mdcore::testkit does).
         if let v = c.options["custom"] {
             let parts = v.split(separator: ":").map(String.init)

@@ -290,6 +290,7 @@ pub fn with_marks(text: &str, anchor: usize, focus: usize) -> String {
 fn configured(opts: &[(String, String)]) -> Engine {
     let mut e = Engine::new(false, 15.0);
     e.editable = true;
+    e.embeds_on = true;
     for (k, v) in opts {
         let on = !matches!(v.as_str(), "off" | "false" | "0");
         match k.as_str() {

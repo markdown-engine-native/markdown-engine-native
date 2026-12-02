@@ -250,14 +250,16 @@ bool md_custom_info(const MdEngine *e, uint32_t id, const uint8_t **lang, size_t
 void md_custom_set_height(MdEngine *e, uint32_t id, float height);
 size_t md_custom_frames(const MdEngine *e, MdCustomFrame *out, size_t cap);
 
-// Embedded notes: ![[note]] / ![[note#heading]] alone on its line is drawn as a box with the note's
-// content. After md_layout, md_embed_next_request hands out each new note (id + 1, 0 when none); answer
+// Embedded notes: with md_set_embeds(e, true) (off by default: such lines stay links), ![[note]] /
+// ![[note#heading]] alone on its line is drawn as a box with the note's content (notes: names without
+// an extension or ending in .md; images are pictures, other files links). After md_layout, md_embed_next_request hands out each new note (id + 1, 0 when none); answer
 // with md_embed_set (the note's Markdown, found = false: no such note); then lay out again. The engine
 // shows the section #heading names. md_embed_reset asks again for all (a note changed). A click on the
 // box is a wiki link (md_link_at kind 2).
 uint32_t md_embed_next_request(MdEngine *e, const uint8_t **target, size_t *target_len);
 void md_embed_set(MdEngine *e, uint32_t id, bool found, const uint8_t *utf8, size_t len);
 void md_embed_reset(MdEngine *e);
+void md_set_embeds(MdEngine *e, bool on);
 
 // [[...]] links resolved by the host. After md_layout, md_wiki_next_request hands out each new target
 // ("name#heading", alias removed; returns id + 1, 0 = none); answer with md_wiki_set: exists (missing

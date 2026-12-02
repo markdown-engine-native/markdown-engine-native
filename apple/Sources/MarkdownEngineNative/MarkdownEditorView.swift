@@ -89,7 +89,9 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// `![[note]]` / `![[note#heading]]` alone on its line: the note's Markdown (the whole note is
     /// fine; the engine shows the section), or nil when there is no such note. Without it embeds
     /// show only the note's name. Call `reloadEmbeds()` when a note changed.
-    public var resolveEmbed: ((String) -> String?)?
+    public var resolveEmbed: ((String) -> String?)? {
+        didSet { engine.setEmbedsEnabled(resolveEmbed != nil) }
+    }
 
     /// The user (or `replace`) changed the text; gets the whole new text. `setText` does not call it.
     public var onTextChange: ((String) -> Void)?

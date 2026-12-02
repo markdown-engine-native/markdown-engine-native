@@ -262,6 +262,9 @@ public final class MDEngine {
 
     public func embedReset() { md_embed_reset(raw) }
 
+    /// Whether `![[note]]` alone on its line is shown as the note (the views turn it on with `resolveEmbed`).
+    public func setEmbedsEnabled(_ on: Bool) { md_set_embeds(raw, on) }
+
     /// Markdown → HTML (the clipboard's second flavour: tables paste as tables in Numbers / Word).
     public static func html(_ markdown: String) -> String {
         var m = markdown

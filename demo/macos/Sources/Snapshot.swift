@@ -92,6 +92,7 @@ enum Snapshot {
             _ = engine.setHover(CGPoint(x: width / 2, y: engine.y(of: p) + 4))
         }
         // ![[note]]: the note next to the document.
+        engine.setEmbedsEnabled(true)
         func serveEmbeds() -> Bool {
             var any = false
             while let (id, target) = engine.nextEmbedRequest() {

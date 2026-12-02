@@ -308,6 +308,8 @@ pub struct Engine {
     block_embeds: Vec<u32>,
     /// Laying out an embedded note: embeds in it stay links.
     embed_depth: u32,
+    /// The host gives notes for `![[note]]` (otherwise those stay links, as before).
+    pub embeds_on: bool,
     generation: u64,
     pub(crate) content_x: f32,
     doc_height: f32,
@@ -398,6 +400,7 @@ impl Engine {
             embeds: crate::embed::EmbedStore::default(),
             block_embeds: Vec::new(),
             embed_depth: 0,
+            embeds_on: false,
             generation: 0,
             content_x: 0.0,
             doc_height: 0.0,
@@ -602,9 +605,10 @@ impl Engine {
                     content_w.to_bits().hash(&mut h);
                     self.theme_version.hash(&mut h);
                     self.customs.version.hash(&mut h);
-                    reveal_sig(&text, b, rv, self.properties_collapsed).hash(&mut h);
+                    reveal_sig(&text, b, rv, self.properties_collapsed, self.embeds_on).hash(&mut h);
                     // Read-only views hide link definitions and empty HTML.
                     self.editable.hash(&mut h);
+                    self.embeds_on.hash(&mut h);
                     // `[x]` / `[^x]` are references only while something defines them.
                     if text[b.range.clone()].contains('[') {
                         self.doc.refs_sig.hash(&mut h);
@@ -862,7 +866,7 @@ impl Engine {
         match &b.kind {
             BlockKind::Paragraph(inl) => {
                 // `![[note]]` alone on its line: the note in a box (its source with the caret in it).
-                if self.embed_depth == 0 && !rv.at(&b.range) {
+                if self.embeds_on && self.embed_depth == 0 && !rv.at(&b.range) {
                     if let Some(target) = crate::embed::embed_target(src, inl) {
                         return self.embed_block(b, target, x, y, w, ctx, lx);
                     }
@@ -2471,7 +2475,7 @@ fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f
 
 /// Hash of what is revealed in `b` for the caret; 0 when nothing is (so the cache is shared
 /// with the caret-less layout).
-fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
+fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool, embeds_on: bool) -> u64 {
     let Some(c) = rv.caret else { return 0 };
     if c < b.range.start || c > b.range.end {
         return 0;
@@ -2507,14 +2511,14 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
             }
         }
     }
-    fn blk(src: &str, b: &Block, rv: Reveal, base: usize, h: &mut DefaultHasher, any: &mut bool) {
+    fn blk(src: &str, b: &Block, rv: Reveal, embeds_on: bool, base: usize, h: &mut DefaultHasher, any: &mut bool) {
         if !rv.at(&b.range) {
             return;
         }
         match &b.kind {
             BlockKind::Paragraph(i) => {
                 // An embed shows its source instead of the box, markers shown or not.
-                if crate::embed::embed_target(src, i).is_some() {
+                if embeds_on && crate::embed::embed_target(src, i).is_some() {
                     (5u8, b.range.start - base).hash(h);
                     *any = true;
                 }
@@ -2536,21 +2540,21 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
                     (4u8, b.range.start - base).hash(h);
                     *any = true;
                 }
-                children.iter().for_each(|c| blk(src, c, rv, base, h, any));
+                children.iter().for_each(|c| blk(src, c, rv, embeds_on, base, h, any));
             }
             BlockKind::LinkDef { .. } | BlockKind::Comment { .. } => {}
-            BlockKind::Quote { children } => children.iter().for_each(|c| blk(src, c, rv, base, h, any)),
+            BlockKind::Quote { children } => children.iter().for_each(|c| blk(src, c, rv, embeds_on, base, h, any)),
             BlockKind::Callout { title, line, children, .. } => {
                 if rv.marks(line) {
                     (3u8, line.start - base).hash(h);
                     *any = true;
                 }
                 inl(&title.nodes, rv, base, h, any);
-                children.iter().for_each(|c| blk(src, c, rv, base, h, any));
+                children.iter().for_each(|c| blk(src, c, rv, embeds_on, base, h, any));
             }
             BlockKind::List { items, .. } => {
                 for it in items {
-                    it.children.iter().for_each(|c| blk(src, c, rv, base, h, any));
+                    it.children.iter().for_each(|c| blk(src, c, rv, embeds_on, base, h, any));
                 }
             }
             BlockKind::Table { rows, .. } => {
@@ -2563,7 +2567,7 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
             BlockKind::Blank { .. } => {}
         }
     }
-    blk(src, b, rv, base, &mut h, &mut any);
+    blk(src, b, rv, embeds_on, base, &mut h, &mut any);
     if any { h.finish() | 1 } else { 0 }
 }
 
