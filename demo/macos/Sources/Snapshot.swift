@@ -91,8 +91,22 @@ enum Snapshot {
         if let needle = value(args, "--hover"), let p = utf16(needle) {
             _ = engine.setHover(CGPoint(x: width / 2, y: engine.y(of: p) + 4))
         }
+        // ![[note]]: the note next to the document.
+        func serveEmbeds() -> Bool {
+            var any = false
+            while let (id, target) = engine.nextEmbedRequest() {
+                var name = target
+                if let hash = name.firstIndex(of: "#") { name = String(name[..<hash]) }
+                if (name as NSString).pathExtension.isEmpty { name += ".md" }
+                let url = URL(fileURLWithPath: name, relativeTo: images.baseURL).standardizedFileURL
+                engine.setEmbed(id, markdown: try? String(contentsOf: url, encoding: .utf8))
+                any = true
+            }
+            return any
+        }
         var docHeight = engine.layout(width: width)
-        if images.serve() || customs.serve() { docHeight = engine.layout(width: width) }
+        if images.serve() || customs.serve() || serveEmbeds() { docHeight = engine.layout(width: width) }
+        if images.serve() { docHeight = engine.layout(width: width) }
         var from = fromArg
         if args.contains("--around-caret"), let r = engine.caretRect {
             from = max(0, r.minY - maxHeight / 2)

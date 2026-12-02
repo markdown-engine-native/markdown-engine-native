@@ -118,6 +118,16 @@ final class DemoModel: ObservableObject {
     /// ⌘-click on a link. `[[name]]` and relative paths open that note from the document's
     /// folder (Obsidian looks through the whole vault; this demo only looks next to the file).
     /// Web addresses are left to the view (browser).
+    /// `![[name]]`: the note `name.md` next to the document (the engine picks out `#heading` itself).
+    func resolveEmbed(_ target: String) -> String? {
+        var name = target
+        if let hash = name.firstIndex(of: "#") { name = String(name[..<hash]) }
+        if (name as NSString).pathExtension.isEmpty { name += ".md" }
+        guard let folder = fileURL?.deletingLastPathComponent() ?? images.baseURL else { return nil }
+        let url = URL(fileURLWithPath: name, relativeTo: folder).standardizedFileURL
+        return try? String(contentsOf: url, encoding: .utf8)
+    }
+
     /// A pasted or dropped image: copied into `assets/` next to the document, written as a relative
     /// path. Untitled documents have nowhere to put it yet.
     func storePastedImage(_ image: MDPastedImage) -> String? {

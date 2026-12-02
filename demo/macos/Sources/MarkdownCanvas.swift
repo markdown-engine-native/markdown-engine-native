@@ -13,6 +13,7 @@ struct MarkdownCanvas: NSViewRepresentable {
         doc.placeholder = L("Start writing…")
         doc.showsEmptyPropertiesBar = true
         doc.resolveWiki = { [weak model] target in model?.resolveWiki(target) ?? MDWikiInfo() }
+        doc.resolveEmbed = { [weak model] target in model?.resolveEmbed(target) }
         doc.onLinkClick = { [weak model] link in model?.openLink(link) ?? false }
         doc.onLayout = { [weak model] in model?.refreshStats() }
         doc.onDraw = { [weak model] ms in model?.reportDraw(ms) }

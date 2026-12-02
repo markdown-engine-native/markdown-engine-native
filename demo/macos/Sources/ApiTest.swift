@@ -223,6 +223,24 @@ enum ApiTest {
             tagged.mouseDown(with: ev)
         }
         check(clickedTag == "小说", "a click on a tag calls onTagClick (\(String(describing: clickedTag)))")
+        // ![[note]]: the view asks resolveEmbed and lays the note out; a click on the box opens it.
+        let embedding = MarkdownStaticView()
+        embedding.markdown = "前\n\n![[读书#第二章]]\n"
+        let bare = embedding.height(forWidth: 400)
+        var asked: [String] = []
+        embedding.resolveEmbed = { asked.append($0); return "# 读书\n\n## 第一章\n\none\n\n## 第二章\n\n第二章的内容很长，" + String(repeating: "很长", count: 40) }
+        embedding.reloadEmbeds()
+        let full = embedding.height(forWidth: 400)
+        check(asked == ["读书#第二章"] && full > bare + 30, "resolveEmbed is asked once and the section is laid out (\(bare) → \(full), \(asked))")
+        embedding.frame = NSRect(x: 0, y: 0, width: 400, height: full)
+        _ = window(embedding)
+        var opened: MDEngine.Link?
+        embedding.onLinkClick = { opened = $0; return true }
+        if let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: embedding.convert(NSPoint(x: 40, y: full - 30), to: nil), modifierFlags: [],
+                                       timestamp: 0, windowNumber: embedding.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+            embedding.mouseDown(with: ev)
+        }
+        check(opened?.kind == .wiki && opened?.target == "读书#第二章", "a click on an embed opens its note (\(String(describing: opened)))")
         check(MDEngine.markdown(fromHTML: "<div style=\"white-space: pre\">let a = 1</div>") == nil, "a code editor's copy pastes as plain text")
     }
 

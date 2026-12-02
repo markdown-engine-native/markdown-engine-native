@@ -14,6 +14,8 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     }
     public var customBlocks: MDCustomBlocks?
     public var resolveWiki: ((String) -> MDWikiInfo)?
+    /// `![[note]]` alone on its line: the note's Markdown, or nil when there is no such note.
+    public var resolveEmbed: ((String) -> String?)?
     /// A link was clicked. Return true when handled; otherwise web addresses open in the browser.
     public var onLinkClick: ((MDEngine.Link) -> Bool)?
     /// Gets the context menu the view built (Copy, Select All) and where the click was; return the
@@ -58,6 +60,7 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         set {
             engine.setTextWithoutLayout(newValue)
             engine.wikiReset()
+            engine.embedReset()
             invalidateLayout()
         }
     }
@@ -71,6 +74,12 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
 
     /// Lays out again (after changing the page, the theme or anything the host answered).
     public func refresh() {
+        invalidateLayout()
+    }
+
+    /// Asks `resolveEmbed` again for every `![[note]]`.
+    public func reloadEmbeds() {
+        engine.embedReset()
         invalidateLayout()
     }
 
@@ -123,6 +132,12 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
             while let (id, target) = engine.nextWikiRequest() {
                 let r = resolve(target)
                 engine.setWiki(id, exists: r.exists, display: r.display, tooltip: r.tooltip)
+                c = true
+            }
+        }
+        if let resolve = resolveEmbed {
+            while let (id, target) = engine.nextEmbedRequest() {
+                engine.setEmbed(id, markdown: resolve(target))
                 c = true
             }
         }

@@ -57,7 +57,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 
 可编辑视图的宿主接口：`setText`（不算用户改动）、`onTextChange`（给出新全文）、`select(_:scrollToVisible:)`、`replace(_:with:)`（一步撤销）、
 `selectedRange()` / `selectedText`、`rects(for:)` / `screenRect(for:)`、`scrollTo(position:)`、`keyInterceptor`（按键先给宿主）、
-`menuCustomizer(menu, context)`（右键菜单再加工；`context` 带点中的位置、是否点在字上、点中的链接）、`onLinkClick`（⌘ 点链接）、`resolveWiki` + `reloadWiki()`、`onAppearanceChange`（深浅色变了，宿主重设颜色后 `refresh()`）、
+`menuCustomizer(menu, context)`（右键菜单再加工；`context` 带点中的位置、是否点在字上、点中的链接）、`onLinkClick`（⌘ 点链接）、`resolveWiki` + `reloadWiki()`、`resolveEmbed` + `reloadEmbeds()`（单独一行的 `![[笔记]]`：返回那篇笔记的 Markdown，`#标题` 的那一节由引擎挑出来）、`onAppearanceChange`（深浅色变了，宿主重设颜色后 `refresh()`）、
 `placeholder`、`spellCheck`、`onFind`、`onSelectionChange`、属性面板（`propertiesCollapsed`、`onPropertiesCollapsedChange`、`showsEmptyPropertiesBar`、`engine.addProperty()`）、
 按标题折叠（`onFoldChange` 给出折叠的标题；要记住就存起来，下次 `setText` 之后设回 `engine.folds`；`engine.foldAll(_:)`、`engine.foldAtCaret(_:)`、`engine.unfold(at:)`）。
 折叠的三角画在左页边里，页边太窄（小于字号的 1.2 倍）时不画；`setText` 会清空折叠。

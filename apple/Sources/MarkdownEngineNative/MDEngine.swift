@@ -244,6 +244,24 @@ public final class MDEngine {
 
     public func wikiReset() { md_wiki_reset(raw) }
 
+    // MARK: ![[note]] embeds
+
+    public func nextEmbedRequest() -> (UInt32, String)? {
+        var p: UnsafePointer<UInt8>?
+        var n = 0
+        let id = md_embed_next_request(raw, &p, &n)
+        guard id > 0 else { return nil }
+        return (id - 1, p.map { String(decoding: UnsafeBufferPointer(start: $0, count: n), as: UTF8.self) } ?? "")
+    }
+
+    /// The note's Markdown for embed `id`, or nil when there is no such note.
+    public func setEmbed(_ id: UInt32, markdown: String?) {
+        var m = markdown ?? ""
+        m.withUTF8 { md_embed_set(raw, id, markdown != nil, $0.baseAddress, $0.count) }
+    }
+
+    public func embedReset() { md_embed_reset(raw) }
+
     /// Markdown → HTML (the clipboard's second flavour: tables paste as tables in Numbers / Word).
     public static func html(_ markdown: String) -> String {
         var m = markdown

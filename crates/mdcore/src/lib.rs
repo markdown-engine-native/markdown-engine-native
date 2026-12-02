@@ -5,6 +5,7 @@
 
 pub mod custom;
 pub mod edit;
+pub mod embed;
 pub mod ffi;
 pub mod fold;
 pub mod fonts;

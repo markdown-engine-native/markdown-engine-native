@@ -86,6 +86,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     }
     /// Says what a `[[target]]` is. Nil: every target looks like an ordinary link.
     public var resolveWiki: ((String) -> MDWikiInfo)?
+    /// `![[note]]` / `![[note#heading]]` alone on its line: the note's Markdown (the whole note is
+    /// fine; the engine shows the section), or nil when there is no such note. Without it embeds
+    /// show only the note's name. Call `reloadEmbeds()` when a note changed.
+    public var resolveEmbed: ((String) -> String?)?
 
     /// The user (or `replace`) changed the text; gets the whole new text. `setText` does not call it.
     public var onTextChange: ((String) -> Void)?
@@ -227,6 +231,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// same as `setText` without touching the engine. `[[…]]` targets are asked again.
     public func documentReplaced() {
         engine.wikiReset()
+        engine.embedReset()
         customBlocks?.removeViews()
         lastRevision = engine.revision
         lastFoldRevision = engine.foldRevision
@@ -275,6 +280,12 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         let y = max(0, min(engine.y(of: position) - 16, frame.height - clip.bounds.height))
         clip.scroll(to: NSPoint(x: 0, y: y))
         enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
+    /// Asks `resolveEmbed` again for every `![[note]]` (a note was edited, created or deleted).
+    public func reloadEmbeds() {
+        engine.embedReset()
+        refresh()
     }
 
     /// Asks `resolveWiki` again for every `[[…]]` (notes were created, renamed or deleted).
@@ -350,6 +361,12 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             while let (id, target) = engine.nextWikiRequest() {
                 let r = resolve(target)
                 engine.setWiki(id, exists: r.exists, display: r.display, tooltip: r.tooltip)
+                c = true
+            }
+        }
+        if let resolve = resolveEmbed {
+            while let (id, target) = engine.nextEmbedRequest() {
+                engine.setEmbed(id, markdown: resolve(target))
                 c = true
             }
         }

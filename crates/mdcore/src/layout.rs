@@ -117,6 +117,10 @@ pub struct LaidBlock {
     /// `[[…]]` targets shown (same idea: stale once the host answers).
     pub wikis: Vec<u32>,
     pub wiki_sig: u64,
+    /// Notes embedded (`![[note]]`), and where their boxes are.
+    pub embeds: Vec<u32>,
+    pub embed_sig: u64,
+    pub embed_boxes: Vec<crate::embed::EmbedBox>,
 }
 
 /// What an inline box shows.
@@ -261,11 +265,16 @@ struct Lx {
     places: Vec<ParaPlace>,
     targets: Vec<Target>,
     paras: Vec<u64>,
+    embeds: Vec<crate::embed::EmbedBox>,
     base: usize,
     rv: Reveal,
 }
 
 impl Lx {
+    fn new(base: usize, rv: Reveal) -> Lx {
+        Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), embeds: Vec::new(), base, rv }
+    }
+
     fn rel(&self, r: &R) -> R {
         r.start - self.base..r.end - self.base
     }
@@ -294,6 +303,11 @@ pub struct Engine {
     /// `[[…]]` targets and what the host said about them.
     pub wikis: crate::wiki::WikiStore,
     block_wikis: Vec<u32>,
+    /// `![[note]]` embeds: the notes' Markdown the host gave.
+    pub embeds: crate::embed::EmbedStore,
+    block_embeds: Vec<u32>,
+    /// Laying out an embedded note: embeds in it stay links.
+    embed_depth: u32,
     generation: u64,
     pub(crate) content_x: f32,
     doc_height: f32,
@@ -381,6 +395,9 @@ impl Engine {
             block_customs: Vec::new(),
             wikis: crate::wiki::WikiStore::default(),
             block_wikis: Vec::new(),
+            embeds: crate::embed::EmbedStore::default(),
+            block_embeds: Vec::new(),
+            embed_depth: 0,
             generation: 0,
             content_x: 0.0,
             doc_height: 0.0,
@@ -521,6 +538,7 @@ impl Engine {
         self.last_width = width;
         self.generation += 1;
         self.unfold_selection();
+        self.embed_depth = 0;
         let hidden = self.hidden.clone();
         let folded_away = Arc::new(blank_block(&[], 0, true, 0.0, 0.0, 0.0));
         self.stats.blocks_reused = 0;
@@ -547,7 +565,7 @@ impl Engine {
         self.bar = None;
         // (`blocks` holds the document's blocks here: `self.doc.blocks` was moved out above.)
         if self.properties_bar && self.editable && !matches!(blocks.first().map(|b| &b.kind), Some(BlockKind::FrontMatter { .. })) {
-            let mut lx = Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: 0, rv: Reveal { caret: None, markers: false } };
+            let mut lx = Lx::new(0, Reveal { caret: None, markers: false });
             let ctx = Ctx { color: self.theme.text, depth: 0 };
             let h = self.properties_header(0.0, 0.0, content_w, ctx, true, true, false, &mut lx);
             let h = h + base * 0.7 * 2.0;
@@ -601,6 +619,7 @@ impl Engine {
                     (lb.images.is_empty() || lb.image_sig == self.images.signature(&lb.images))
                         && (lb.customs.is_empty() || lb.custom_sig == self.customs.signature(&lb.customs))
                         && (lb.wikis.is_empty() || lb.wiki_sig == self.wikis.signature(&lb.wikis))
+                        && (lb.embeds.is_empty() || lb.embed_sig == self.embeds.signature(&lb.embeds))
                 });
                 match cached {
                     Some(lb) => {
@@ -613,17 +632,18 @@ impl Engine {
                         lb.clone()
                     }
                     None => {
-                        let mut lx = Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: b.range.start, rv };
+                        let mut lx = Lx::new(b.range.start, rv);
                         let ctx = Ctx { color: self.theme.text, depth: 0 };
                         self.block_images.clear();
                         self.block_customs.clear();
                         self.block_wikis.clear();
+                        self.block_embeds.clear();
                         let laid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.layout_block(&text, b, 0.0, 0.0, content_w, ctx, &mut lx)));
                         let h = match laid {
                             Ok((h, _)) => h,
                             // A layout bug in this block: show its source as plain text.
                             Err(_) => {
-                                lx = Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: b.range.start, rv };
+                                lx = Lx::new(b.range.start, rv);
                                 let st = self.body(ctx);
                                 let mut f = Flat::new(content_w);
                                 f.src(&text, b.range.clone(), SpanState::default());
@@ -641,6 +661,8 @@ impl Engine {
                         wikis.sort_unstable();
                         wikis.dedup();
                         let wiki_sig = self.wikis.signature(&wikis);
+                        let embeds = std::mem::take(&mut self.block_embeds);
+                        let embed_sig = self.embeds.signature(&embeds);
                         let lb = Arc::new(LaidBlock {
                             height: h,
                             items: lx.items,
@@ -654,6 +676,9 @@ impl Engine {
                             frames: lx.frames,
                             wikis,
                             wiki_sig,
+                            embeds,
+                            embed_sig,
+                            embed_boxes: lx.embeds,
                         });
                         self.block_cache.insert(key, lb.clone());
                         lb
@@ -836,6 +861,12 @@ impl Engine {
         let rv = lx.rv;
         match &b.kind {
             BlockKind::Paragraph(inl) => {
+                // `![[note]]` alone on its line: the note in a box (its source with the caret in it).
+                if self.embed_depth == 0 && !rv.at(&b.range) {
+                    if let Some(target) = crate::embed::embed_target(src, inl) {
+                        return self.embed_block(b, target, x, y, w, ctx, lx);
+                    }
+                }
                 let st = self.body(ctx);
                 let mut f = Flat::new(w);
                 self.flatten(src, &inl.nodes, &st, SpanState::default(), rv, &mut f);
@@ -1025,6 +1056,49 @@ impl Engine {
         (h, Some(y + r.first_baseline))
     }
 
+    /// An embedded note: a box with the note's name on top and its content (the section `#heading`
+    /// names) laid out below; only the name while the host has not answered or has no such note.
+    /// A click on it puts the caret at the end of the `![[…]]` (showing it); ⌘-click opens the note.
+    #[allow(clippy::too_many_arguments)]
+    fn embed_block(&mut self, b: &Block, target: &str, x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let id = self.embeds.id(target);
+        self.block_embeds.push(id);
+        let state = self.embeds.state(id).cloned();
+        let (pad_x, pad_y, bar) = (base * 0.9, base * 0.6, 3.0);
+        let inner_x = x + bar + pad_x;
+        let inner_w = (w - bar - 2.0 * pad_x).max(40.0);
+        let mark = lx.items.len();
+        let (name, fragment) = target.split_once('#').unwrap_or((target, ""));
+        let title = if fragment.is_empty() { name.to_string() } else { format!("{name} › {}", fragment.trim_start_matches('^')) };
+        let missing = matches!(state, Some(crate::embed::EmbedState::Missing));
+        let st = ParaStyle { size: base * 0.8, color: self.theme.muted, bold: true, mono: false, line_height: 1.4, align: Align::None };
+        let mut f = Flat::new(inner_w);
+        f.atomic(&title, 0..0, SpanState { strike: missing, ..SpanState::default() });
+        let r = self.place(f, &st, inner_w, inner_x, y + pad_y, lx, false);
+        let mut h = pad_y + r.height;
+        if let Some(crate::embed::EmbedState::Found(md)) = state {
+            let part = crate::embed::section(&md, fragment);
+            let doc = parse_document(&part);
+            h += base * 0.35;
+            let mut sub = Lx::new(0, Reveal { caret: None, markers: lx.rv.markers });
+            self.embed_depth += 1;
+            let (ch, _) = self.layout_blocks(&part, &doc.blocks, inner_x, y + h, inner_w, ctx, &mut sub);
+            self.embed_depth -= 1;
+            lx.items.extend(sub.items);
+            lx.paras.extend(sub.paras);
+            h += ch;
+        }
+        h += pad_y;
+        lx.items.insert(mark, Item::Rect { x, y, w: bar, h, color: with_alpha(self.theme.accent, 0xA0), radius: 1.5 });
+        lx.items.insert(mark, Item::Rect { x, y, w, h, color: self.theme.code_block_bg, radius: 6.0 });
+        let at = lx.rel(&(b.range.end..b.range.end));
+        lx.targets.push(Target { src: at, x, y, w, h, kind: TargetKind::Line });
+        let src = lx.rel(&b.range);
+        lx.embeds.push(crate::embed::EmbedBox { x, y, w, h, target: target.to_string(), src });
+        (h, Some(y + pad_y + r.first_baseline))
+    }
+
     /// An HTML block: its source with the caret in it; otherwise what it shows, laid out from its
     /// Markdown equivalent (a click on it puts the caret in the source). HTML that shows nothing
     /// (a comment, a lone closing tag) is its source, muted, while editing, and nothing otherwise.
@@ -1054,7 +1128,7 @@ impl Engine {
             return (r.height, Some(y + r.first_baseline));
         }
         let doc = parse_document(&md);
-        let mut sub = Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: 0, rv: Reveal { caret: None, markers: lx.rv.markers } };
+        let mut sub = Lx::new(0, Reveal { caret: None, markers: lx.rv.markers });
         let (h, fb) = self.layout_blocks(&md, &doc.blocks, x, y, w, ctx, &mut sub);
         let h = h.max(base);
         lx.items.extend(sub.items);
@@ -2389,6 +2463,9 @@ fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f
         frames: Vec::new(),
         wikis: Vec::new(),
         wiki_sig: 0,
+        embeds: Vec::new(),
+        embed_sig: 0,
+        embed_boxes: Vec::new(),
     }
 }
 
@@ -2430,12 +2507,19 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
             }
         }
     }
-    fn blk(b: &Block, rv: Reveal, base: usize, h: &mut DefaultHasher, any: &mut bool) {
+    fn blk(src: &str, b: &Block, rv: Reveal, base: usize, h: &mut DefaultHasher, any: &mut bool) {
         if !rv.at(&b.range) {
             return;
         }
         match &b.kind {
-            BlockKind::Paragraph(i) => inl(&i.nodes, rv, base, h, any),
+            BlockKind::Paragraph(i) => {
+                // An embed shows its source instead of the box, markers shown or not.
+                if crate::embed::embed_target(src, i).is_some() {
+                    (5u8, b.range.start - base).hash(h);
+                    *any = true;
+                }
+                inl(&i.nodes, rv, base, h, any)
+            }
             BlockKind::Heading { content, .. } => {
                 if rv.markers {
                     (1u8, b.range.start - base).hash(h);
@@ -2452,21 +2536,21 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
                     (4u8, b.range.start - base).hash(h);
                     *any = true;
                 }
-                children.iter().for_each(|c| blk(c, rv, base, h, any));
+                children.iter().for_each(|c| blk(src, c, rv, base, h, any));
             }
             BlockKind::LinkDef { .. } | BlockKind::Comment { .. } => {}
-            BlockKind::Quote { children } => children.iter().for_each(|c| blk(c, rv, base, h, any)),
+            BlockKind::Quote { children } => children.iter().for_each(|c| blk(src, c, rv, base, h, any)),
             BlockKind::Callout { title, line, children, .. } => {
                 if rv.marks(line) {
                     (3u8, line.start - base).hash(h);
                     *any = true;
                 }
                 inl(&title.nodes, rv, base, h, any);
-                children.iter().for_each(|c| blk(c, rv, base, h, any));
+                children.iter().for_each(|c| blk(src, c, rv, base, h, any));
             }
             BlockKind::List { items, .. } => {
                 for it in items {
-                    it.children.iter().for_each(|c| blk(c, rv, base, h, any));
+                    it.children.iter().for_each(|c| blk(src, c, rv, base, h, any));
                 }
             }
             BlockKind::Table { rows, .. } => {
@@ -2479,7 +2563,7 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
             BlockKind::Blank { .. } => {}
         }
     }
-    blk(b, rv, base, &mut h, &mut any);
+    blk(src, b, rv, base, &mut h, &mut any);
     if any { h.finish() | 1 } else { 0 }
 }
 

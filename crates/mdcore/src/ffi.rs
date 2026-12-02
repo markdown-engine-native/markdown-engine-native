@@ -1209,6 +1209,53 @@ pub unsafe extern "C" fn md_wiki_reset(e: *mut Engine) {
 }
 
 // ---------------------------------------------------------------------------
+// Embedded notes ![[note]] (see embed.rs)
+// ---------------------------------------------------------------------------
+
+/// The next note an `![[…]]` alone on its line embeds that the host has not been asked about
+/// (`note#heading`, alias removed). Returns id + 1, or 0 when there is none. The string stays
+/// valid until the next call on `e`.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_embed_next_request(e: *mut Engine, target: *mut *const u8, target_len: *mut usize) -> u32 {
+    guard(move || match unsafe { &mut *e }.embeds.next_request() {
+        Some((id, t)) => {
+            unsafe {
+                *target = t.as_ptr();
+                *target_len = t.len();
+            }
+            id + 1
+        }
+        None => 0,
+    })
+}
+
+/// The host's answer for embed `id`: the note's Markdown (`found`), or no such note. The engine
+/// shows the section a `#heading` names itself. Takes effect at the next md_layout.
+///
+/// # Safety
+/// `e` valid; `utf8` readable for `len` bytes (may be null when 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_embed_set(e: *mut Engine, id: u32, found: bool, utf8: *const u8, len: usize) {
+    guard(move || {
+        let md = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        unsafe { &mut *e }.embeds.set(id, found.then_some(md.as_str()));
+    })
+}
+
+/// Forgets every answer: embedded notes are asked again at the next layout (one was edited,
+/// created or deleted; another document was opened).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_embed_reset(e: *mut Engine) {
+    guard(move || unsafe { &mut *e }.embeds.reset())
+}
+
+// ---------------------------------------------------------------------------
 // Formula check (no engine needed)
 // ---------------------------------------------------------------------------
 

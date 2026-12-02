@@ -213,6 +213,10 @@ impl Engine {
     /// The link drawn under document point (x, y), if any: the point must be on the link's own
     /// text, not just on its line.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<LinkHit> {
+        // An embedded note's box opens the note.
+        if let Some((target, range)) = self.embed_at(x, y) {
+            return Some(LinkHit { kind: LinkKind::Wiki, target, range });
+        }
         let (p, _, _) = self.hit(x, y);
         let mut found = None;
         visit_inlines(&self.doc.blocks, &mut |nodes| {
