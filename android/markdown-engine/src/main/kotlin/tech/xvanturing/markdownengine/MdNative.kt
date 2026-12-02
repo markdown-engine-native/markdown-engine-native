@@ -1,0 +1,63 @@
+package tech.xvanturing.markdownengine
+
+import java.nio.ByteBuffer
+
+/**
+ * The Rust core's JNI entry points (crates/mdcore/src/jni.rs). Text crosses as UTF-8 byte arrays;
+ * positions are UTF-16 offsets, as in Java strings. Use [MdEngine] instead of calling these.
+ */
+internal object MdNative {
+    init {
+        System.loadLibrary("mdcore")
+    }
+
+    @JvmStatic external fun create(dark: Boolean, size: Float): Long
+    @JvmStatic external fun free(h: Long)
+    @JvmStatic external fun setText(h: Long, utf8: ByteArray)
+    @JvmStatic external fun source(h: Long): ByteArray
+    @JvmStatic external fun setTheme(h: Long, dark: Boolean, size: Float)
+    @JvmStatic external fun setEditable(h: Long, editable: Boolean, reveal: Boolean)
+    @JvmStatic external fun setPage(h: Long, top: Float, left: Float, bottom: Float, right: Float, maxWidth: Float)
+    @JvmStatic external fun layout(h: Long, width: Float): Float
+    @JvmStatic external fun docHeight(h: Long): Float
+    @JvmStatic external fun paint(h: Long, y0: Float, y1: Float): Array<ByteBuffer>
+    @JvmStatic external fun fontData(h: Long, id: Int): ByteBuffer?
+    @JvmStatic external fun fontInfo(h: Long, id: Int): IntArray?
+    @JvmStatic external fun background(h: Long): Int
+    @JvmStatic external fun revision(h: Long): Long
+    @JvmStatic external fun insertText(h: Long, utf8: ByteArray, replStart: Long, replLen: Long)
+    @JvmStatic external fun setMarkedText(h: Long, utf8: ByteArray, selStart: Int, selLen: Int, replStart: Long, replLen: Long)
+    @JvmStatic external fun unmarkText(h: Long)
+    @JvmStatic external fun markedRange(h: Long): IntArray?
+    @JvmStatic external fun selectedRange(h: Long): IntArray
+    @JvmStatic external fun setSelectedRange(h: Long, start: Int, len: Int)
+    @JvmStatic external fun substring(h: Long, start: Int, len: Int): ByteArray
+    @JvmStatic external fun caretRect(h: Long): FloatArray?
+    @JvmStatic external fun firstRect(h: Long, start: Int, len: Int): FloatArray?
+    @JvmStatic external fun rangeRects(h: Long, start: Int, len: Int): FloatArray
+    @JvmStatic external fun indexAt(h: Long, x: Float, y: Float): Int
+    @JvmStatic external fun command(h: Long, code: Int)
+    @JvmStatic external fun mouse(h: Long, phase: Int, x: Float, y: Float, clicks: Int, shift: Boolean)
+    @JvmStatic external fun undo(h: Long): Boolean
+    @JvmStatic external fun redo(h: Long): Boolean
+    @JvmStatic external fun selectedText(h: Long): ByteArray
+    @JvmStatic external fun linkAt(h: Long, x: Float, y: Float): ByteArray?
+    @JvmStatic external fun scrollTable(h: Long, x: Float, y: Float, dx: Float): Boolean
+    @JvmStatic external fun setCjkSpacing(h: Long, on: Boolean)
+    @JvmStatic external fun formatLists(h: Long): Boolean
+    @JvmStatic external fun setAutoPair(h: Long, on: Boolean)
+    @JvmStatic external fun imageNextRequest(h: Long): ByteArray?
+    @JvmStatic external fun imageSetSize(h: Long, id: Int, w: Float, h2: Float)
+    @JvmStatic external fun yOf(h: Long, pos: Int): Float
+    @JvmStatic external fun contentX(h: Long): Float
+    @JvmStatic external fun canUndo(h: Long): Boolean
+    @JvmStatic external fun tableOp(h: Long, op: Int): Boolean
+    @JvmStatic external fun foldAll(h: Long, fold: Boolean)
+    @JvmStatic external fun foldAtCaret(h: Long, fold: Boolean): Boolean
+    @JvmStatic external fun setFolds(h: Long, positions: IntArray)
+    @JvmStatic external fun outline(h: Long): IntArray
+    @JvmStatic external fun setEmbeds(h: Long, on: Boolean)
+    @JvmStatic external fun embedNextRequest(h: Long): ByteArray?
+    @JvmStatic external fun embedSet(h: Long, id: Int, utf8: ByteArray?)
+    @JvmStatic external fun embedReset(h: Long)
+}

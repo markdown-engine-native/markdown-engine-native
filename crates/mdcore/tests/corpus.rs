@@ -26,7 +26,8 @@ fn corpus() -> Vec<String> {
         let all = std::fs::read_to_string(&path).expect("MD_CORPUS file");
         return all.split('\u{1e}').filter(|t| !t.is_empty()).map(str::to_string).collect();
     }
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    // MD_ROOT: the repository copied elsewhere (on an Android device, scripts/test-android.sh).
+    let root = std::path::PathBuf::from(std::env::var("MD_ROOT").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../..").to_string()));
     let mut files = vec![root.join("README.md"), root.join("DEV.md")];
     for dir in ["samples", "docs", "tests/editing"] {
         if let Ok(rd) = std::fs::read_dir(root.join(dir)) {

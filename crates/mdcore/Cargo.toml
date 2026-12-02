@@ -1,6 +1,6 @@
 [package]
 name = "mdcore"
-version = "0.13.0"
+version = "0.14.0"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
@@ -23,3 +23,7 @@ ratex-parser = "=0.1.16"
 ratex-layout = "=0.1.16"
 ratex-types = "=0.1.16"
 ratex-katex-fonts = "=0.1.16"
+
+# The Android binding (src/jni.rs): the raw JNI types only.
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4"

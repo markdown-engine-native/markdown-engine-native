@@ -14,6 +14,8 @@ pub mod html;
 pub mod hscroll;
 pub mod html_in;
 pub mod image;
+#[cfg(target_os = "android")]
+pub mod jni;
 pub mod layout;
 pub mod links;
 pub mod listfmt;

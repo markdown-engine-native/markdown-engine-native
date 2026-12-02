@@ -1,0 +1,236 @@
+package tech.xvanturing.markdownengine
+
+import android.graphics.RectF
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** Editing commands for [MdEngine.command] (`mdcore::edit::cmd`). Add [EXTEND] to extend the selection. */
+object MdCommand {
+    const val LEFT = 1
+    const val RIGHT = 2
+    const val UP = 3
+    const val DOWN = 4
+    const val WORD_LEFT = 5
+    const val WORD_RIGHT = 6
+    const val LINE_START = 7
+    const val LINE_END = 8
+    const val DOC_START = 9
+    const val DOC_END = 10
+    const val DELETE_BACK = 20
+    const val DELETE_FORWARD = 21
+    const val DELETE_WORD_BACK = 22
+    const val DELETE_TO_LINE_START = 23
+    const val NEWLINE = 30
+    const val TAB = 31
+    const val BACKTAB = 32
+    const val SOFT_NEWLINE = 33
+    const val SELECT_ALL = 40
+    const val EXTEND = 0x100
+}
+
+/** A link under a point: a web address or a `[[note]]` target. */
+data class MdLink(val wiki: Boolean, val target: String)
+
+/** One paint: the engine's draw commands for some document rows (valid until the next paint). */
+class MdPaintList internal constructor(buffers: Array<ByteBuffer>) {
+    val cmds: ByteBuffer = buffers[0].order(ByteOrder.nativeOrder())
+    val glyphIds: ByteBuffer = buffers[1].order(ByteOrder.nativeOrder())
+    val glyphPos: ByteBuffer = buffers[2].order(ByteOrder.nativeOrder())
+    val pathOps: ByteBuffer = buffers[3].order(ByteOrder.nativeOrder())
+    val count: Int get() = cmds.capacity() / CMD_SIZE
+
+    companion object {
+        /** `MdCmd`: kind, color, font, start, count, flags (u32), x, y, w, h, size, radius (f32). */
+        const val CMD_SIZE = 48
+        /** `MdPathOp`: op (u32), x, y, x1, y1, x2, y2 (f32). */
+        const val PATH_OP_SIZE = 28
+    }
+}
+
+/**
+ * The Markdown engine: parses, lays out and edits one document, and draws it as commands
+ * ([paint], drawn by [MdPainter]). Coordinates are points of the document (the views use dp);
+ * text positions are UTF-16 offsets, as in Java strings. Call [close] when done.
+ */
+class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
+    internal var handle: Long = MdNative.create(dark, baseSize)
+        private set
+
+    private var cachedSource: String? = null
+    private var cachedRevision = -1L
+
+    private fun h(): Long {
+        check(handle != 0L) { "MdEngine used after close()" }
+        return handle
+    }
+
+    override fun close() {
+        if (handle != 0L) {
+            MdNative.free(handle)
+            handle = 0L
+        }
+    }
+
+    /** Replaces the document (not an edit: the history is cleared). */
+    fun setText(text: String) {
+        MdNative.setText(h(), text.toByteArray())
+        cachedSource = null
+    }
+
+    /** The document as it is now. */
+    val source: String
+        get() {
+            val r = revision
+            if (cachedSource == null || r != cachedRevision) {
+                cachedSource = String(MdNative.source(h()))
+                cachedRevision = r
+            }
+            return cachedSource!!
+        }
+
+    /** Increases with every change of the text. */
+    val revision: Long get() = MdNative.revision(h())
+
+    fun setTheme(dark: Boolean, baseSize: Float) = MdNative.setTheme(h(), dark, baseSize)
+
+    /** Editable: a caret, and markers shown where it is ([revealMarkers]). */
+    fun setEditable(editable: Boolean, revealMarkers: Boolean = true) = MdNative.setEditable(h(), editable, revealMarkers)
+
+    /** Page margins in points; a negative value means automatic. `maxWidth` > 0 caps the text column. */
+    fun setPage(top: Float, left: Float, bottom: Float, right: Float, maxWidth: Float = 0f) =
+        MdNative.setPage(h(), top, left, bottom, right, maxWidth)
+
+    /** Lays out at [width] points; returns the document height. */
+    fun layout(width: Float): Float = MdNative.layout(h(), width)
+
+    val docHeight: Float get() = MdNative.docHeight(h())
+
+    /** The draw commands for document rows [y0]..[y1], selection included. */
+    fun paint(y0: Float, y1: Float): MdPaintList = MdPaintList(MdNative.paint(h(), y0, y1))
+
+    /** Font [id]'s file (on the engine's memory: valid while the engine lives). */
+    internal fun fontData(id: Int): ByteBuffer? = MdNative.fontData(h(), id)
+
+    internal fun fontInfo(id: Int): IntArray? = MdNative.fontInfo(h(), id)
+
+    /** The page colour (ARGB). */
+    val background: Int get() = argb(MdNative.background(h()))
+
+    /** Types [text] over the selection (or [replace], a UTF-16 range), as typing does. */
+    fun insertText(text: String, replace: IntRange? = null) =
+        MdNative.insertText(h(), text.toByteArray(), replace?.first?.toLong() ?: -1, replace?.let { (it.last - it.first + 1).toLong() } ?: -1)
+
+    /** The input method's composition: [text] is shown marked, its own selection at [selStart]/[selLen]. */
+    fun setMarkedText(text: String, selStart: Int, selLen: Int = 0, replace: IntRange? = null) =
+        MdNative.setMarkedText(
+            h(), text.toByteArray(), selStart, selLen,
+            replace?.first?.toLong() ?: -1, replace?.let { (it.last - it.first + 1).toLong() } ?: -1,
+        )
+
+    /** Ends the composition, keeping its text. */
+    fun unmarkText() = MdNative.unmarkText(h())
+
+    /** The composition as (start, length), or null. */
+    val markedRange: IntArray? get() = MdNative.markedRange(h())
+
+    /** The selection as (start, length); a caret has length 0. */
+    val selection: IntArray get() = MdNative.selectedRange(h())
+
+    fun select(start: Int, length: Int = 0) = MdNative.setSelectedRange(h(), start, length)
+
+    fun substring(start: Int, length: Int): String = String(MdNative.substring(h(), start, length))
+
+    val selectedText: String get() = String(MdNative.selectedText(h()))
+
+    /** The caret's rectangle in document points, or null (a selection, read-only). */
+    val caretRect: RectF? get() = MdNative.caretRect(h())?.let { RectF(it[0], it[1], it[0] + it[2], it[1] + it[3]) }
+
+    fun firstRect(start: Int, length: Int): RectF? =
+        MdNative.firstRect(h(), start, length)?.let { RectF(it[0], it[1], it[0] + it[2], it[1] + it[3]) }
+
+    /** The rectangles a UTF-16 range covers (document points). */
+    fun rangeRects(start: Int, length: Int): List<RectF> {
+        val v = MdNative.rangeRects(h(), start, length)
+        return (v.indices step 4).map { RectF(v[it], v[it + 1], v[it] + v[it + 2], v[it + 1] + v[it + 3]) }
+    }
+
+    /** The text position nearest to document point ([x], [y]). */
+    fun indexAt(x: Float, y: Float): Int = MdNative.indexAt(h(), x, y)
+
+    /** Runs an editing command ([MdCommand]). */
+    fun command(code: Int) = MdNative.command(h(), code)
+
+    /** A press (`down`) or drag at document point ([x], [y]); `clicks` 2 selects a word, 3 a line. */
+    fun pointer(down: Boolean, x: Float, y: Float, clicks: Int = 1, extend: Boolean = false) =
+        MdNative.mouse(h(), if (down) 0 else 1, x, y, clicks, extend)
+
+    fun undo(): Boolean = MdNative.undo(h())
+    fun redo(): Boolean = MdNative.redo(h())
+    val canUndo: Boolean get() = MdNative.canUndo(h())
+
+    /** A table operation (`mdcore::edit::table_op`) on the table holding the caret. */
+    fun tableOp(op: Int): Boolean = MdNative.tableOp(h(), op)
+
+    /** Folds (or opens) every heading's section. */
+    fun foldAll(fold: Boolean) = MdNative.foldAll(h(), fold)
+
+    /** Folds the section holding the caret, or opens the folded heading the caret is on. */
+    fun foldAtCaret(fold: Boolean): Boolean = MdNative.foldAtCaret(h(), fold)
+
+    /** Folds exactly the headings starting at these positions. */
+    fun setFolds(positions: IntArray) = MdNative.setFolds(h(), positions)
+
+    /** The headings: (level, start position) per heading. */
+    val outline: List<Pair<Int, Int>>
+        get() = MdNative.outline(h()).let { v -> (v.indices step 2).map { v[it] to v[it + 1] } }
+
+    fun linkAt(x: Float, y: Float): MdLink? = MdNative.linkAt(h(), x, y)?.let {
+        MdLink(wiki = it[0].toInt() == 2, target = String(it, 1, it.size - 1))
+    }
+
+    /** Scrolls the wide table at ([x], [y]) sideways by [dx] points; false when there is none or it is at that end. */
+    fun scrollTable(x: Float, y: Float, dx: Float): Boolean = MdNative.scrollTable(h(), x, y, dx)
+
+    /** A quarter-em gap between Chinese and Latin letters or digits next to each other (display only). */
+    fun setCjkLatinSpacing(on: Boolean) = MdNative.setCjkSpacing(h(), on)
+
+    /** Rewrites tab-indented lists from other editors with standard indentation (one undoable change). */
+    fun formatLists(): Boolean = MdNative.formatLists(h())
+
+    fun setAutoPair(on: Boolean) = MdNative.setAutoPair(h(), on)
+
+    /** The next image the engine wants measured: (id, source), or null. Answer with [setImageSize]. */
+    fun nextImageRequest(): Pair<Int, String>? = MdNative.imageNextRequest(h())?.let {
+        val id = (it[0].toInt() and 0xFF) or ((it[1].toInt() and 0xFF) shl 8) or ((it[2].toInt() and 0xFF) shl 16) or ((it[3].toInt() and 0xFF) shl 24)
+        id to String(it, 4, it.size - 4)
+    }
+
+    /** `![[note]]` alone on its line is shown as the note ([nextEmbedRequest] asks for it). Off by default. */
+    fun setEmbedsEnabled(on: Boolean) = MdNative.setEmbeds(h(), on)
+
+    /** The next note an `![[…]]` wants: (id, `note#heading`), or null. Answer with [setEmbed]. */
+    fun nextEmbedRequest(): Pair<Int, String>? = MdNative.embedNextRequest(h())?.let {
+        val id = (it[0].toInt() and 0xFF) or ((it[1].toInt() and 0xFF) shl 8) or ((it[2].toInt() and 0xFF) shl 16) or ((it[3].toInt() and 0xFF) shl 24)
+        id to String(it, 4, it.size - 4)
+    }
+
+    /** The note's Markdown for embed [id] (the whole note is fine), or null when there is no such note. */
+    fun setEmbed(id: Int, markdown: String?) = MdNative.embedSet(h(), id, markdown?.toByteArray())
+
+    /** Asks again for every embedded note (one changed). */
+    fun embedReset() = MdNative.embedReset(h())
+
+    /** The natural size of image [id] (0 × 0: it cannot be loaded); lay out again afterwards. */
+    fun setImageSize(id: Int, width: Float, height: Float) = MdNative.imageSetSize(h(), id, width, height)
+
+    /** The document y of text position [pos]. */
+    fun yOf(pos: Int): Float = MdNative.yOf(h(), pos)
+
+    /** Where the text column starts (points from the left). */
+    val contentX: Float get() = MdNative.contentX(h())
+
+    companion object {
+        /** The engine's colours are RGBA; Android's are ARGB. */
+        fun argb(rgba: Int): Int = (rgba ushr 8) or (rgba shl 24)
+    }
+}

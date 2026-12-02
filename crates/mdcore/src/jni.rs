@@ -1,0 +1,488 @@
+//! The Android binding: JNI entry points for `tech.xvanturing.markdownengine.MdNative` (Kotlin).
+//!
+//! Each one calls the C interface (ffi.rs), which already guards against panics and speaks UTF-16
+//! offsets (as Java strings do). Text crosses as UTF-8 byte arrays (`String.toByteArray()`), not
+//! JNI strings: their "modified UTF-8" encodes characters outside the BMP (emoji) differently.
+//! The draw commands, glyphs and font files are handed over as direct `ByteBuffer`s on the
+//! engine's own memory (valid until the next paint, resp. as long as the engine lives).
+
+#![allow(non_snake_case, clippy::missing_safety_doc)]
+
+use std::ffi::c_void;
+use std::ptr;
+
+use jni_sys::{JNIEnv, jboolean, jbyteArray, jclass, jfloat, jfloatArray, jint, jintArray, jlong, jobject, jobjectArray};
+
+use crate::ffi::*;
+use crate::layout::Engine;
+
+unsafe fn fns(env: *mut JNIEnv) -> &'static jni_sys::JNINativeInterface__1_6 {
+    unsafe { &(**env).v1_6 }
+}
+
+unsafe fn bytes_in(env: *mut JNIEnv, a: jbyteArray) -> Vec<u8> {
+    if a.is_null() {
+        return Vec::new();
+    }
+    let f = unsafe { fns(env) };
+    let n = unsafe { (f.GetArrayLength)(env, a) }.max(0);
+    let mut v = vec![0u8; n as usize];
+    unsafe { (f.GetByteArrayRegion)(env, a, 0, n, v.as_mut_ptr().cast()) };
+    v
+}
+
+unsafe fn bytes_out(env: *mut JNIEnv, b: &[u8]) -> jbyteArray {
+    let f = unsafe { fns(env) };
+    let a = unsafe { (f.NewByteArray)(env, b.len() as jint) };
+    if !a.is_null() {
+        unsafe { (f.SetByteArrayRegion)(env, a, 0, b.len() as jint, b.as_ptr().cast()) };
+    }
+    a
+}
+
+unsafe fn ints_out(env: *mut JNIEnv, v: &[i32]) -> jintArray {
+    let f = unsafe { fns(env) };
+    let a = unsafe { (f.NewIntArray)(env, v.len() as jint) };
+    if !a.is_null() {
+        unsafe { (f.SetIntArrayRegion)(env, a, 0, v.len() as jint, v.as_ptr()) };
+    }
+    a
+}
+
+unsafe fn floats_out(env: *mut JNIEnv, v: &[f32]) -> jfloatArray {
+    let f = unsafe { fns(env) };
+    let a = unsafe { (f.NewFloatArray)(env, v.len() as jint) };
+    if !a.is_null() {
+        unsafe { (f.SetFloatArrayRegion)(env, a, 0, v.len() as jint, v.as_ptr()) };
+    }
+    a
+}
+
+/// A direct ByteBuffer over `len` bytes at `p` (an empty one for none).
+unsafe fn direct(env: *mut JNIEnv, p: *const u8, len: usize) -> jobject {
+    static EMPTY: u8 = 0;
+    let (p, len) = if p.is_null() || len == 0 { (&EMPTY as *const u8, 0) } else { (p, len) };
+    unsafe { (fns(env).NewDirectByteBuffer)(env, p as *mut c_void, len as jlong) }
+}
+
+/// Bytes the C interface returned (valid until the next call) as a Java byte array.
+unsafe fn returned(env: *mut JNIEnv, p: *const u8, len: usize) -> jbyteArray {
+    let b = if p.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(p, len) } };
+    unsafe { bytes_out(env, b) }
+}
+
+fn e(h: jlong) -> *mut Engine {
+    h as *mut Engine
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_create(_: *mut JNIEnv, _: jclass, dark: jboolean, size: jfloat) -> jlong {
+    md_engine_new(dark, size) as jlong
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_free(_: *mut JNIEnv, _: jclass, h: jlong) {
+    unsafe { md_engine_free(e(h)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setText(env: *mut JNIEnv, _: jclass, h: jlong, utf8: jbyteArray) {
+    let b = unsafe { bytes_in(env, utf8) };
+    unsafe { md_set_text(e(h), b.as_ptr(), b.len()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_source(env: *mut JNIEnv, _: jclass, h: jlong) -> jbyteArray {
+    let mut n = 0;
+    let p = unsafe { md_source(e(h), &mut n) };
+    unsafe { returned(env, p, n) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setTheme(_: *mut JNIEnv, _: jclass, h: jlong, dark: jboolean, size: jfloat) {
+    unsafe { md_set_theme(e(h), dark, size) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setEditable(_: *mut JNIEnv, _: jclass, h: jlong, editable: jboolean, reveal: jboolean) {
+    unsafe { md_set_editable(e(h), editable, reveal) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setPage(
+    _: *mut JNIEnv,
+    _: jclass,
+    h: jlong,
+    top: jfloat,
+    left: jfloat,
+    bottom: jfloat,
+    right: jfloat,
+    max_width: jfloat,
+) {
+    unsafe { md_set_page(e(h), top, left, bottom, right, max_width) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_layout(_: *mut JNIEnv, _: jclass, h: jlong, width: jfloat) -> jfloat {
+    unsafe { md_layout(e(h), width) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_docHeight(_: *mut JNIEnv, _: jclass, h: jlong) -> jfloat {
+    unsafe { md_doc_height(e(h)) }
+}
+
+/// The commands for document rows y0..y1: [commands (48 bytes each), glyph ids (u16), glyph
+/// positions (x, y f32 pairs), path ops (28 bytes each)], valid until the next paint.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_paint(env: *mut JNIEnv, _: jclass, h: jlong, y0: jfloat, y1: jfloat) -> jobjectArray {
+    let mut l = MdPaintList {
+        cmds: ptr::null(),
+        cmd_count: 0,
+        glyph_ids: ptr::null(),
+        glyph_pos: ptr::null(),
+        glyph_count: 0,
+        path_ops: ptr::null(),
+        path_count: 0,
+    };
+    unsafe { md_paint(e(h), y0, y1, &mut l) };
+    let f = unsafe { fns(env) };
+    let class = unsafe { (f.FindClass)(env, c"java/nio/ByteBuffer".as_ptr()) };
+    let out = unsafe { (f.NewObjectArray)(env, 4, class, ptr::null_mut()) };
+    if out.is_null() {
+        return out;
+    }
+    let parts = [
+        (l.cmds as *const u8, l.cmd_count * std::mem::size_of::<crate::paint::MdCmd>()),
+        (l.glyph_ids as *const u8, l.glyph_count * 2),
+        (l.glyph_pos as *const u8, l.glyph_count * 8),
+        (l.path_ops as *const u8, l.path_count * std::mem::size_of::<crate::paint::MdPathOp>()),
+    ];
+    for (k, (p, n)) in parts.into_iter().enumerate() {
+        let b = unsafe { direct(env, p, n) };
+        unsafe { (f.SetObjectArrayElement)(env, out, k as jint, b) };
+    }
+    out
+}
+
+/// Font `id`'s file bytes (a direct buffer on the engine's copy), or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_fontData(env: *mut JNIEnv, _: jclass, h: jlong, id: jint) -> jobject {
+    let mut fi = MdFontInfo { data: ptr::null(), len: 0, index: 0, var_count: 0, var_tags: ptr::null(), var_values: ptr::null() };
+    if !unsafe { md_font(e(h), id as u32, &mut fi) } {
+        return ptr::null_mut();
+    }
+    unsafe { direct(env, fi.data, fi.len) }
+}
+
+/// Font `id`: [face index in the file, axis count, tag, value bits (f32), tag, value bits, …].
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_fontInfo(env: *mut JNIEnv, _: jclass, h: jlong, id: jint) -> jintArray {
+    let mut fi = MdFontInfo { data: ptr::null(), len: 0, index: 0, var_count: 0, var_tags: ptr::null(), var_values: ptr::null() };
+    if !unsafe { md_font(e(h), id as u32, &mut fi) } {
+        return ptr::null_mut();
+    }
+    let n = fi.var_count as usize;
+    let mut v = vec![fi.index as i32, n as i32];
+    for k in 0..n {
+        v.push(unsafe { *fi.var_tags.add(k) } as i32);
+        v.push(unsafe { *fi.var_values.add(k) }.to_bits() as i32);
+    }
+    unsafe { ints_out(env, &v) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_background(_: *mut JNIEnv, _: jclass, h: jlong) -> jint {
+    unsafe { md_background(e(h)) as jint }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_revision(_: *mut JNIEnv, _: jclass, h: jlong) -> jlong {
+    unsafe { md_revision(e(h)) as jlong }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_insertText(
+    env: *mut JNIEnv,
+    _: jclass,
+    h: jlong,
+    utf8: jbyteArray,
+    repl_start: jlong,
+    repl_len: jlong,
+) {
+    let b = unsafe { bytes_in(env, utf8) };
+    unsafe { md_insert_text(e(h), b.as_ptr(), b.len(), repl_start, repl_len) }
+}
+
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setMarkedText(
+    env: *mut JNIEnv,
+    _: jclass,
+    h: jlong,
+    utf8: jbyteArray,
+    sel_start: jint,
+    sel_len: jint,
+    repl_start: jlong,
+    repl_len: jlong,
+) {
+    let b = unsafe { bytes_in(env, utf8) };
+    unsafe { md_set_marked_text(e(h), b.as_ptr(), b.len(), sel_start.max(0) as u32, sel_len.max(0) as u32, repl_start, repl_len) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_unmarkText(_: *mut JNIEnv, _: jclass, h: jlong) {
+    unsafe { md_unmark_text(e(h)) }
+}
+
+/// The composition (UTF-16 start, length), or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_markedRange(env: *mut JNIEnv, _: jclass, h: jlong) -> jintArray {
+    let (mut s, mut n) = (0, 0);
+    if !unsafe { md_marked_range(e(h), &mut s, &mut n) } {
+        return ptr::null_mut();
+    }
+    unsafe { ints_out(env, &[s as i32, n as i32]) }
+}
+
+/// The selection (UTF-16 start, length).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_selectedRange(env: *mut JNIEnv, _: jclass, h: jlong) -> jintArray {
+    let (mut s, mut n) = (0, 0);
+    unsafe { md_selected_range(e(h), &mut s, &mut n) };
+    unsafe { ints_out(env, &[s as i32, n as i32]) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setSelectedRange(_: *mut JNIEnv, _: jclass, h: jlong, start: jint, len: jint) {
+    unsafe { md_set_selected_range(e(h), start.max(0) as u32, len.max(0) as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_substring(env: *mut JNIEnv, _: jclass, h: jlong, start: jint, len: jint) -> jbyteArray {
+    let (mut n, mut a, mut l) = (0, 0, 0);
+    let p = unsafe { md_substring(e(h), start.max(0) as u32, len.max(0) as u32, &mut n, &mut a, &mut l) };
+    unsafe { returned(env, p, n) }
+}
+
+fn rect_floats(r: &MdRect) -> [f32; 4] {
+    [r.x, r.y, r.w, r.h]
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_caretRect(env: *mut JNIEnv, _: jclass, h: jlong) -> jfloatArray {
+    let mut r = MdRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    if !unsafe { md_caret_rect(e(h), &mut r) } {
+        return ptr::null_mut();
+    }
+    unsafe { floats_out(env, &rect_floats(&r)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_firstRect(env: *mut JNIEnv, _: jclass, h: jlong, start: jint, len: jint) -> jfloatArray {
+    let mut r = MdRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    if !unsafe { md_first_rect(e(h), start.max(0) as u32, len.max(0) as u32, &mut r) } {
+        return ptr::null_mut();
+    }
+    unsafe { floats_out(env, &rect_floats(&r)) }
+}
+
+/// The rectangles covering a UTF-16 range: x, y, w, h per rectangle.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_rangeRects(env: *mut JNIEnv, _: jclass, h: jlong, start: jint, len: jint) -> jfloatArray {
+    let mut buf: Vec<MdRect> = (0..256).map(|_| MdRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }).collect();
+    let n = unsafe { md_range_rects(e(h), start.max(0) as u32, len.max(0) as u32, buf.as_mut_ptr(), buf.len()) };
+    let v: Vec<f32> = buf[..n.min(buf.len())].iter().flat_map(rect_floats).collect();
+    unsafe { floats_out(env, &v) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_indexAt(_: *mut JNIEnv, _: jclass, h: jlong, x: jfloat, y: jfloat) -> jint {
+    unsafe { md_index_at(e(h), x, y) as jint }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_command(_: *mut JNIEnv, _: jclass, h: jlong, code: jint) {
+    unsafe { md_command(e(h), code as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_mouse(
+    _: *mut JNIEnv,
+    _: jclass,
+    h: jlong,
+    phase: jint,
+    x: jfloat,
+    y: jfloat,
+    clicks: jint,
+    shift: jboolean,
+) {
+    unsafe { md_mouse(e(h), phase as u32, x, y, clicks.max(0) as u32, shift) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_undo(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
+    unsafe { md_undo(e(h)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_redo(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
+    unsafe { md_redo(e(h)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_selectedText(env: *mut JNIEnv, _: jclass, h: jlong) -> jbyteArray {
+    let mut n = 0;
+    let p = unsafe { md_selected_text(e(h), &mut n) };
+    unsafe { returned(env, p, n) }
+}
+
+/// The link under document point (x, y): its kind (0 address, 2 `[[…]]`) as the first byte, then
+/// its target; null when there is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_linkAt(env: *mut JNIEnv, _: jclass, h: jlong, x: jfloat, y: jfloat) -> jbyteArray {
+    let (mut kind, mut p, mut n, mut s, mut l) = (0u32, ptr::null(), 0usize, 0u32, 0u32);
+    if !unsafe { md_link_at(e(h), x, y, &mut kind, &mut p, &mut n, &mut s, &mut l) } {
+        return ptr::null_mut();
+    }
+    let mut v = vec![kind as u8];
+    if !p.is_null() {
+        v.extend_from_slice(unsafe { std::slice::from_raw_parts(p, n) });
+    }
+    unsafe { bytes_out(env, &v) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_scrollTable(_: *mut JNIEnv, _: jclass, h: jlong, x: jfloat, y: jfloat, dx: jfloat) -> jboolean {
+    unsafe { md_scroll_table(e(h), x, y, dx) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setCjkSpacing(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean) {
+    unsafe { md_set_cjk_spacing(e(h), on) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_formatLists(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
+    unsafe { md_format_lists(e(h)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setAutoPair(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean) {
+    unsafe { md_set_auto_pair(e(h), on) }
+}
+
+/// The next image source the engine wants measured: its id as four bytes (little-endian), then the
+/// source; null when there is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_imageNextRequest(env: *mut JNIEnv, _: jclass, h: jlong) -> jbyteArray {
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    let id = unsafe { md_image_next_request(e(h), &mut p, &mut n) };
+    if id == 0 {
+        return ptr::null_mut();
+    }
+    let mut v = (id - 1).to_le_bytes().to_vec();
+    if !p.is_null() {
+        v.extend_from_slice(unsafe { std::slice::from_raw_parts(p, n) });
+    }
+    unsafe { bytes_out(env, &v) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_imageSetSize(_: *mut JNIEnv, _: jclass, h: jlong, id: jint, w: jfloat, ht: jfloat) {
+    unsafe { md_image_set_size(e(h), id as u32, w, ht) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_yOf(_: *mut JNIEnv, _: jclass, h: jlong, pos: jint) -> jfloat {
+    unsafe { md_y_of(e(h), pos.max(0) as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_contentX(_: *mut JNIEnv, _: jclass, h: jlong) -> jfloat {
+    unsafe { md_content_x(e(h)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_canUndo(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
+    unsafe { md_can_undo(e(h)) }
+}
+
+/// A table operation (`MD_TABLE_*`) on the table holding the caret.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_tableOp(_: *mut JNIEnv, _: jclass, h: jlong, op: jint) -> jboolean {
+    unsafe { md_table_op(e(h), op as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_foldAll(_: *mut JNIEnv, _: jclass, h: jlong, fold: jboolean) {
+    unsafe { md_fold_all(e(h), fold) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_foldAtCaret(_: *mut JNIEnv, _: jclass, h: jlong, fold: jboolean) -> jboolean {
+    unsafe { md_fold_at_caret(e(h), fold) }
+}
+
+/// Folds exactly the headings starting at these UTF-16 positions.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setFolds(env: *mut JNIEnv, _: jclass, h: jlong, positions: jintArray) {
+    let f = unsafe { fns(env) };
+    let n = if positions.is_null() { 0 } else { unsafe { (f.GetArrayLength)(env, positions) }.max(0) };
+    let mut v = vec![0i32; n as usize];
+    if n > 0 {
+        unsafe { (f.GetIntArrayRegion)(env, positions, 0, n, v.as_mut_ptr()) };
+    }
+    let p: Vec<u32> = v.iter().map(|&x| x.max(0) as u32).collect();
+    unsafe { md_set_folds(e(h), p.as_ptr(), p.len()) }
+}
+
+/// The outline: level and UTF-16 start of each heading, as pairs.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_outline(env: *mut JNIEnv, _: jclass, h: jlong) -> jintArray {
+    let n = unsafe { md_outline(e(h)) };
+    let mut v = Vec::with_capacity(2 * n as usize);
+    for i in 0..n {
+        let (mut level, mut t, mut tl, mut start) = (0u32, ptr::null(), 0usize, 0u32);
+        if unsafe { md_outline_item(e(h), i, &mut level, &mut t, &mut tl, &mut start) } {
+            v.push(level as i32);
+            v.push(start as i32);
+        }
+    }
+    unsafe { ints_out(env, &v) }
+}
+
+/// `![[note]]` alone on its line is shown as the note (the host answers [`embedNextRequest`]).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setEmbeds(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean) {
+    unsafe { md_set_embeds(e(h), on) }
+}
+
+/// The next note an `![[…]]` wants: its id as four bytes (little-endian), then the target
+/// (`note#heading`); null when there is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_embedNextRequest(env: *mut JNIEnv, _: jclass, h: jlong) -> jbyteArray {
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    let id = unsafe { md_embed_next_request(e(h), &mut p, &mut n) };
+    if id == 0 {
+        return ptr::null_mut();
+    }
+    let mut v = (id - 1).to_le_bytes().to_vec();
+    if !p.is_null() {
+        v.extend_from_slice(unsafe { std::slice::from_raw_parts(p, n) });
+    }
+    unsafe { bytes_out(env, &v) }
+}
+
+/// The note's Markdown for embed `id` (null: there is no such note).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_embedSet(env: *mut JNIEnv, _: jclass, h: jlong, id: jint, utf8: jbyteArray) {
+    let found = !utf8.is_null();
+    let b = unsafe { bytes_in(env, utf8) };
+    unsafe { md_embed_set(e(h), id as u32, found, b.as_ptr(), b.len()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_embedReset(_: *mut JNIEnv, _: jclass, h: jlong) {
+    unsafe { md_embed_reset(e(h)) }
+}

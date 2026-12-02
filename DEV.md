@@ -11,7 +11,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 - **Rust 核心 `crates/mdcore`**：解析、排版、编辑逻辑、生成绘制命令，平台无关。
   文字排版用 [parley](https://github.com/linebender/parley)（字体查找 fontique，整形 harfrust），公式用 [RaTeX](https://github.com/erweixin/RaTeX)。
 - **C 接口**：`crates/mdcore/include/mdcore.h`（手写，和 `ffi.rs` 保持一致）。文字位置一律用 UTF-16，和各平台的文本接口一致。
-- **平台外壳**：只负责把绘制命令画出来（字形、矩形、路径、图片）、转发按键和输入法、读图片。现在只有 macOS（`demo/macos`，Swift + Core Text）。
+- **平台外壳**：只负责把绘制命令画出来（字形、矩形、路径、图片）、转发按键和输入法、读图片。macOS（Swift + Core Text，`apple/`、`demo/macos`）和安卓（Kotlin + `Canvas.drawGlyphs`，`android/`；JNI 在 `crates/mdcore/src/jni.rs`）。
 - **图片**：核心不读文件、不解码，只把遇到的图片地址交给外壳，外壳读出原始大小告诉核心，再按编号画图（`md_image_*`、`MD_CMD_IMAGE`）。
 - **自定义块**：外壳注册围栏语言（```anim 等），核心留出矩形、问外壳要高度，外壳在那里放自己的视图（`md_custom_*`、`MD_CMD_CUSTOM`；macOS 的写法见 `demo/macos/Sources/CustomBlocks.swift`）。
 - **链接、目录**：核心只回答「点到的是什么链接」（`md_link_at`）和「有哪些标题、在哪」（`md_outline`、`md_find_heading`、`md_y_of`），打开、跳转由外壳决定。
@@ -31,9 +31,11 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 | `crates/mdcore/src/bin/mdbench.rs` | 不开界面的计时程序 |
 | `Package.swift`、`apple/Sources/MarkdownEngineNative` | Swift 包：视图和 Rust 核心的 Swift 包装 |
 | `demo/macos` | macOS 演示 App（xcodegen 生成工程，用上面的 Swift 包） |
+| `android/markdown-engine` | 安卓库 `tech.xvanturing.markdownengine`：`MarkdownView`（编辑 / 只读视图）、`MdEngine`（引擎包装）、`MdPainter`（画绘制命令）、`MdInputConnection`（输入法） |
+| `android/demo` | 安卓演示 App，也是安卓上的测试入口（用 adb 启动测试模式） |
 | `samples/` | 样张 `demo.md` 和它用到的图片 |
 | `tests/editing/*.cases` | 编辑场景测试 |
-| `scripts/` | `fetch-deps.sh` 下载依赖、`build-macos.sh` 编译、`test.sh` 跑全部测试 |
+| `scripts/` | `fetch-deps.sh` 下载依赖、`build-macos.sh` 编译、`test.sh` 跑全部测试、`build-android.sh` / `test-android.sh` 安卓的编译和测试 |
 | `docs/` | 调研报告、实测结果、测试说明、README 里的预览图 |
 
 ## 在 App 里使用（Swift 包）
@@ -78,6 +80,27 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 要自己处理时用 `engine.footnote(at:)`。`#标签` 的点击交给 `onTagClick`（编辑视图 ⌘ 点击，只读时普通点击；不设就不能点），`engine.tags` 是文档的全部标签（属性里的 `tags` 在前）。`MDEngine.markdown(fromHTML:)` 把剪贴板里的 HTML（网页、Word、Pages、Google 文档）转成 Markdown；代码编辑器复制的内容返回 nil，应按纯文字粘贴。
 
 演示 App（`demo/macos`）就是用这个包写的，可以当例子看。
+
+## 安卓
+
+需要安卓 SDK + NDK、`rustup target add aarch64-linux-android`、`cargo-ndk`、JDK；Gradle 用 `android/gradlew`（固定 9.8.0），安卓 Gradle 插件 9.4.1，`--offline` 用本机已缓存的，不联网。最低安卓 12（API 31，画字用的 `Canvas.drawGlyphs` 从这一版起才有），现在只编 arm64-v8a。
+
+```bash
+bash scripts/build-android.sh     # Rust 核心 → jniLibs/arm64-v8a/libmdcore.so，再编出 android/demo/build/outputs/apk/debug/demo-debug.apk
+bash scripts/test-android.sh      # 没有设备时后台启动模拟器 mdengine_test；引擎测试在设备上跑一遍；App 里跑按键场景；截图
+```
+
+`test-android.sh` 做三件事：
+- 引擎自己的测试（单元测试、编辑场景、随机文本、样张回放）编成安卓程序，连同 `tests/`、`samples/`、`docs/` 推到设备上，用安卓的系统字体跑（`MD_ROOT` 指向推过去的目录）。
+- 演示 App 的 `cases` 模式：同一批 `tests/editing/*.cases`，命名键走按键事件（外接键盘），打字、`<Commit:…>` 走输入法接口的 `commitText`，`<Marked:…>` 走 `setComposingText`，`<Paste:…>` 走剪贴板；宽 700 dp、15 号字，和 macOS 的按键场景一样。自定义块的场景暂时跳过。
+- `snapshot` 模式：把编辑视图画成 PNG 拉回来（`demo/macos/build/android-snapshot.png`）。
+
+手动启动测试模式：`adb shell am start -n tech.xvanturing.markdownengine.demo/.MainActivity --es mode snapshot --es file wide-table.md --es find 社会主义 --ef hscroll 300`，结果在 App 的 files 目录（`adb shell run-as tech.xvanturing.markdownengine.demo cat files/snapshot.txt`）。
+
+`MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`resolveEmbed` + `reloadEmbeds()`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
+视图自己滚动（不要放进 ScrollView），横扫宽表格滚动表格；单击放光标并弹出键盘（只读时打开链接），长按或双击选中一个词并弹出复制菜单。
+
+还没做：拖动选区两端的把手、自定义块、`[[…]]` 的解析和悬停、查找替换界面、折叠的点击、无障碍、列表里按内容算高度的只读视图、宽的块公式在窄屏上横向滚动（现在超出部分看不到）。
 
 ## 编译（macOS）
 

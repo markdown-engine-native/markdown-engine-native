@@ -3,7 +3,9 @@
 
 #[test]
 fn editing_scenarios() {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/editing");
+    // MD_ROOT: the repository copied elsewhere (on an Android device, scripts/test-android.sh).
+    let root = std::env::var("MD_ROOT").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../..").to_string());
+    let dir = std::path::Path::new(&root).join("tests/editing");
     let (pass, fail, report) = mdcore::testkit::run_dir(&dir);
     println!("{report}");
     println!("editing scenarios: {pass} passed, {fail} failed");
