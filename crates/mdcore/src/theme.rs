@@ -62,7 +62,11 @@ pub mod keys {
 impl Theme {
     pub fn new(dark: bool, base_size: f32) -> Self {
         let body_family = "system-ui, \"PingFang SC\", \"Noto Sans CJK SC\", \"Microsoft YaHei\", sans-serif";
-        let mono_family = "\"SF Mono\", Menlo, Consolas, \"PingFang SC\", monospace";
+        // Chinese in code: PingFang on Apple (before `monospace`, which has none); elsewhere a
+        // Chinese family after `monospace` (Latin stays monospaced). Without one, Android's font
+        // fallback may pick a Traditional Chinese font that lacks simplified characters (HyperOS:
+        // MiSans TC drew 内 and 码 as nothing).
+        let mono_family = "\"SF Mono\", Menlo, Consolas, \"PingFang SC\", monospace, \"Noto Sans CJK SC\", \"Microsoft YaHei\"";
         if dark {
             Self {
                 dark,

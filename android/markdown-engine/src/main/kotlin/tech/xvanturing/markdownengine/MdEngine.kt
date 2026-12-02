@@ -113,6 +113,9 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
 
     internal fun fontInfo(id: Int): IntArray? = MdNative.fontInfo(h(), id)
 
+    /** Font [id]'s PostScript name (for diagnostics). */
+    fun fontName(id: Int): String? = MdNative.fontName(h(), id)?.let { String(it) }
+
     /** The page colour (ARGB). */
     val background: Int get() = argb(MdNative.background(h()))
 

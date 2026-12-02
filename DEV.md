@@ -96,6 +96,15 @@ bash scripts/test-android.sh      # 没有设备时后台启动模拟器 mdengin
 - `apitest` 模式：在真实视图上合成触摸，检查点按放光标、拖光标把手、长按选词、拖选区把手、横扫宽表格、输入法组字和上屏、只读时点链接。
 - `snapshot` 模式：把编辑视图画成 PNG 拉回来（`demo/macos/build/android-snapshot.png`）。
 
+真机：连着的设备优先于模拟器（多个时用 `ANDROID_SERIAL` 指定）。设备接在另一台 Mac 上时，把那台的 adb 服务经 ssh 转到本机的另一个端口，两边 adb 版本要一样：
+
+```bash
+ssh -N -L 5038:localhost:5037 <那台 Mac> &
+ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scripts/test-android.sh
+```
+
+演示 App 正常打开时，每次文字变化都把全文写进日志（`adb logcat -s MdDemo`，`⏎` 是换行），手动试输入法时用来核对结果。`adb shell setprop log.tag.MdPainter DEBUG` 之后，绘制时把用到的每个字体名写进日志（查缺字时看是哪个字体）。
+
 手动启动测试模式：`adb shell am start -n tech.xvanturing.markdownengine.demo/.MainActivity --es mode snapshot --es file wide-table.md --es find 社会主义 --ef hscroll 300`，结果在 App 的 files 目录（`adb shell run-as tech.xvanturing.markdownengine.demo cat files/snapshot.txt`）。
 
 `MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`resolveEmbed` + `reloadEmbeds()`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。

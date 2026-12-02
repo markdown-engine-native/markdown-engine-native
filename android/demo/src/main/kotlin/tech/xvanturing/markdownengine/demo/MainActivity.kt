@@ -48,6 +48,9 @@ class MainActivity : Activity() {
             else -> {
                 setContentView(view)
                 view.setText(asset(intent.getStringExtra("file") ?: "demo.md"))
+                // For trying input methods by hand: the text after every change, in the log
+                // (adb logcat -s MdDemo; ⏎ is a newline).
+                view.onTextChange = { Log.i("MdDemo", "text: " + it.replace("\n", "⏎")) }
                 view.requestFocus()
             }
         }

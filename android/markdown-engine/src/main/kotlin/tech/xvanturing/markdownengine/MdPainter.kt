@@ -44,7 +44,13 @@ class MdPainter(private val engine: MdEngine) {
                 }
                 b.setFontVariationSettings(axes)
             }
-            b.build()
+            b.build().also {
+                if (android.util.Log.isLoggable("MdPainter", android.util.Log.DEBUG)) {
+                    android.util.Log.d("MdPainter", "font $id: ${engine.fontName(id)} (face ${info[0]}, ${info[1]} axes)")
+                }
+            }
+        }.onFailure {
+            android.util.Log.w("MdPainter", "font $id (face ${info[0]}, ${info[1]} axes, ${data.capacity()} bytes) cannot be used: $it")
         }.getOrNull()
     }
 

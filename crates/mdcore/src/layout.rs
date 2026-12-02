@@ -3232,6 +3232,28 @@ mod tests {
     }
 
     #[test]
+    fn chinese_has_its_glyphs_everywhere() {
+        // Simplified characters in every kind of text: none drawn as a missing glyph (.notdef, id
+        // 0), whichever fonts the platform has.
+        let src = "# 标题内码\n\n正文内码 **粗体内码** *斜体内码* `代码内码` ==高亮内码==\n\n```\n代码块内码\n```\n\n| 表头内码 |\n|---|\n| 格子内码 |\n\n> 引用内码\n";
+        let mut e = Engine::new(false, 15.0);
+        e.set_text(src.into());
+        e.layout(640.0);
+        e.paint(0.0, 1e6);
+        let ids = &e.paint_buf.glyph_ids;
+        assert!(ids.len() > 40, "drawn: {}", ids.len());
+        let missing: Vec<String> = e
+            .paint_buf
+            .cmds
+            .iter()
+            .filter(|c| c.kind == crate::paint::CMD_GLYPHS)
+            .filter(|c| ids[c.start as usize..(c.start + c.count) as usize].contains(&0))
+            .map(|c| e.fonts.get(c.font).map_or("?".to_string(), |f| f.name.clone()))
+            .collect();
+        assert!(missing.is_empty(), "glyphs missing in fonts {missing:?}");
+    }
+
+    #[test]
     fn a_highlight_over_two_lines_does_not_overlap_itself() {
         // Headings and table cells have a line height smaller than the font's ascent + descent.
         let long = "==选项B，“以经济建设为中心”回答正确的理由是什么呢请说明。选项C，“坚持四项基本原则”回答错误的理由==";

@@ -486,3 +486,13 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_embed
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_embedReset(_: *mut JNIEnv, _: jclass, h: jlong) {
     unsafe { md_embed_reset(e(h)) }
 }
+
+/// Font `id`'s PostScript name (for diagnostics), or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_fontName(env: *mut JNIEnv, _: jclass, h: jlong, id: jint) -> jbyteArray {
+    let e = unsafe { &*e(h) };
+    match e.fonts.get(id as u32) {
+        Some(f) => unsafe { bytes_out(env, f.name.as_bytes()) },
+        None => ptr::null_mut(),
+    }
+}

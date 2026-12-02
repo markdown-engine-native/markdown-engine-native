@@ -60,4 +60,5 @@ internal object MdNative {
     @JvmStatic external fun embedNextRequest(h: Long): ByteArray?
     @JvmStatic external fun embedSet(h: Long, id: Int, utf8: ByteArray?)
     @JvmStatic external fun embedReset(h: Long)
+    @JvmStatic external fun fontName(h: Long, id: Int): ByteArray?
 }
