@@ -102,6 +102,15 @@ final class DemoModel: ObservableObject {
     /// Web addresses are left to the view (browser).
     func openLink(_ link: MdEngineRef.Link) -> Bool {
         var path = link.target
+        // `#heading` / `[[#heading]]`: a heading of this document.
+        if path.hasPrefix("#") {
+            guard let pos = engine.findHeading(String(path.dropFirst())) else {
+                message = String(format: L("Cannot find %@"), path)
+                return true
+            }
+            documentView?.scrollTo(position: pos)
+            return true
+        }
         if let hash = path.firstIndex(of: "#") { path = String(path[..<hash]) }
         path = path.removingPercentEncoding ?? path
         if link.kind == .url {
@@ -288,6 +297,17 @@ struct ContentView: View {
                     Button(L("Huge document (×100)")) { model.loadSample(repeating: 100) }
                 }
                 Button(L("Find")) { model.handleFind(.show) }
+                Menu(L("Outline")) {
+                    let headings = model.engine.outline()
+                    if headings.isEmpty {
+                        Text(L("No headings"))
+                    }
+                    ForEach(headings) { h in
+                        Button(String(repeating: "    ", count: max(0, h.level - 1)) + h.text) {
+                            model.documentView?.scrollTo(position: h.position)
+                        }
+                    }
+                }
                 Menu(L("Options")) {
                     Toggle(L("Show markers at the caret"), isOn: $model.revealMarkers)
                     Toggle(L("Close brackets and quotes automatically"), isOn: $model.autoPair)

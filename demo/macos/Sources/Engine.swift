@@ -173,6 +173,42 @@ final class MdEngineRef {
         return Link(kind: kind == 2 ? .wiki : .url, target: target, range: NSRange(location: Int(start), length: Int(len)))
     }
 
+    // MARK: Outline
+
+    struct Heading: Identifiable {
+        let level: Int
+        let text: String
+        /// UTF-16 position of the heading's line.
+        let position: Int
+        var id: Int { position }
+    }
+
+    func outline() -> [Heading] {
+        let n = md_outline(raw)
+        var out: [Heading] = []
+        out.reserveCapacity(Int(n))
+        for i in 0..<n {
+            var level: UInt32 = 0, start: UInt32 = 0
+            var p: UnsafePointer<UInt8>?
+            var len = 0
+            guard md_outline_item(raw, i, &level, &p, &len, &start) else { continue }
+            let text = p.map { String(decoding: UnsafeBufferPointer(start: $0, count: len), as: UTF8.self) } ?? ""
+            out.append(Heading(level: Int(level), text: text, position: Int(start)))
+        }
+        return out
+    }
+
+    /// UTF-16 position of the heading a `#fragment` points to (heading text or GitHub anchor).
+    func findHeading(_ fragment: String) -> Int? {
+        var start: UInt32 = 0
+        var f = fragment
+        let ok = f.withUTF8 { md_find_heading(raw, $0.baseAddress, $0.count, &start) }
+        return ok ? Int(start) : nil
+    }
+
+    /// Top of a UTF-16 position in document coordinates.
+    func y(of position: Int) -> CGFloat { CGFloat(md_y_of(raw, UInt32(max(0, position)))) }
+
     // MARK: Images (see ImageLibrary)
 
     /// The next image source the engine met that has not been handed out yet.

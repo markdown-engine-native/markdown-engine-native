@@ -292,6 +292,8 @@ pub struct Engine {
     pub auto_pair: bool,
     /// Keeps strings handed out through the C interface alive until the next such call.
     pub(crate) scratch: String,
+    /// The last outline handed out through the C interface.
+    pub(crate) outline_cache: Vec<crate::outline::Heading>,
 }
 
 impl Engine {
@@ -325,6 +327,7 @@ impl Engine {
             revision: 0,
             auto_pair: true,
             scratch: String::new(),
+            outline_cache: Vec::new(),
         };
         e.stats.init_ms = ms(t0);
         e

@@ -45,3 +45,5 @@
 "Cannot open %@" = "无法打开 %@";
 "Cannot find %@" = "找不到 %@";
 "Save the current document first" = "请先保存当前文档";
+"Outline" = "目录";
+"No headings" = "没有标题";

@@ -187,6 +187,15 @@ enum { MD_LINK_URL = 1, MD_LINK_WIKI = 2 };
 bool md_link_at(MdEngine *e, float x, float y, uint32_t *kind, const uint8_t **target, size_t *target_len,
                 uint32_t *start, uint32_t *len);
 
+// Outline. md_outline collects the headings and returns how many; md_outline_item reads one
+// (level 1-6, text with markers removed, UTF-16 position of its line) until the next md_outline.
+// md_find_heading: the heading a #fragment points to (Obsidian heading text or GitHub anchor).
+// md_y_of: top of a UTF-16 position in document coordinates (scroll it into view).
+uint32_t md_outline(MdEngine *e);
+bool md_outline_item(const MdEngine *e, uint32_t i, uint32_t *level, const uint8_t **text, size_t *text_len, uint32_t *start);
+bool md_find_heading(const MdEngine *e, const uint8_t *utf8, size_t len, uint32_t *start);
+float md_y_of(MdEngine *e, uint32_t pos);
+
 #ifdef __cplusplus
 }
 #endif

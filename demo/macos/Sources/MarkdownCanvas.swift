@@ -116,6 +116,14 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
         scroll(.zero)
     }
 
+    /// Scrolls so that a UTF-16 position (a heading) is near the top of the view.
+    func scrollTo(position: Int) {
+        guard let engine, let clip = enclosingScrollView?.contentView else { return }
+        let y = max(0, min(engine.y(of: position) - 16, frame.height - clip.bounds.height))
+        clip.scroll(to: NSPoint(x: 0, y: y))
+        enclosingScrollView?.reflectScrolledClipView(clip)
+    }
+
     func visibleAreaChanged() {
         scheduleSpellCheck()
     }

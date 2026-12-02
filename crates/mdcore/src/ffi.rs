@@ -660,3 +660,62 @@ pub unsafe extern "C" fn md_link_at(
     }
     true
 }
+
+// ---------------------------------------------------------------------------
+// Outline (see outline.rs)
+// ---------------------------------------------------------------------------
+
+/// Collects the document's headings; returns how many. Read them with md_outline_item (valid
+/// until the next md_outline).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_outline(e: *mut Engine) -> u32 {
+    let e = unsafe { &mut *e };
+    e.outline_cache = e.outline();
+    e.outline_cache.len() as u32
+}
+
+/// Heading `i` of the last md_outline: level 1–6, its text (markers removed; UTF-8, not
+/// NUL-terminated) and the UTF-16 position of its line.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_outline_item(e: *const Engine, i: u32, level: *mut u32, text: *mut *const u8, text_len: *mut usize, start: *mut u32) -> bool {
+    let e = unsafe { &*e };
+    let Some(h) = e.outline_cache.get(i as usize) else { return false };
+    unsafe {
+        *level = h.level as u32;
+        *text = h.text.as_ptr();
+        *text_len = h.text.len();
+        *start = crate::text::u8_to_u16(e.source(), h.range.start) as u32;
+    }
+    true
+}
+
+/// The heading a `#fragment` points to (heading text as Obsidian writes it, or a GitHub-style
+/// anchor): UTF-16 position of its line.
+///
+/// # Safety
+/// `e` valid; `utf8` readable for `len` bytes; `start` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_find_heading(e: *const Engine, utf8: *const u8, len: usize, start: *mut u32) -> bool {
+    let e = unsafe { &*e };
+    let frag = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+    let Some(h) = e.find_heading(&frag) else { return false };
+    unsafe { *start = crate::text::u8_to_u16(e.source(), h.range.start) as u32 };
+    true
+}
+
+/// Top of UTF-16 position `pos` in document coordinates (to scroll a heading into view).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_y_of(e: *mut Engine, pos: u32) -> f32 {
+    let e = unsafe { &mut *e };
+    let p = crate::text::u16_to_u8(e.source(), pos as usize);
+    e.y_of(p)
+}
