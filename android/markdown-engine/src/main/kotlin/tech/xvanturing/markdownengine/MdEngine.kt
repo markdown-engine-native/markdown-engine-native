@@ -237,6 +237,21 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** Asks again about every `[[…]]` target. */
     fun wikiReset() = MdNative.wikiReset(h())
 
+    /** Starts (or updates) a search: every match is highlighted, the first from the caret on selected. Returns the number of matches; an empty query ends it. */
+    fun find(query: String, caseSensitive: Boolean = false): Int = MdNative.find(h(), query.toByteArray(), caseSensitive)
+
+    /** Selects the next (or previous) match, wrapping around. */
+    fun findNext(backwards: Boolean = false): Boolean = MdNative.findNext(h(), backwards)
+
+    /** The number of matches and the index of the selected one (null: none selected). */
+    val findStatus: Pair<Int, Int?> get() = MdNative.findStatus(h()).let { it[0] to it[1].takeIf { c -> c >= 0 } }
+
+    /** Replaces the selected match (then selects the next) or every match ([all]); returns how many. */
+    fun replaceFound(with: String, all: Boolean = false): Int = MdNative.replaceFound(h(), with.toByteArray(), all)
+
+    /** Ends the search (no more highlights). */
+    fun findClear() = MdNative.findClear(h())
+
     /** A custom block: its id, language, source (body lines without fences) and, when asked to measure, its width. */
     class CustomBlock internal constructor(val id: Int, val lang: String, val source: String, val width: Float)
 

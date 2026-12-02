@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="md_find_hint">Find</string>
+    <string name="md_replace_hint">Replace with</string>
+    <string name="md_find_previous">Previous</string>
+    <string name="md_find_next">Next</string>
+    <string name="md_find_case">Match case</string>
+    <string name="md_find_close">Close</string>
+    <string name="md_find_show_replace">Replace…</string>
+    <string name="md_replace">Replace</string>
+    <string name="md_replace_all">Replace all</string>
+    <string name="md_find_none">No results</string>
+    <string name="md_find_count">%1$d of %2$d</string>
+</resources>

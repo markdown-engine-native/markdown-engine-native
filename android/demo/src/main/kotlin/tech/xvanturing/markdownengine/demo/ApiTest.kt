@@ -14,6 +14,7 @@ import tech.xvanturing.markdownengine.MarkdownStaticView
 import tech.xvanturing.markdownengine.MdCustomBlockContext
 import tech.xvanturing.markdownengine.MdCustomBlockProvider
 import tech.xvanturing.markdownengine.MdCustomBlocks
+import tech.xvanturing.markdownengine.MdFindBar
 import tech.xvanturing.markdownengine.MarkdownView
 import tech.xvanturing.markdownengine.MdLink
 import tech.xvanturing.markdownengine.MdWikiInfo
@@ -199,10 +200,49 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         step(400) {
             check(clicked?.target == "https://example.com/a" && clicked?.wiki == false, "a tap on a link in a reader calls onLinkClick ($clicked)")
         }
+        findAndReplace()
         customBlocks()
         wikiLinks()
         staticViews(table, cells)
         next(0)
+    }
+
+    /** Find and replace through the view and through the ready-made bar; Ctrl+F shows the bar. */
+    private fun findAndReplace() {
+        val doc = "第一段 苹果\n\n第二段 苹果 苹果\n\n第三段 香蕉\n"
+        val first = doc.indexOf("苹果")
+        val second = doc.indexOf("苹果", first + 1)
+        val bar = MdFindBar(activity)
+        step {
+            view.editable = true
+            view.setText(doc)
+            check(view.find("苹果") == 3 && view.engine.selection.toList() == listOf(first, 2), "find counts the matches and selects the first (${view.findStatus}, ${view.engine.selection.toList()})")
+            view.findNext()
+            check(view.engine.selection[0] == second, "findNext selects the next match")
+            view.findNext(backwards = true)
+            check(view.engine.selection[0] == first && view.findStatus == (3 to 0), "and back (${view.findStatus})")
+            check(view.replaceFound("梨") == 1 && view.findStatus.first == 2 && view.engine.selection[0] == doc.indexOf("苹果", first + 1) - 1, "replacing the match selects the next (${view.findStatus}, ${view.engine.selection.toList()})")
+            check(view.replaceFound("梨", all = true) == 2 && view.text == doc.replace("苹果", "梨"), "replace all (${view.text.lines()})")
+            view.engine.undo()
+            view.engine.undo()
+            check(view.text == doc, "each replacement is one undo step")
+            view.endFind()
+            check(view.findStatus.first == 0, "endFind ends the search")
+            // The bar: Ctrl+F shows it; typing searches; its buttons go to the next match and replace.
+            bar.attach(view)
+            view.dispatchKeyEvent(android.view.KeyEvent(0, 0, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_F, 0, android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON))
+            check(bar.visibility == View.VISIBLE, "Ctrl+F shows the find bar")
+            bar.queryField.setText("苹果")
+            check(bar.countLabel.text.contains("3"), "typing in the bar searches (\"${bar.countLabel.text}\")")
+            bar.nextButton.performClick()
+            check(view.engine.selection[0] == second, "its next button selects the next match")
+            bar.replaceField.setText("桃")
+            bar.replaceAllButton.performClick()
+            check(view.text == doc.replace("苹果", "桃") && bar.countLabel.text.isNotEmpty(), "its replace all (${view.text.lines()}, \"${bar.countLabel.text}\")")
+            bar.closeButton.performClick()
+            check(bar.visibility == View.GONE && view.findStatus.first == 0, "closing it ends the search")
+            view.onFindRequest = null
+        }
     }
 
     /** Custom blocks: the provider's view over the block; touches it ignores put the caret in the source; it can write the source back; a drag on it scrolls. */

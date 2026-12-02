@@ -627,3 +627,36 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_custo
     let b = unsafe { bytes_in(env, utf8) };
     unsafe { md_custom_replace_source(e(h), id as u32, b.as_ptr(), b.len()) }
 }
+
+/// Starts (or updates) a search and selects the first match from the caret on; returns the number
+/// of matches. An empty query ends it.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_find(env: *mut JNIEnv, _: jclass, h: jlong, utf8: jbyteArray, case_sensitive: jboolean) -> jint {
+    let b = unsafe { bytes_in(env, utf8) };
+    unsafe { md_find(e(h), b.as_ptr(), b.len(), case_sensitive) as jint }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_findNext(_: *mut JNIEnv, _: jclass, h: jlong, backwards: jboolean) -> jboolean {
+    unsafe { md_find_next(e(h), backwards) }
+}
+
+/// [number of matches, index of the selected one (-1: none)].
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_findStatus(env: *mut JNIEnv, _: jclass, h: jlong) -> jintArray {
+    let (mut n, mut cur) = (0u32, -1i32);
+    unsafe { md_find_status(e(h), &mut n, &mut cur) };
+    unsafe { ints_out(env, &[n as i32, cur]) }
+}
+
+/// Replaces the selected match (then selects the next) or every match; returns how many.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_replaceFound(env: *mut JNIEnv, _: jclass, h: jlong, utf8: jbyteArray, all: jboolean) -> jint {
+    let b = unsafe { bytes_in(env, utf8) };
+    unsafe { md_replace(e(h), b.as_ptr(), b.len(), all) as jint }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_findClear(_: *mut JNIEnv, _: jclass, h: jlong) {
+    unsafe { md_find_clear(e(h)) }
+}

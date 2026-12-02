@@ -116,7 +116,9 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 自定义块：`customBlocks = MdCustomBlocks().register("anim", provider)`；`MdCustomBlockProvider` 给出高度（点）和视图，视图用 `MdCustomBlockContext` 写回源码（一次撤销）或把光标放进源码。视图是文字视图的子视图（两个视图都是 ViewGroup），跟着文字滚动；它不处理的点按落回编辑器（光标进源码），从它上面开始的竖向拖动由编辑器滚动。源码一改就换新视图。
 
-还没做：查找替换界面、折叠的点击、无障碍。
+查找替换：视图的 `find(query, caseSensitive)`（返回匹配数，选中光标后第一个并滚过去，高亮由引擎画）、`findNext(backwards)`、`findStatus`、`replaceFound(with, all)`（各一次撤销）、`endFind()`；外接键盘的 Ctrl+F、Ctrl+G / Shift+Ctrl+G、F3、Ctrl+E 交给 `onFindRequest`。库里带一个现成的查找栏 `MdFindBar`（中英文；`attach(view)` 后快捷键也接好），App 也可以自己做。
+
+还没做：折叠的点击、无障碍。
 
 ## 编译（macOS）
 

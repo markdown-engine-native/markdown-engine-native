@@ -81,6 +81,9 @@ open class MarkdownView internal constructor(
             relayout(force = true)
         }
 
+    /** Find commands from a hardware keyboard (Ctrl+F, Ctrl+G / Shift+Ctrl+G or F3, Ctrl+E): show a find bar ([MdFindBar.attach] wires one). */
+    var onFindRequest: ((MdFindAction) -> Unit)? = null
+
     /** The user changed the text; gets the whole new text. [setText] does not call it. */
     var onTextChange: ((String) -> Unit)? = null
     var onSelectionChange: (() -> Unit)? = null
@@ -745,6 +748,40 @@ open class MarkdownView internal constructor(
         return MdInputConnection(this)
     }
 
+    // ---------------------------------------------------------------------------------------
+    // Find and replace (the highlights are the engine's)
+    // ---------------------------------------------------------------------------------------
+
+    /** Highlights every match of [query] and selects the first from the caret on (scrolled into view); returns how many. An empty query ends the search. */
+    fun find(query: String, caseSensitive: Boolean = false): Int {
+        val n = engine.find(query, caseSensitive)
+        afterChange()
+        return n
+    }
+
+    /** Selects the next (or previous) match, wrapping around. */
+    fun findNext(backwards: Boolean = false): Boolean {
+        val ok = engine.findNext(backwards)
+        afterChange()
+        return ok
+    }
+
+    /** The number of matches and the index of the selected one (null: none selected). */
+    val findStatus: Pair<Int, Int?> get() = engine.findStatus
+
+    /** Replaces the selected match (then selects the next) or every match; one undo step each; returns how many. */
+    fun replaceFound(with: String, all: Boolean = false): Int {
+        val n = engine.replaceFound(with, all)
+        afterChange()
+        return n
+    }
+
+    /** Ends the search (no more highlights). */
+    fun endFind() {
+        engine.findClear()
+        invalidate()
+    }
+
     /** Runs an editing command ([MdCommand]) as a key would. */
     fun runCommand(code: Int) {
         engine.command(code)
@@ -767,6 +804,19 @@ open class MarkdownView internal constructor(
         if (code != null) {
             runCommand(code)
             return true
+        }
+        onFindRequest?.let { request ->
+            val action = when {
+                event.isCtrlPressed && keyCode == KeyEvent.KEYCODE_F -> MdFindAction.SHOW
+                event.isCtrlPressed && keyCode == KeyEvent.KEYCODE_G -> if (shift) MdFindAction.PREVIOUS else MdFindAction.NEXT
+                keyCode == KeyEvent.KEYCODE_F3 -> if (shift) MdFindAction.PREVIOUS else MdFindAction.NEXT
+                event.isCtrlPressed && keyCode == KeyEvent.KEYCODE_E -> MdFindAction.USE_SELECTION
+                else -> null
+            }
+            if (action != null) {
+                request(action)
+                return true
+            }
         }
         if (!editable) {
             if (event.isCtrlPressed && keyCode == KeyEvent.KEYCODE_C) return contextAction(android.R.id.copy)

@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import tech.xvanturing.markdownengine.MarkdownStaticView
 import tech.xvanturing.markdownengine.MarkdownView
+import tech.xvanturing.markdownengine.MdFindBar
 import tech.xvanturing.markdownengine.MdWikiInfo
 import java.io.File
 
@@ -31,6 +32,7 @@ import java.io.File
  */
 class MainActivity : Activity() {
     private lateinit var view: MarkdownView
+    private var findBar: MdFindBar? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,7 +63,14 @@ class MainActivity : Activity() {
                 window.decorView.post { finish(CaseRunner(this).runAll(), "cases.txt") }
             }
             else -> {
-                setContentView(view)
+                // The editor under a find bar (the title bar's Find, or Ctrl+F).
+                val bar = MdFindBar(this).also { it.attach(view) }
+                findBar = bar
+                setContentView(android.widget.LinearLayout(this).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    addView(bar, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT))
+                    addView(view, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+                })
                 view.setText(asset(intent.getStringExtra("file") ?: "demo.md"))
                 // For trying input methods by hand: the text after every change, in the log
                 // (adb logcat -s MdDemo; ⏎ is a newline).
@@ -69,6 +78,20 @@ class MainActivity : Activity() {
                 view.requestFocus()
             }
         }
+    }
+
+    override fun onCreateOptionsMenu(menu: android.view.Menu): Boolean {
+        if (findBar == null) return false
+        menu.add(0, 1, 0, R.string.menu_find).setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM)
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: android.view.MenuItem): Boolean {
+        if (item.itemId == 1) {
+            findBar?.show()
+            return true
+        }
+        return super.onOptionsItemSelected(item)
     }
 
     override fun onDestroy() {
