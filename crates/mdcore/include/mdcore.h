@@ -268,6 +268,11 @@ void md_set_embeds(MdEngine *e, bool on);
 // the caret stops stay as written.
 void md_set_cjk_spacing(MdEngine *e, bool on);
 
+// The document as text to read aloud (screen readers): what is shown, without Markdown's markers; one
+// line per paragraph, heading, list item (with its bullet or number) or table row (cells separated by
+// ", "); code and formulas as written. Valid until the next call that returns a string.
+const uint8_t *md_readable_text(MdEngine *e, size_t *out_len);
+
 // Every foldable heading shows its fold arrow in the left margin, not only the one under the pointer
 // (touch screens have no hover). Off by default.
 void md_set_fold_arrows(MdEngine *e, bool on);

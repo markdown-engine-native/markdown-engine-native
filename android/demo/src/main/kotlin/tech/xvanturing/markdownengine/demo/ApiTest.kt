@@ -1,11 +1,13 @@
 package tech.xvanturing.markdownengine.demo
 
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -201,6 +203,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             check(clicked?.target == "https://example.com/a" && clicked?.wiki == false, "a tap on a link in a reader calls onLinkClick ($clicked)")
         }
         findAndReplace()
+        screenReader()
         folding()
         customBlocks()
         wikiLinks()
@@ -243,6 +246,43 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             bar.closeButton.performClick()
             check(bar.visibility == View.GONE && view.findStatus.first == 0, "closing it ends the search")
             view.onFindRequest = null
+        }
+    }
+
+    /** What a screen reader gets: an editor its source and caret, a reader the text without markers; moving by words / characters, setting the selection. */
+    private fun screenReader() {
+        val doc = "# 标题\n\n**粗体** hello world\n"
+        fun move(v: MarkdownView, forward: Boolean, granularity: Int) = v.performAccessibilityAction(
+            if (forward) AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY else AccessibilityNodeInfo.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY,
+            Bundle().apply { putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT, granularity) },
+        )
+        step {
+            view.editable = true
+            view.setText(doc)
+            val info = view.createAccessibilityNodeInfo()
+            check(info.className == "android.widget.EditText" && info.text?.toString() == doc && info.isEditable && info.isMultiLine, "an editor is an editable text for a screen reader, with its source (${info.className})")
+            val hello = doc.indexOf("hello")
+            view.engine.select(hello)
+            move(view, true, AccessibilityNodeInfo.MOVEMENT_GRANULARITY_WORD)
+            check(view.engine.selection.toList() == listOf(hello + 5, 0), "moving by a word puts the caret after hello (${view.engine.selection.toList()})")
+            move(view, false, AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER)
+            check(view.engine.selection[0] == hello + 4, "moving back by a character (${view.engine.selection.toList()})")
+            check(view.createAccessibilityNodeInfo().textSelectionStart == hello + 4, "and the node reports the caret there")
+            view.performAccessibilityAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, hello)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, hello + 5)
+            })
+            check(view.engine.selectedText == "hello", "a screen reader sets the selection (\"${view.engine.selectedText}\")")
+            // In the window (a view not attached gets no class name).
+            val r = MarkdownStaticView(activity)
+            r.markdown = doc
+            activity.addContentView(r, android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+            val ri = r.createAccessibilityNodeInfo()
+            check(ri.className == "android.widget.TextView" && ri.text?.toString() == "标题\n粗体 hello world", "a reader gives the text shown, without markers (${ri.className}: \"${ri.text}\")")
+            move(r, true, AccessibilityNodeInfo.MOVEMENT_GRANULARITY_WORD)
+            check(r.createAccessibilityNodeInfo().textSelectionStart == 2, "a screen reader moves through a reader by words (${r.createAccessibilityNodeInfo().textSelectionStart})")
+            (r.parent as? android.view.ViewGroup)?.removeView(r)
+            r.close()
         }
     }
 

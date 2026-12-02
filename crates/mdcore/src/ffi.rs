@@ -937,6 +937,21 @@ pub unsafe extern "C" fn md_fold_all(e: *mut Engine, fold: bool) {
     guard(move || unsafe { &mut *e }.fold_all(fold))
 }
 
+/// The document as text to read aloud (screen readers): what is shown, without Markdown's markers
+/// (see access.rs). Valid until the next call that returns a string.
+///
+/// # Safety
+/// `e` valid, `out_len` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_readable_text(e: *mut Engine, out_len: *mut usize) -> *const u8 {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.scratch = e.readable_text();
+        unsafe { *out_len = e.scratch.len() };
+        e.scratch.as_ptr()
+    })
+}
+
 /// Every foldable heading shows its arrow, not only the one under the pointer (touch screens).
 ///
 /// # Safety

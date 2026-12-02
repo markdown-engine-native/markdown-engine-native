@@ -681,3 +681,11 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_folds
     let v: Vec<i32> = buf[..n].iter().map(|&p| p as i32).collect();
     unsafe { ints_out(env, &v) }
 }
+
+/// The document as text to read aloud (screen readers; see access.rs).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_readableText(env: *mut JNIEnv, _: jclass, h: jlong) -> jbyteArray {
+    let mut n = 0;
+    let p = unsafe { md_readable_text(e(h), &mut n) };
+    unsafe { returned(env, p, n) }
+}

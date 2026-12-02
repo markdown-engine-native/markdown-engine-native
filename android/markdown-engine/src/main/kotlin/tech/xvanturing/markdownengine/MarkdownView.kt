@@ -22,6 +22,10 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.os.Bundle
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -190,6 +194,8 @@ open class MarkdownView internal constructor(
     /** Replaces the document (not an edit: the history is cleared; [onTextChange] is not called). */
     fun setText(text: String) {
         engine.setText(text)
+        lastAnnounced = text
+        readPosition = 0
         lastRevision = engine.revision
         lastSelection = engine.selection.toList()
         scrollTop = 0f
@@ -896,6 +902,7 @@ open class MarkdownView internal constructor(
         caretOn = true
         restartBlink()
         val rev = engine.revision
+        val textChanged = rev != lastRevision
         if (rev != lastRevision) {
             lastRevision = rev
             // Typing hides the handles (as in Android's text fields).
@@ -909,6 +916,7 @@ open class MarkdownView internal constructor(
             onFoldChange?.invoke(engine.folds)
         }
         val sel = engine.selection.toList()
+        if (sel != lastSelection || textChanged) announceChange(textChanged)
         if (sel != lastSelection) {
             lastSelection = sel
             onSelectionChange?.invoke()
@@ -923,6 +931,175 @@ open class MarkdownView internal constructor(
         val m = engine.markedRange
         imm()?.updateSelection(this, s[0], s[0] + s[1], m?.get(0) ?: -1, m?.let { it[0] + it[1] } ?: -1)
     }
+
+    // ---------------------------------------------------------------------------------------
+    // Screen readers (TalkBack)
+    // ---------------------------------------------------------------------------------------
+
+    /**
+     * What a screen reader reads: an editor its Markdown as written (the caret's positions are
+     * the source's), a reader the text shown, without markers ([MdEngine.readableText]).
+     */
+    val accessibleText: String get() = if (editable) engine.source else engine.readableText
+
+    /** A reader's position in [accessibleText] while the screen reader moves through it. */
+    private var readPosition = 0
+
+    private fun a11yOn(): Boolean = context.getSystemService(AccessibilityManager::class.java)?.isEnabled == true
+
+    override fun getAccessibilityClassName(): CharSequence = if (editable) "android.widget.EditText" else "android.widget.TextView"
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.text = accessibleText
+        info.isMultiLine = true
+        info.isFocusable = true
+        info.movementGranularities = AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER or
+            AccessibilityNodeInfo.MOVEMENT_GRANULARITY_WORD or
+            AccessibilityNodeInfo.MOVEMENT_GRANULARITY_LINE or
+            AccessibilityNodeInfo.MOVEMENT_GRANULARITY_PARAGRAPH
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_NEXT_AT_MOVEMENT_GRANULARITY)
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY)
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_SELECTION)
+        info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_COPY)
+        if (editable) {
+            info.isEditable = true
+            info.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            val s = engine.selection
+            info.setTextSelection(s[0], s[0] + s[1])
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_PASTE)
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CUT)
+            info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+        } else {
+            info.setTextSelection(readPosition, readPosition)
+        }
+        if (!fits && maxScroll() > 0f) {
+            info.isScrollable = true
+            if (scrollTop > 0f) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD)
+            if (scrollTop < maxScroll()) info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD)
+        }
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        when (action) {
+            AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY, AccessibilityNodeInfo.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY -> {
+                val g = arguments?.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_MOVEMENT_GRANULARITY_INT) ?: return false
+                val extend = arguments.getBoolean(AccessibilityNodeInfo.ACTION_ARGUMENT_EXTEND_SELECTION_BOOLEAN)
+                return traverse(g, action == AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY, extend)
+            }
+            AccessibilityNodeInfo.ACTION_SET_SELECTION -> {
+                val n = accessibleText.length
+                val a = (arguments?.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0) ?: 0).coerceIn(0, n)
+                val b = (arguments?.getInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, a) ?: a).coerceIn(0, n)
+                if (editable) {
+                    engine.select(minOf(a, b), kotlin.math.abs(b - a))
+                    afterChange()
+                } else {
+                    readPosition = b
+                }
+                return true
+            }
+            AccessibilityNodeInfo.ACTION_COPY -> return contextAction(android.R.id.copy)
+            AccessibilityNodeInfo.ACTION_CUT -> return contextAction(android.R.id.cut)
+            AccessibilityNodeInfo.ACTION_PASTE -> return contextAction(android.R.id.paste)
+            AccessibilityNodeInfo.ACTION_SET_TEXT -> {
+                if (!editable) return false
+                engine.command(MdCommand.SELECT_ALL)
+                engine.insertText(arguments?.getCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE)?.toString().orEmpty())
+                afterChange()
+                return true
+            }
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> {
+                scrollToY(scrollTop + viewHeight * 0.8f)
+                return true
+            }
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> {
+                scrollToY(scrollTop - viewHeight * 0.8f)
+                return true
+            }
+        }
+        return super.performAccessibilityAction(action, arguments)
+    }
+
+    /** The screen reader moves by a character, word, line or paragraph: the caret (or the reader's position) moves there and the text passed is announced. */
+    private fun traverse(granularity: Int, forward: Boolean, extend: Boolean): Boolean {
+        val text = accessibleText
+        if (text.isEmpty()) return false
+        val s = engine.selection
+        val from = if (editable) (if (forward) s[0] + s[1] else s[0]) else readPosition.coerceIn(0, text.length)
+        val it: java.text.BreakIterator? = when (granularity) {
+            AccessibilityNodeInfo.MOVEMENT_GRANULARITY_CHARACTER -> java.text.BreakIterator.getCharacterInstance()
+            AccessibilityNodeInfo.MOVEMENT_GRANULARITY_WORD -> java.text.BreakIterator.getWordInstance()
+            else -> null
+        }
+        val to: Int = if (it != null) {
+            it.setText(text)
+            var p = from
+            // A word move skips the spaces and punctuation between words.
+            do {
+                p = if (forward) it.following(p.coerceAtMost(text.length - 1).coerceAtLeast(0)).let { q -> if (q == java.text.BreakIterator.DONE) text.length else q }
+                else it.preceding(p.coerceAtLeast(1)).let { q -> if (q == java.text.BreakIterator.DONE) 0 else q }
+                val seg = if (forward) text.substring(from, p) else text.substring(p, from)
+            } while (granularity == AccessibilityNodeInfo.MOVEMENT_GRANULARITY_WORD && seg.isNotEmpty() && seg.none { c -> c.isLetterOrDigit() } && p in 1 until text.length)
+            p
+        } else if (forward) {
+            // Lines and paragraphs: to the end of this line (this text's paragraphs are lines).
+            val nl = text.indexOf('\n', from + if (from < text.length && text[from] == '\n') 1 else 0)
+            if (nl < 0) text.length else nl
+        } else {
+            val nl = text.lastIndexOf('\n', (from - 2).coerceAtLeast(0))
+            if (from <= 1 || nl < 0) 0 else nl + 1
+        }
+        if (to == from) return false
+        if (editable) {
+            val anchor = if (extend) (if (s[0] + s[1] == from) s[0] else s[0] + s[1]) else to
+            engine.select(minOf(anchor, to), kotlin.math.abs(to - anchor))
+            afterChange()
+        } else {
+            readPosition = to
+        }
+        val ev = AccessibilityEvent(AccessibilityEvent.TYPE_VIEW_TEXT_TRAVERSED_AT_MOVEMENT_GRANULARITY)
+        onInitializeAccessibilityEvent(ev)
+        ev.text.add(text)
+        ev.fromIndex = minOf(from, to)
+        ev.toIndex = maxOf(from, to)
+        ev.action = if (forward) AccessibilityNodeInfo.ACTION_NEXT_AT_MOVEMENT_GRANULARITY else AccessibilityNodeInfo.ACTION_PREVIOUS_AT_MOVEMENT_GRANULARITY
+        ev.movementGranularity = granularity
+        if (a11yOn()) parent?.requestSendAccessibilityEvent(this, ev)
+        return true
+    }
+
+    /** Tells a screen reader about a change of the text or the selection (only while one is on). */
+    private fun announceChange(textChanged: Boolean) {
+        if (!a11yOn() || !editable) return
+        val text = engine.source
+        if (textChanged) {
+            val ev = AccessibilityEvent(AccessibilityEvent.TYPE_VIEW_TEXT_CHANGED)
+            onInitializeAccessibilityEvent(ev)
+            val old = lastAnnounced
+            var a = 0
+            while (a < old.length && a < text.length && old[a] == text[a]) a++
+            var b = 0
+            while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] == text[text.length - 1 - b]) b++
+            ev.fromIndex = a
+            ev.removedCount = old.length - a - b
+            ev.addedCount = text.length - a - b
+            ev.beforeText = old
+            ev.text.add(text)
+            parent?.requestSendAccessibilityEvent(this, ev)
+        }
+        val s = engine.selection
+        val ev = AccessibilityEvent(AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED)
+        onInitializeAccessibilityEvent(ev)
+        ev.fromIndex = s[0]
+        ev.toIndex = s[0] + s[1]
+        ev.itemCount = text.length
+        ev.text.add(text)
+        parent?.requestSendAccessibilityEvent(this, ev)
+        lastAnnounced = text
+    }
+
+    private var lastAnnounced = ""
 
     // The caret blinks while the view has the focus.
     private val blink = object : Runnable {

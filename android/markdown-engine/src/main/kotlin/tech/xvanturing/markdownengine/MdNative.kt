@@ -81,4 +81,5 @@ internal object MdNative {
     @JvmStatic external fun setFoldArrows(h: Long, on: Boolean)
     @JvmStatic external fun foldRevision(h: Long): Long
     @JvmStatic external fun folds(h: Long): IntArray
+    @JvmStatic external fun readableText(h: Long): ByteArray
 }

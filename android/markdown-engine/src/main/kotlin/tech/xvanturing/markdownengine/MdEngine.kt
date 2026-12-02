@@ -190,6 +190,9 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** Folds the section holding the caret, or opens the folded heading the caret is on. */
     fun foldAtCaret(fold: Boolean): Boolean = MdNative.foldAtCaret(h(), fold)
 
+    /** The document as text to read aloud (screen readers): what is shown, without Markdown's markers. */
+    val readableText: String get() = String(MdNative.readableText(h()))
+
     /** Every foldable heading shows its arrow in the left margin (touch screens have no hover). */
     fun setFoldArrows(on: Boolean) = MdNative.setFoldArrows(h(), on)
 
