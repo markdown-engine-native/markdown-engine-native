@@ -556,3 +556,74 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_wikiT
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_wikiReset(_: *mut JNIEnv, _: jclass, h: jlong) {
     unsafe { md_wiki_reset(e(h)) }
 }
+
+/// Registers a fenced block language the host draws (```anim …).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_customRegister(env: *mut JNIEnv, _: jclass, h: jlong, lang: jbyteArray) {
+    let b = unsafe { bytes_in(env, lang) };
+    unsafe { md_custom_register(e(h), b.as_ptr(), b.len()) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_customClear(_: *mut JNIEnv, _: jclass, h: jlong) {
+    unsafe { md_custom_clear(e(h)) }
+}
+
+/// Bytes `[id u32][width f32][language length u32][language][source]` (little-endian).
+unsafe fn custom_entry(env: *mut JNIEnv, id: u32, width: f32, lang: *const u8, lang_len: usize, src: *const u8, src_len: usize) -> jbyteArray {
+    let mut v = Vec::with_capacity(12 + lang_len + src_len);
+    v.extend_from_slice(&id.to_le_bytes());
+    v.extend_from_slice(&width.to_bits().to_le_bytes());
+    v.extend_from_slice(&(lang_len as u32).to_le_bytes());
+    if !lang.is_null() {
+        v.extend_from_slice(unsafe { std::slice::from_raw_parts(lang, lang_len) });
+    }
+    if !src.is_null() {
+        v.extend_from_slice(unsafe { std::slice::from_raw_parts(src, src_len) });
+    }
+    unsafe { bytes_out(env, &v) }
+}
+
+/// The next custom block to measure (see `custom_entry`), or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_customNextRequest(env: *mut JNIEnv, _: jclass, h: jlong) -> jbyteArray {
+    let (mut id, mut lp, mut ll, mut sp, mut sl, mut w) = (0u32, ptr::null(), 0usize, ptr::null(), 0usize, 0f32);
+    if !unsafe { md_custom_next_request(e(h), &mut id, &mut lp, &mut ll, &mut sp, &mut sl, &mut w) } {
+        return ptr::null_mut();
+    }
+    unsafe { custom_entry(env, id, w, lp, ll, sp, sl) }
+}
+
+/// Custom block `id`'s language and source (see `custom_entry`, width 0), or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_customInfo(env: *mut JNIEnv, _: jclass, h: jlong, id: jint) -> jbyteArray {
+    let (mut lp, mut ll, mut sp, mut sl) = (ptr::null(), 0usize, ptr::null(), 0usize);
+    if !unsafe { md_custom_info(e(h), id as u32, &mut lp, &mut ll, &mut sp, &mut sl) } {
+        return ptr::null_mut();
+    }
+    unsafe { custom_entry(env, id as u32, 0.0, lp, ll, sp, sl) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_customSetHeight(_: *mut JNIEnv, _: jclass, h: jlong, id: jint, height: jfloat) {
+    unsafe { md_custom_set_height(e(h), id as u32, height) }
+}
+
+/// Where every custom block is: [id, source start (UTF-16), x, y, w, h as f32 bits] per block.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_customFrames(env: *mut JNIEnv, _: jclass, h: jlong) -> jintArray {
+    let mut buf = vec![MdCustomFrame::default(); 256];
+    let n = unsafe { md_custom_frames(e(h), buf.as_mut_ptr(), buf.len()) }.min(buf.len());
+    let mut v = Vec::with_capacity(6 * n);
+    for f in &buf[..n] {
+        v.extend_from_slice(&[f.id as i32, f.source_start as i32, f.x.to_bits() as i32, f.y.to_bits() as i32, f.w.to_bits() as i32, f.h.to_bits() as i32]);
+    }
+    unsafe { ints_out(env, &v) }
+}
+
+/// A custom block's view writes its source back (one undo step).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_customReplaceSource(env: *mut JNIEnv, _: jclass, h: jlong, id: jint, utf8: jbyteArray) -> jboolean {
+    let b = unsafe { bytes_in(env, utf8) };
+    unsafe { md_custom_replace_source(e(h), id as u32, b.as_ptr(), b.len()) }
+}

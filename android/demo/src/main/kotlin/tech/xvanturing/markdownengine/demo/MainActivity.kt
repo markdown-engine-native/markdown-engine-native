@@ -35,11 +35,19 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         File(filesDir, "done").delete()
+        if (intent.getStringExtra("mode") != null) {
+            // A test from adb: in front even over the lock screen, the screen on until it is done
+            // (a test in the background gets no layout passes and no clipboard).
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
         view = MarkdownView(this)
         view.images = { src -> runCatching { assets.open(src.removePrefix("./")).use { BitmapFactory.decodeStream(it) } }.getOrNull() }
         // [[note]] and ![[note]]: the sample documents shipped with the app are the notes.
         view.resolveWiki = { target -> MdWikiInfo(exists = note(target) != null) }
         view.resolveEmbed = { target -> note(target) }
+        view.customBlocks = tech.xvanturing.markdownengine.MdCustomBlocks().register("swatch", SwatchProvider())
         when (intent.getStringExtra("mode")) {
             "snapshot" -> snapshot()
             "apitest" -> {

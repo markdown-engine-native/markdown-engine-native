@@ -39,6 +39,8 @@ echo "== 安装"
 
 # Starts the demo in a test mode (extra arguments go to `am start`) and waits for files/done.
 run_mode() {
+  # The screen on (a device left alone sleeps; the test then runs behind the lock screen).
+  "$ADB" shell input keyevent KEYCODE_WAKEUP
   "$ADB" shell am force-stop "$PKG"
   "$ADB" shell run-as "$PKG" rm -f files/done
   "$ADB" shell am start -n "$PKG/.MainActivity" "$@" >/dev/null

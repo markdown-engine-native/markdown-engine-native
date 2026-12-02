@@ -11,6 +11,9 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import tech.xvanturing.markdownengine.MarkdownStaticView
+import tech.xvanturing.markdownengine.MdCustomBlockContext
+import tech.xvanturing.markdownengine.MdCustomBlockProvider
+import tech.xvanturing.markdownengine.MdCustomBlocks
 import tech.xvanturing.markdownengine.MarkdownView
 import tech.xvanturing.markdownengine.MdLink
 import tech.xvanturing.markdownengine.MdWikiInfo
@@ -196,9 +199,61 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         step(400) {
             check(clicked?.target == "https://example.com/a" && clicked?.wiki == false, "a tap on a link in a reader calls onLinkClick ($clicked)")
         }
+        customBlocks()
         wikiLinks()
         staticViews(table, cells)
         next(0)
+    }
+
+    /** Custom blocks: the provider's view over the block; touches it ignores put the caret in the source; it can write the source back; a drag on it scrolls. */
+    private fun customBlocks() {
+        val doc = "前面\n\n```anim\nstep 1\nstep 2\n```\n\n后面\n" + (1..40).joinToString("") { "\n段落 $it\n" }
+        var ctx: MdCustomBlockContext? = null
+        var top0 = 0
+        step {
+            view.editable = true
+            view.customBlocks = MdCustomBlocks().register("anim", object : MdCustomBlockProvider {
+                override fun height(source: String, width: Float) = 120f
+                override fun createView(context: android.content.Context, source: String, width: Float, block: MdCustomBlockContext): View {
+                    ctx = block
+                    return View(context).apply { setBackgroundColor(0x2200AA00) }
+                }
+            })
+            view.setText(doc)
+            view.scrollToY(0f)
+        }
+        step(200) {
+            val child = view.getChildAt(0)
+            check(view.childCount == 1 && child != null && kotlin.math.abs(child.height - 120 * density) <= 2, "a custom block gets the provider's view, as tall as it said (${view.childCount} views, ${child?.height})")
+            top0 = child?.top ?: 0
+            touch(MotionEvent.ACTION_DOWN, child.left + 20 * density, child.top + 20 * density)
+            touch(MotionEvent.ACTION_UP, child.left + 20 * density, child.top + 20 * density)
+        }
+        step(300) {
+            val s = view.engine.selection[0]
+            val inSource = s >= doc.indexOf("step 1") && s <= doc.indexOf("step 2") + 6
+            val child = view.getChildAt(0)
+            check(inSource && child != null && child.top > top0, "a tap the view does not take puts the caret in the block's source, shown above the result (caret $s, view ${top0} → ${child?.top})")
+            ctx?.replaceSource("step 1\nstep 2\nstep 3")
+            check(view.text.contains("step 3\n```"), "the view writes its source back")
+            view.engine.undo()
+            check(view.text == doc, "and one undo restores it")
+            view.engine.select(0)
+            view.relayout(force = true)
+            view.scrollToY(0f)
+        }
+        step(200) {
+            val child = view.getChildAt(0)
+            val (x, y) = (child.left + child.width / 2f) to (child.top + child.height / 2f)
+            touch(MotionEvent.ACTION_DOWN, x, y)
+            for (k in 1..8) touch(MotionEvent.ACTION_MOVE, x, y - k * 40 * density)
+            touch(MotionEvent.ACTION_UP, x, y - 320 * density)
+        }
+        step(300) {
+            check(view.scrollTop > 100, "a drag that starts on a custom block's view scrolls the editor (top ${view.scrollTop})")
+            view.customBlocks = null
+            view.editable = false
+        }
     }
 
     /** How wide `[[书名#page=152]]` is drawn (all its pieces, wherever the line breaks). */

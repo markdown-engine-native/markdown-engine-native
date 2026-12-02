@@ -9,6 +9,9 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.widget.FrameLayout
 import tech.xvanturing.markdownengine.MarkdownView
+import tech.xvanturing.markdownengine.MdCustomBlockContext
+import tech.xvanturing.markdownengine.MdCustomBlockProvider
+import tech.xvanturing.markdownengine.MdCustomBlocks
 
 /**
  * Runs the editing scenarios (tests/editing/\*.cases, the format mdcore::testkit reads) through
@@ -217,12 +220,6 @@ class CaseRunner(private val activity: MainActivity) {
                 continue
             }
             for (c in cases) {
-                // Custom blocks need the host's views (not in this demo yet).
-                if (c.options.containsKey("custom")) {
-                    skip++
-                    out.append("- $name: ${c.title} (skipped: custom blocks)\n")
-                    continue
-                }
                 val problems = try {
                     runCase(c)
                 } catch (e: Exception) {
@@ -256,6 +253,15 @@ class CaseRunner(private val activity: MainActivity) {
         engine.setCjkLatinSpacing(c.options["cjk"] == "on")
         // ![[note]] boxes, as mdcore::testkit has them (no note given).
         view.resolveEmbed = { null }
+        // `custom=anim:80`: a custom block language measured at 80 pt (as mdcore::testkit does).
+        c.options["custom"]?.let { v ->
+            val parts = v.split(":")
+            val h = parts.getOrNull(1)?.toFloatOrNull() ?: 60f
+            view.customBlocks = MdCustomBlocks().register(parts[0], object : MdCustomBlockProvider {
+                override fun height(source: String, width: Float) = h
+                override fun createView(context: android.content.Context, source: String, width: Float, block: MdCustomBlockContext) = View(context)
+            })
+        }
         // `images=WxH`: every picture has that size; `images=missing`: none can be loaded.
         c.options["images"]?.let { v ->
             val p = v.split("x").mapNotNull { it.toIntOrNull() }

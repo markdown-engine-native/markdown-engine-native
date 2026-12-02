@@ -66,4 +66,11 @@ internal object MdNative {
     @JvmStatic external fun wikiSet(h: Long, id: Int, exists: Boolean, display: ByteArray?, tooltip: ByteArray?)
     @JvmStatic external fun wikiTooltip(h: Long, target: ByteArray): ByteArray?
     @JvmStatic external fun wikiReset(h: Long)
+    @JvmStatic external fun customRegister(h: Long, lang: ByteArray)
+    @JvmStatic external fun customClear(h: Long)
+    @JvmStatic external fun customNextRequest(h: Long): ByteArray?
+    @JvmStatic external fun customInfo(h: Long, id: Int): ByteArray?
+    @JvmStatic external fun customSetHeight(h: Long, id: Int, height: Float)
+    @JvmStatic external fun customFrames(h: Long): IntArray
+    @JvmStatic external fun customReplaceSource(h: Long, id: Int, utf8: ByteArray): Boolean
 }

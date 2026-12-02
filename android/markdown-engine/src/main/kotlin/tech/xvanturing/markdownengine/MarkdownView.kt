@@ -20,6 +20,8 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -42,7 +44,7 @@ open class MarkdownView internal constructor(
     attrs: AttributeSet?,
     /** As tall as its document, scrolled by its parent ([MarkdownStaticView]). */
     private val fits: Boolean,
-) : View(context, attrs) {
+) : ViewGroup(context, attrs) {
     @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : this(context, attrs, false)
 
     val engine = MdEngine(isNight(context), BASE_SIZE * context.resources.configuration.fontScale)
@@ -125,6 +127,18 @@ open class MarkdownView internal constructor(
         relayout(force = true)
     }
 
+    /**
+     * Fenced block languages the host draws (```anim …): each block gets the provider's view,
+     * placed over the rectangle the engine reserves and scrolling with the text.
+     */
+    var customBlocks: MdCustomBlocks? = null
+        set(v) {
+            field = v
+            engine.clearCustom()
+            v?.providers?.keys?.forEach { engine.registerCustom(it) }
+            relayout(force = true)
+        }
+
     /** Asks [resolveEmbed] again for every `![[note]]`. */
     fun reloadEmbeds() {
         engine.embedReset()
@@ -148,6 +162,7 @@ open class MarkdownView internal constructor(
     /** Releases the engine. The view cannot be used afterwards. */
     fun close() {
         removeCallbacks(blink)
+        removeBlockViews()
         painter.clear()
         engine.close()
     }
@@ -159,6 +174,7 @@ open class MarkdownView internal constructor(
         lastSelection = engine.selection.toList()
         scrollTop = 0f
         bitmaps.clear()
+        removeBlockViews()
         relayout(force = true)
         if (fits) requestLayout()
         imm()?.restartInput(this)
@@ -192,6 +208,7 @@ open class MarkdownView internal constructor(
         scrollTop = scrollTop.coerceIn(0f, maxScroll())
         // As tall as the document: a new height is the parent's to place.
         if (fits && pixels(engine.docHeight) + paddingTop + paddingBottom != height) requestLayout()
+        syncBlockViews()
         invalidate()
     }
 
@@ -210,14 +227,124 @@ open class MarkdownView internal constructor(
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        if (!fits) return super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) resources.displayMetrics.widthPixels else MeasureSpec.getSize(widthMeasureSpec)
-        setMeasuredDimension(w, resolveSize(heightForWidth(w), heightMeasureSpec))
+        if (!fits) {
+            setMeasuredDimension(getDefaultSize(suggestedMinimumWidth, widthMeasureSpec), getDefaultSize(suggestedMinimumHeight, heightMeasureSpec))
+        } else {
+            val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) resources.displayMetrics.widthPixels else MeasureSpec.getSize(widthMeasureSpec)
+            setMeasuredDimension(w, resolveSize(heightForWidth(w), heightMeasureSpec))
+        }
+        // Custom blocks' views: the size the engine reserved.
+        for ((id, v) in blockViews) {
+            val f = engine.customFrames.firstOrNull { it.id == id } ?: continue
+            v.measure(MeasureSpec.makeMeasureSpec(pixels(f.w), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(pixels(f.h), MeasureSpec.EXACTLY))
+        }
+    }
+
+    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
+        syncBlockViews()
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Custom blocks' views
+    // ---------------------------------------------------------------------------------------
+
+    private val blockViews = HashMap<Int, View>()
+
+    /** Puts a view on every custom block (where the engine has it now, scrolled), reusing the views of blocks still there. */
+    private fun syncBlockViews() {
+        val blocks = customBlocks
+        if (blocks == null) {
+            removeBlockViews()
+            return
+        }
+        val keep = HashSet<Int>()
+        for (f in engine.customFrames) {
+            keep += f.id
+            val v = blockViews[f.id] ?: run {
+                val info = engine.customInfo(f.id) ?: return@run null
+                val p = blocks.providers[info.lang.lowercase()] ?: return@run null
+                val id = f.id
+                val ctx = MdCustomBlockContext(
+                    id,
+                    { src -> if (engine.replaceCustomSource(id, src)) afterChange(scroll = false) },
+                    { editBlockSource(id) },
+                )
+                p.createView(context, info.source, f.w, ctx).also {
+                    blockViews[id] = it
+                    addViewInLayout(it, -1, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT), true)
+                }
+            } ?: continue
+            val (w, h) = pixels(f.w) to pixels(f.h)
+            if (v.measuredWidth != w || v.measuredHeight != h || v.isLayoutRequested) {
+                v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY))
+            }
+            val left = (f.x * density).toInt() + paddingLeft
+            val top = ((f.y - scrollTop) * density).toInt() + paddingTop
+            v.layout(left, top, left + w, top + h)
+        }
+        val gone = blockViews.keys.filter { it !in keep }
+        for (id in gone) blockViews.remove(id)?.let { removeViewInLayout(it) }
+        if (gone.isNotEmpty()) invalidate()
+    }
+
+    private fun removeBlockViews() {
+        if (blockViews.isEmpty()) return
+        blockViews.values.forEach { removeViewInLayout(it) }
+        blockViews.clear()
+        invalidate()
+    }
+
+    /** The caret in a custom block's source (its view asked for it): the source opens above the result. */
+    private fun editBlockSource(id: Int) {
+        val f = engine.customFrames.firstOrNull { it.id == id } ?: return
+        engine.select(f.sourceStart)
+        if (editable) {
+            requestFocus()
+            imm()?.showSoftInput(this, 0)
+        }
+        afterChange()
+    }
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var pressOnBlock: MotionEvent? = null
+
+    // A vertical drag that starts on a custom block's view scrolls the editor (as a ScrollView
+    // does); taps and sideways moves stay the view's.
+    override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+        if (blockViews.isEmpty() || fits) return false
+        when (ev.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                pressOnBlock?.recycle()
+                pressOnBlock = MotionEvent.obtain(ev)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val d = pressOnBlock ?: return false
+                val (dx, dy) = (ev.x - d.x) to (ev.y - d.y)
+                if (abs(dy) > touchSlop && abs(dy) > abs(dx)) {
+                    gestures.onTouchEvent(d)
+                    pressOnBlock = null
+                    d.recycle()
+                    return true
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                pressOnBlock?.recycle()
+                pressOnBlock = null
+            }
+        }
+        return false
     }
 
     /** Answers the engine's image, link and embed requests; true when one was answered (lay out again). */
     private fun serveImages(): Boolean {
         var any = false
+        customBlocks?.let { blocks ->
+            while (true) {
+                val r = engine.nextCustomRequest() ?: break
+                engine.setCustomHeight(r.id, blocks.providers[r.lang.lowercase()]?.height(r.source, r.width) ?: 0f)
+                any = true
+            }
+        }
         resolveWiki?.let { resolve ->
             while (true) {
                 val (id, target) = engine.nextWikiRequest() ?: break
@@ -268,6 +395,7 @@ open class MarkdownView internal constructor(
     /** Scrolls so that document y is at the top (clamped). */
     fun scrollToY(y: Float) {
         scrollTop = y.coerceIn(0f, maxScroll())
+        syncBlockViews()
         invalidate()
     }
 
@@ -281,6 +409,7 @@ open class MarkdownView internal constructor(
     override fun computeScroll() {
         if (scroller.computeScrollOffset()) {
             scrollTop = (scroller.currY / density).coerceIn(0f, maxScroll())
+            syncBlockViews()
             postInvalidateOnAnimation()
         }
     }
@@ -705,6 +834,7 @@ open class MarkdownView internal constructor(
             onSelectionChange?.invoke()
         }
         if (batchDepth == 0) updateIme()
+        syncBlockViews()
         invalidate()
     }
 

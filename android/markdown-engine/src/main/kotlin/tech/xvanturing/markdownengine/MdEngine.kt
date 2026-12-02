@@ -237,6 +237,41 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** Asks again about every `[[…]]` target. */
     fun wikiReset() = MdNative.wikiReset(h())
 
+    /** A custom block: its id, language, source (body lines without fences) and, when asked to measure, its width. */
+    class CustomBlock internal constructor(val id: Int, val lang: String, val source: String, val width: Float)
+
+    /** Where a custom block is: document points, and the UTF-16 position of its source (put the caret there to edit it). */
+    data class CustomFrame(val id: Int, val sourceStart: Int, val x: Float, val y: Float, val w: Float, val h: Float)
+
+    private fun customBlock(b: ByteArray): CustomBlock {
+        val bb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+        val id = bb.getInt(0)
+        val width = bb.getFloat(4)
+        val ll = bb.getInt(8)
+        return CustomBlock(id, String(b, 12, ll), String(b, 12 + ll, b.size - 12 - ll), width)
+    }
+
+    /** Registers a fenced block language the host draws (```anim …); [MdCustomBlocks] does this. */
+    fun registerCustom(lang: String) = MdNative.customRegister(h(), lang.toByteArray())
+
+    fun clearCustom() = MdNative.customClear(h())
+
+    /** The next custom block to measure, or null. Answer with [setCustomHeight] and lay out again. */
+    fun nextCustomRequest(): CustomBlock? = MdNative.customNextRequest(h())?.let { customBlock(it) }
+
+    fun customInfo(id: Int): CustomBlock? = MdNative.customInfo(h(), id)?.let { customBlock(it) }
+
+    fun setCustomHeight(id: Int, height: Float) = MdNative.customSetHeight(h(), id, height)
+
+    /** Where every custom block is now. */
+    val customFrames: List<CustomFrame>
+        get() = MdNative.customFrames(h()).let { v ->
+            (v.indices step 6).map { CustomFrame(v[it], v[it + 1], Float.fromBits(v[it + 2]), Float.fromBits(v[it + 3]), Float.fromBits(v[it + 4]), Float.fromBits(v[it + 5])) }
+        }
+
+    /** A block's view writes its source back (one undo step; the block gets a new id). */
+    fun replaceCustomSource(id: Int, source: String): Boolean = MdNative.customReplaceSource(h(), id, source.toByteArray())
+
     /** `![[note]]` alone on its line is shown as the note ([nextEmbedRequest] asks for it). Off by default. */
     fun setEmbedsEnabled(on: Boolean) = MdNative.setEmbeds(h(), on)
 
