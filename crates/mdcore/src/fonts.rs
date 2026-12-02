@@ -11,6 +11,20 @@ use parley::FontContext;
 use parley::fontique::Blob;
 use skrifa::{FontRef, MetadataProvider};
 
+/// A font context for a new engine. The system font scan (30–50 ms on macOS) happens once per
+/// process: every engine gets a clone of the same collection (its system font table is shared)
+/// and of one shared source cache (font files are read once).
+pub fn shared_font_context() -> FontContext {
+    use parley::fontique::{Collection, CollectionOptions, SourceCache, SourceCacheOptions};
+    use std::sync::{Mutex, OnceLock};
+    static BASE: OnceLock<Mutex<(Collection, SourceCache)>> = OnceLock::new();
+    let base = BASE.get_or_init(|| {
+        Mutex::new((Collection::new(CollectionOptions { shared: true, system_fonts: true }), SourceCache::new(SourceCacheOptions { shared: true })))
+    });
+    let guard = base.lock().unwrap_or_else(|e| e.into_inner());
+    FontContext { collection: guard.0.clone(), source_cache: guard.1.clone() }
+}
+
 pub struct FontEntry {
     pub data: Blob<u8>,
     pub index: u32,

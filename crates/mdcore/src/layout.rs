@@ -308,7 +308,7 @@ pub struct Engine {
 impl Engine {
     pub fn new(dark: bool, base_size: f32) -> Self {
         let t0 = Instant::now();
-        let fcx = FontContext::new();
+        let fcx = crate::fonts::shared_font_context();
         let mut e = Self {
             fcx,
             lcx: LayoutContext::new(),
@@ -2011,6 +2011,20 @@ mod tests {
         e.layout(640.0);
         assert_eq!(image_cmds(&mut e).len(), 1);
         assert!(e.images.next_request().is_none());
+    }
+
+    #[test]
+    fn later_engines_reuse_the_system_font_scan() {
+        let _ = Engine::new(false, 15.0);
+        let t0 = Instant::now();
+        for _ in 0..20 {
+            let mut e = Engine::new(false, 15.0);
+            e.set_text("中文 **bold** $x^2$".into());
+            e.layout(300.0);
+        }
+        let per = ms(t0) / 20.0;
+        eprintln!("engine create + small layout: {per:.2} ms");
+        assert!(per < 15.0, "{per:.1} ms per engine (create + small layout)");
     }
 
     #[test]
