@@ -342,7 +342,12 @@ impl Engine {
         self.text = text;
         self.reparse();
         self.ed = EditState::default();
-        let p = self.snap(0, 1);
+        // The caret starts after the front matter, so its source is not shown on opening.
+        let start = match self.doc.blocks.first() {
+            Some(b) if matches!(b.kind, BlockKind::FrontMatter { .. }) => (b.range.end + 1).min(self.text.len()),
+            _ => 0,
+        };
+        let p = self.snap(start, 1);
         self.ed.anchor = p;
         self.ed.focus = p;
     }
@@ -601,21 +606,9 @@ impl Engine {
                         lines.push((c.clone(), true));
                     }
                 }
-                let mut f = Flat::default();
-                let marker = self.marker_span();
-                for (k, (l, fence)) in lines.iter().enumerate() {
-                    if k > 0 {
-                        f.atomic("\n", lines[k - 1].0.end..l.start, SpanState::default());
-                    }
-                    f.src(src, l.clone(), if *fence { marker } else { SpanState::default() });
-                }
-                f.placeholder(open.end);
-                let mark = lx.items.len();
-                let r = self.place(f, &st, (w - 2.0 * pad).max(40.0), x + pad, y + pad, lx, true);
-                let h = r.height + 2.0 * pad;
-                lx.items.insert(mark, Item::Rect { x, y, w, h, color: self.theme.code_block_bg, radius: 6.0 });
-                (h, Some(y + pad + r.first_baseline))
+                self.source_box(src, &lines, open.end, &st, pad, x, y, w, lx)
             }
+            BlockKind::FrontMatter { open, body, close } => self.front_matter(src, b, open, body, close, x, y, w, ctx, lx),
             BlockKind::Math { lines, tex } => {
                 let pad = base * 0.3;
                 if rv.at(&b.range) {
@@ -921,6 +914,69 @@ impl Engine {
         }
         lx.items.splice(mark..mark, backgrounds);
         lx.items.push(Item::StrokeRect { x: x + 0.5, y: y + 0.5, w: table_w - 1.0, h: h - 1.0, color: line, radius: 6.0, width: 1.0 });
+        (h, first)
+    }
+
+    /// Source lines in a code-coloured box (code blocks; front matter with the caret in it).
+    /// `lines`: (range, drawn in the marker colour).
+    #[allow(clippy::too_many_arguments)]
+    fn source_box(&mut self, src: &str, lines: &[(R, bool)], at: usize, st: &ParaStyle, pad: f32, x: f32, y: f32, w: f32, lx: &mut Lx) -> (f32, Option<f32>) {
+        let mut f = Flat::default();
+        let marker = self.marker_span();
+        for (k, (l, fence)) in lines.iter().enumerate() {
+            if k > 0 {
+                f.atomic("\n", lines[k - 1].0.end..l.start, SpanState::default());
+            }
+            f.src(src, l.clone(), if *fence { marker } else { SpanState::default() });
+        }
+        f.placeholder(at);
+        let mark = lx.items.len();
+        let r = self.place(f, st, (w - 2.0 * pad).max(40.0), x + pad, y + pad, lx, true);
+        let h = r.height + 2.0 * pad;
+        lx.items.insert(mark, Item::Rect { x, y, w, h, color: self.theme.code_block_bg, radius: 6.0 });
+        (h, Some(y + pad + r.first_baseline))
+    }
+
+    /// YAML front matter: with the caret in it, its source (like a code block); otherwise a
+    /// properties panel, one row per key (Obsidian). Clicking the panel puts the caret in it.
+    #[allow(clippy::too_many_arguments)]
+    fn front_matter(&mut self, src: &str, b: &Block, open: &R, body: &[R], close: &R, x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let rows = if lx.rv.at(&b.range) { Vec::new() } else { yaml_rows(src, body) };
+        if rows.is_empty() {
+            let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
+            let mut lines = vec![(open.clone(), true)];
+            lines.extend(body.iter().map(|l| (l.clone(), false)));
+            lines.push((close.clone(), true));
+            return self.source_box(src, &lines, open.end, &st, base * 0.9, x, y, w, lx);
+        }
+        let (pad, gap, row_gap) = (base * 0.75, base * 1.2, base * 0.35);
+        let key_st = ParaStyle { size: base * 0.88, color: self.theme.muted, bold: false, mono: false, line_height: 1.45, align: Align::None };
+        let val_st = ParaStyle { color: ctx.color, ..key_st };
+        let flat = |t: &str| {
+            let mut f = Flat::default();
+            f.atomic(if t.is_empty() { " " } else { t }, 0..0, SpanState::default());
+            f
+        };
+        let mut key_w: f32 = 0.0;
+        for (k, _) in &rows {
+            key_w = key_w.max(self.flat_widths(flat(k), &key_st, lx).max);
+        }
+        let key_w = key_w.min((w - 2.0 * pad) * 0.35);
+        let val_w = (w - 2.0 * pad - key_w - gap).max(40.0);
+        let mark = lx.items.len();
+        let mut cy = y + pad;
+        let mut first = None;
+        for (k, v) in &rows {
+            let rk = self.place(flat(k), &key_st, key_w, x + pad, cy, lx, false);
+            let rv = self.place(flat(v), &val_st, val_w, x + pad + key_w + gap, cy, lx, false);
+            first.get_or_insert(cy + rv.first_baseline);
+            cy += rk.height.max(rv.height) + row_gap;
+        }
+        let h = cy - row_gap + pad - y;
+        lx.items.insert(mark, Item::Rect { x, y, w, h, color: self.theme.code_block_bg, radius: 6.0 });
+        let at = body.first().map_or(close.start, |l| l.start);
+        lx.targets.push(Target { src: lx.rel(&(at..at)), x, y, w, h, kind: TargetKind::Line });
         (h, first)
     }
 
@@ -1585,6 +1641,47 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
     ParaOut { height: layout.height(), first_baseline: layout.first_baseline().unwrap_or(0.0) }
 }
 
+/// Front matter as (key, value) rows: `key: value`, list items under a key joined with commas,
+/// `[a, b]` flow lists, quotes removed. Comments and blank lines are skipped.
+fn yaml_rows(src: &str, body: &[R]) -> Vec<(String, String)> {
+    fn clean(v: &str) -> String {
+        let v = v.trim();
+        let unquote = |s: &str| -> String {
+            let s = s.trim();
+            let q = s.len() >= 2 && ((s.starts_with('"') && s.ends_with('"')) || (s.starts_with('\'') && s.ends_with('\'')));
+            if q { s[1..s.len() - 1].to_string() } else { s.to_string() }
+        };
+        match v.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+            Some(items) => items.split(',').map(unquote).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", "),
+            None => unquote(v),
+        }
+    }
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for l in body {
+        let t = &src[l.clone()];
+        let tt = t.trim();
+        if tt.is_empty() || tt.starts_with('#') {
+            continue;
+        }
+        let item = tt.strip_prefix("- ").or((tt == "-").then_some(""));
+        if t.starts_with([' ', '\t']) || item.is_some() {
+            if let Some(last) = rows.last_mut() {
+                let piece = item.map_or_else(|| tt.to_string(), clean);
+                if !last.1.is_empty() {
+                    last.1.push_str(if item.is_some() { ", " } else { " " });
+                }
+                last.1.push_str(&piece);
+                continue;
+            }
+        }
+        match tt.split_once(':') {
+            Some((k, v)) => rows.push((k.trim().to_string(), clean(v))),
+            None => rows.push((String::new(), tt.to_string())),
+        }
+    }
+    rows
+}
+
 /// Blank lines. Between two blocks (`edge` false) the first one is only the ordinary paragraph
 /// gap and not a caret stop; every further one is a full line the caret can sit on. At the
 /// start / end of a container every blank line is such a line.
@@ -1646,7 +1743,7 @@ fn reveal_sig(b: &Block, rv: Reveal) -> u64 {
                 }
                 inl(&content.nodes, rv, base, h, any);
             }
-            BlockKind::Code { .. } | BlockKind::Math { .. } | BlockKind::Rule { .. } => {
+            BlockKind::Code { .. } | BlockKind::Math { .. } | BlockKind::Rule { .. } | BlockKind::FrontMatter { .. } => {
                 (2u8, b.range.start - base).hash(h);
                 *any = true;
             }
@@ -1808,6 +1905,23 @@ mod tests {
         e.layout(640.0);
         assert_eq!(image_cmds(&mut e).len(), 1);
         assert!(e.images.next_request().is_none());
+    }
+
+    #[test]
+    fn front_matter_is_a_panel_until_the_caret_enters_it() {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        let src = "---\ntitle: 笔记\ntags: [a, b]\n---\n\n# H\n";
+        e.set_text(src.into());
+        // Opening the document does not show the source: the caret starts after it.
+        assert_eq!(e.ed.focus, src.find("# H").unwrap());
+        let panel_h = e.layout(640.0);
+        let BlockKind::FrontMatter { body, .. } = &e.doc.blocks[0].kind else { panic!() };
+        assert_eq!(yaml_rows(src, body), [("title".to_string(), "笔记".to_string()), ("tags".to_string(), "a, b".to_string())]);
+        let at = src.find("title").unwrap();
+        e.set_selection(at, at);
+        assert!(e.doc_height() > panel_h, "source (4 lines) is taller than the 2-row panel");
+        assert!(e.caret().is_some());
     }
 
     #[test]

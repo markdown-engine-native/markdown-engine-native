@@ -83,6 +83,8 @@ pub enum BlockKind {
     Code { lang: String, open: R, close: Option<R>, body: Vec<R> },
     Math { lines: Vec<R>, tex: String },
     Rule { line: R },
+    /// YAML properties at the very start of the document: `---`, lines, `---` (or `...`).
+    FrontMatter { open: R, body: Vec<R>, close: R },
     Quote { children: Vec<Block> },
     /// `header` is `[!type]` (plus `+`/`-`); `line` is the whole title line.
     Callout { kind: String, header: R, title: Inlines, line: R, children: Vec<Block> },
@@ -203,6 +205,11 @@ pub fn block_stops(b: &Block, out: &mut Vec<R>) {
         }
         BlockKind::Math { lines, .. } => out.extend(lines.iter().cloned()),
         BlockKind::Rule { line } => out.push(line.clone()),
+        BlockKind::FrontMatter { open, body, close } => {
+            out.push(open.clone());
+            out.extend(body.iter().cloned());
+            out.push(close.clone());
+        }
         BlockKind::Quote { children } => children.iter().for_each(|c| block_stops(c, out)),
         BlockKind::Callout { line, children, .. } => {
             out.push(line.clone());
@@ -449,9 +456,20 @@ fn split_row(line: &str) -> Vec<R> {
     cells
 }
 
-fn parse_blocks(lines: &[Line], _top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
+fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
     let mut out = Vec::new();
     let mut i = 0;
+    // YAML front matter: `---` on the document's first line, closed by `---` or `...`.
+    if top && lines.first().is_some_and(|l| l.start == 0 && l.text.trim_end() == "---") {
+        if let Some(j) = (1..lines.len()).find(|&j| matches!(lines[j].text.trim_end(), "---" | "...")) {
+            let body = lines[1..j].iter().map(|l| l.range()).collect();
+            out.push(Block {
+                range: lines[0].start..lines[j].end(),
+                kind: BlockKind::FrontMatter { open: lines[0].range(), body, close: lines[j].range() },
+            });
+            i = j + 1;
+        }
+    }
     while i < lines.len() {
         let line = lines[i];
         let (cols, bytes) = indent_of(line.text);
@@ -1256,6 +1274,20 @@ mod tests {
         assert_eq!(&src[display.clone()], "w");
         assert_eq!(kinds(&parse_inlines("snake_case_name", 0)), ["text"]);
         assert_eq!(kinds(&parse_inlines("$5 and $10", 0)), ["text"]);
+    }
+
+    #[test]
+    fn front_matter() {
+        let src = "---\ntitle: 笔记\ntags:\n  - a\n---\n\n# H\n";
+        let doc = parse_document(src);
+        let BlockKind::FrontMatter { body, close, .. } = &doc.blocks[0].kind else { panic!("{:?}", doc.blocks) };
+        assert_eq!(body.iter().map(|r| &src[r.clone()]).collect::<Vec<_>>(), ["title: 笔记", "tags:", "  - a"]);
+        assert_eq!(&src[close.clone()], "---");
+        assert!(matches!(doc.blocks[1].kind, BlockKind::Blank { sep: true, .. }));
+        assert!(matches!(doc.blocks[2].kind, BlockKind::Heading { .. }));
+        // Not at the very start, or never closed: a rule.
+        assert!(matches!(parse_document("x\n\n---\na: b\n---\n").blocks[2].kind, BlockKind::Rule { .. }));
+        assert!(matches!(parse_document("---\na: b\n").blocks[0].kind, BlockKind::Rule { .. }));
     }
 
     #[test]

@@ -1,0 +1,86 @@
+# 文档开头的 YAML 属性（front matter）：光标不在里面时显示成属性面板，光标进去显示源码，像代码块一样编辑。
+
+=== 属性值里输入
+before:
+---
+title: a‸
+---
+
+# H
+keys: b
+after:
+---
+title: ab‸
+---
+
+# H
+
+=== 列表项末尾回车：只保留缩进（不按 Markdown 列表续写）
+ref: YAML 不是 Markdown，像代码块一样处理
+before:
+---
+tags:
+  - a‸
+---
+keys: <Enter>- b
+after:
+---
+tags:
+  - a
+  - b‸
+---
+
+=== 属性里按 Tab：两个空格（YAML 不允许用 Tab 缩进）
+before:
+---
+tags:
+‸
+---
+keys: <Tab>- x
+after:
+---
+tags:
+  - x‸
+---
+
+=== 从正文上移：进入属性（显示源码）
+ref: Obsidian：属性面板在最上面，上移能进去
+before:
+---
+title: a
+---
+
+‸# H
+keys: <Up>
+after:
+---
+‸title: a
+---
+
+# H
+
+=== 属性最后一行下移：离开属性
+before:
+---
+title: a‸
+---
+
+正文
+keys: <Down><Down>
+after:
+---
+title: a
+---
+
+正文‸
+
+=== 输入结束的 --- 后变成属性
+options: auto_pair=off
+before:
+---
+title: a‸
+keys: <Enter>---
+after:
+---
+title: a
+---‸

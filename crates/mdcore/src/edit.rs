@@ -266,7 +266,9 @@ fn find_code_line(blocks: &[Block], p: usize) -> Option<Range<usize>> {
             continue;
         }
         match &b.kind {
-            BlockKind::Code { body, .. } => return body.iter().find(|l| l.start <= p && p <= l.end).cloned(),
+            BlockKind::Code { body, .. } | BlockKind::FrontMatter { body, .. } => {
+                return body.iter().find(|l| l.start <= p && p <= l.end).cloned();
+            }
             BlockKind::Quote { children } | BlockKind::Callout { children, .. } => return find_code_line(children, p),
             BlockKind::List { items, .. } => {
                 for it in items {
@@ -1164,8 +1166,14 @@ impl Engine {
         }
         if find_code_line(&self.doc.blocks, lo).is_some() && !back {
             let (lo, hi) = self.ed.range();
-            self.replace(lo..hi, "\t", lo + 1, false);
+            // YAML does not allow tabs for indentation.
+            let ins = if self.in_front_matter(lo) { "  " } else { "\t" };
+            self.replace(lo..hi, ins, lo + ins.len(), false);
         }
+    }
+
+    fn in_front_matter(&self, p: usize) -> bool {
+        self.doc.blocks.first().is_some_and(|b| matches!(b.kind, BlockKind::FrontMatter { .. }) && b.range.start <= p && p <= b.range.end)
     }
 
     fn table_at(&self, p: usize) -> Option<TablePos> {
