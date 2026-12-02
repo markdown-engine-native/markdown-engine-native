@@ -1,4 +1,5 @@
-//! Source-mapped parser for a practical Markdown subset (GFM tables, math, callouts, task lists).
+//! Source-mapped parser for a practical Markdown subset (GFM tables, math, callouts, task lists,
+//! footnotes, link references, HTML).
 //!
 //! Every node carries absolute byte ranges into the source, including the markers, so the
 //! renderer can hide or reveal markers and map any on-screen position back to the source.
@@ -6,6 +7,9 @@
 //! from "line views" whose start is past the prefix. Still a spike: the whole document is parsed
 //! again after each edit (block-incremental parsing is the next step, see docs/RESEARCH.md §7).
 
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
 pub type R = Range<usize>;
@@ -45,6 +49,54 @@ pub enum InlineKind {
     /// A bare web address (`https://…`, `www.…`) or `<scheme:…>` / `<a@b.c>`; `url` is the
     /// address without the angle brackets.
     AutoLink { url: R },
+    /// `[^label]` with a definition somewhere in the document; `label` is inside the brackets.
+    FootnoteRef { label: R },
+    /// An inline HTML element the engine draws (`<u>…</u>`, `<br>`, `<img …>` …). `close` is
+    /// None for elements without content (`<br>`, `<img>`).
+    Html { tag: HtmlTag, open: R, close: Option<R>, children: Vec<Inline> },
+    /// `<!-- … -->` inside a paragraph: not shown.
+    Comment,
+}
+
+/// The inline HTML elements the engine draws; any other tag stays text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HtmlTag {
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Mark,
+    Code,
+    Kbd,
+    Sup,
+    Sub,
+    Small,
+    /// `<span>` / `<font>`: a colour from `style="color: …"` or `color="…"`.
+    Span,
+    /// `<a href="…">`.
+    Link,
+    Br,
+    Img,
+}
+
+fn html_tag(name: &str) -> Option<HtmlTag> {
+    Some(match name.to_ascii_lowercase().as_str() {
+        "b" | "strong" => HtmlTag::Bold,
+        "i" | "em" | "cite" | "var" | "dfn" => HtmlTag::Italic,
+        "u" | "ins" => HtmlTag::Underline,
+        "s" | "del" | "strike" => HtmlTag::Strike,
+        "mark" => HtmlTag::Mark,
+        "code" | "tt" | "samp" => HtmlTag::Code,
+        "kbd" => HtmlTag::Kbd,
+        "sup" => HtmlTag::Sup,
+        "sub" => HtmlTag::Sub,
+        "small" => HtmlTag::Small,
+        "span" | "font" => HtmlTag::Span,
+        "a" => HtmlTag::Link,
+        "br" => HtmlTag::Br,
+        "img" => HtmlTag::Img,
+        _ => return None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -91,6 +143,14 @@ pub enum BlockKind {
     List { ordered: bool, start: u64, items: Vec<ListItem> },
     /// `rows[0]` is the header row.
     Table { aligns: Vec<Align>, rows: Vec<Row> },
+    /// `[^label]: text`; `marker` runs from `[` to the content (`: ` included). Text on the
+    /// following lines indented by 4 belongs to it.
+    Footnote { label: R, marker: R, children: Vec<Block> },
+    /// `[label]: destination "title"` (a link reference definition), one line.
+    LinkDef { label: R, dest: R },
+    /// Raw HTML lines (`<div>`, `<details>`, `<table>`, a comment …), ended by a blank line (or by
+    /// `-->`, `</pre>` … for those). `comment`: it starts with `<!--`.
+    Html { lines: Vec<R>, comment: bool },
     /// One or more empty lines. `sep`: between two blocks of the same container, where the first
     /// line only separates them (drawn as the ordinary gap, not a caret stop); the further lines
     /// are full lines the caret can sit on. At the start / end of a container every line is one.
@@ -130,8 +190,224 @@ pub struct Doc {
     /// Hidden prefixes that Backspace at their end removes (list markers, quote `> `).
     pub unwrap: Vec<R>,
     /// Line prefixes that are not caret positions while markers are never shown (heading `## `,
-    /// callout `> [!note] `), sorted.
+    /// callout `> [!note] `, footnote `[^1]: `), sorted.
     pub prefixes: Vec<R>,
+    /// Link reference definitions: (normalised label, destination); the first one wins.
+    pub link_defs: Vec<(String, R)>,
+    /// Footnote definitions: (label, block range, content start).
+    pub notes: Vec<(String, R, usize)>,
+    /// Changes when the set of defined labels does (blocks using `[…]` must lay out again).
+    pub refs_sig: u64,
+}
+
+impl Doc {
+    /// Where link reference `label` points (its destination in the source).
+    pub fn link_def(&self, label: &str) -> Option<R> {
+        let k = normalize_label(label);
+        self.link_defs.iter().find(|(l, _)| *l == k).map(|(_, d)| d.clone())
+    }
+    /// Footnote `label`'s definition: (block range, content start).
+    pub fn note(&self, label: &str) -> Option<(R, usize)> {
+        self.notes.iter().find(|(l, ..)| l == label).map(|(_, r, c)| (r.clone(), *c))
+    }
+}
+
+/// A link label as compared: blanks collapsed, case ignored (`[Foo  Bar]` = `[foo bar]`).
+pub fn normalize_label(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+}
+
+/// Labels the document defines, found before parsing so that `[x]` and `[^x]` are read as
+/// references only when something defines them.
+#[derive(Default)]
+struct Refs {
+    links: HashSet<String>,
+    notes: HashSet<String>,
+}
+
+thread_local! {
+    static REFS: RefCell<Refs> = RefCell::new(Refs::default());
+}
+
+/// Clears the labels when parsing ends, also when it fails.
+struct RefsScope;
+
+impl Drop for RefsScope {
+    fn drop(&mut self) {
+        REFS.with(|r| *r.borrow_mut() = Refs::default());
+    }
+}
+
+fn scan_refs(lines: &[Line]) -> Refs {
+    let mut refs = Refs::default();
+    let mut fence: Option<(u8, usize)> = None;
+    for l in lines {
+        let (cols, bytes) = indent_of(l.text);
+        let t = &l.text[bytes..];
+        if let Some((c, n)) = fence {
+            if is_fence_close(t, c, n) {
+                fence = None;
+            }
+            continue;
+        }
+        if cols >= 4 {
+            continue;
+        }
+        if let Some((c, n, _)) = fence_open(t) {
+            fence = Some((c, n));
+            continue;
+        }
+        let mut t = t;
+        while let Some(r) = t.strip_prefix('>') {
+            t = r.trim_start();
+        }
+        if let Some((label, _)) = footnote_def(t) {
+            refs.notes.insert(t[label].to_string());
+        } else if let Some((label, _)) = link_def(t) {
+            refs.links.insert(normalize_label(&t[label]));
+        }
+    }
+    refs
+}
+
+/// `[^label]:` at the start of `t`: (label range, bytes up to the content).
+fn footnote_def(t: &str) -> Option<(R, usize)> {
+    let rest = t.strip_prefix("[^")?;
+    let close = rest.find(']')?;
+    let label = &rest[..close];
+    if label.is_empty() || label.len() > 100 || label.contains(|c: char| c.is_whitespace() || c == '[' || c == '^') {
+        return None;
+    }
+    let after = 2 + close + 1;
+    if t.as_bytes().get(after) != Some(&b':') {
+        return None;
+    }
+    let mut end = after + 1;
+    if matches!(t.as_bytes().get(end), Some(b' ' | b'\t')) {
+        end += 1;
+    }
+    Some((2..2 + close, end))
+}
+
+/// `[label]: destination "title"` filling `t`: (label range, destination range). A destination
+/// that is Chinese text without `/` or `.` (`[注]: 这是说明`) is not taken for one.
+fn link_def(t: &str) -> Option<(R, R)> {
+    if !t.starts_with('[') || t.starts_with("[^") {
+        return None;
+    }
+    let b = t.as_bytes();
+    let mut j = 1;
+    while j < b.len() && b[j] != b']' {
+        if b[j] == b'[' || j > 1000 {
+            return None;
+        }
+        j += if b[j] == b'\\' { 2 } else { 1 };
+    }
+    if j >= b.len() || t[1..j].trim().is_empty() || b.get(j + 1) != Some(&b':') {
+        return None;
+    }
+    let label = 1..j;
+    let mut k = j + 2;
+    while k < b.len() && (b[k] == b' ' || b[k] == b'\t') {
+        k += 1;
+    }
+    if k >= b.len() {
+        return None;
+    }
+    let dest = if b[k] == b'<' {
+        let e = t[k + 1..].find('>')?;
+        let d = k + 1..k + 1 + e;
+        k = k + 1 + e + 1;
+        d
+    } else {
+        let st = k;
+        while k < b.len() && !b[k].is_ascii_whitespace() {
+            k += 1;
+        }
+        st..k
+    };
+    let d = &t[dest.clone()];
+    if !d.is_ascii() && !d.contains(['/', '.']) {
+        return None;
+    }
+    let rest = t[k..].trim();
+    if !rest.is_empty() {
+        let rb = rest.as_bytes();
+        let quoted = rb.len() >= 2 && matches!((rb[0], rb[rb.len() - 1]), (b'"', b'"') | (b'\'', b'\'') | (b'(', b')'));
+        if !quoted || !t[k..].starts_with([' ', '\t']) {
+            return None;
+        }
+    }
+    Some((label, dest))
+}
+
+#[derive(Clone, Copy)]
+enum HtmlEnd {
+    Comment,
+    Close(&'static str),
+    Blank,
+}
+
+/// Tags that start an HTML block (CommonMark's list).
+const HTML_BLOCK_TAGS: &[&str] = &[
+    "address", "article", "aside", "base", "basefont", "blockquote", "body", "caption", "center", "col", "colgroup", "dd", "details",
+    "dialog", "dir", "div", "dl", "dt", "fieldset", "figcaption", "figure", "footer", "form", "frame", "frameset", "h1", "h2", "h3",
+    "h4", "h5", "h6", "head", "header", "hr", "html", "iframe", "legend", "li", "link", "main", "menu", "menuitem", "nav",
+    "noframes", "ol", "optgroup", "option", "p", "param", "search", "section", "summary", "table", "tbody", "td", "tfoot", "th",
+    "thead", "title", "tr", "track", "ul",
+];
+
+/// Whether `t` (indentation removed) starts an HTML block, and what ends it.
+fn html_block_start(t: &str) -> Option<HtmlEnd> {
+    let rest = t.strip_prefix('<')?;
+    if rest.starts_with("!--") {
+        return Some(HtmlEnd::Comment);
+    }
+    let closing = rest.starts_with('/');
+    let name_part = if closing { &rest[1..] } else { rest };
+    let n = name_part.bytes().take_while(u8::is_ascii_alphanumeric).count();
+    if n == 0 {
+        return None;
+    }
+    let name = name_part[..n].to_ascii_lowercase();
+    let after = &name_part[n..];
+    if !(after.is_empty() || after.starts_with([' ', '\t', '>']) || after.starts_with("/>")) {
+        return None;
+    }
+    if !closing {
+        for (tag, close) in [("script", "</script>"), ("pre", "</pre>"), ("style", "</style>"), ("textarea", "</textarea>")] {
+            if name == tag {
+                return Some(HtmlEnd::Close(close));
+            }
+        }
+    }
+    HTML_BLOCK_TAGS.contains(&name.as_str()).then_some(HtmlEnd::Blank)
+}
+
+/// The lines of the HTML block starting at line `i`: (their ranges, index of the last one).
+fn html_block(lines: &[Line], i: usize, end: HtmlEnd) -> (Vec<R>, usize) {
+    let mut out = Vec::new();
+    let mut j = i;
+    while j < lines.len() {
+        let l = lines[j];
+        if matches!(end, HtmlEnd::Blank) && l.is_blank() {
+            break;
+        }
+        out.push(l.range());
+        let done = match end {
+            HtmlEnd::Comment => {
+                let from = if j == i { l.text.find("<!--").map_or(0, |p| p + 4) } else { 0 };
+                l.text[from..].contains("-->")
+            }
+            HtmlEnd::Close(c) => crate::html_in::find_ci(l.text, 0, c).is_some(),
+            HtmlEnd::Blank => false,
+        };
+        if done {
+            return (out, j);
+        }
+        j += 1;
+    }
+    (out, (j.max(i + 1) - 1).min(lines.len() - 1))
 }
 
 // ---------------------------------------------------------------------------
@@ -184,6 +460,18 @@ fn split_lines(text: &str) -> Vec<Line<'_>> {
 
 pub fn parse_document(text: &str) -> Doc {
     let lines = split_lines(text);
+    let refs = scan_refs(&lines);
+    let refs_sig = {
+        let mut h = DefaultHasher::new();
+        let mut links: Vec<&String> = refs.links.iter().collect();
+        let mut notes: Vec<&String> = refs.notes.iter().collect();
+        links.sort();
+        notes.sort();
+        (links, notes).hash(&mut h);
+        h.finish()
+    };
+    let _scope = RefsScope;
+    REFS.with(|r| *r.borrow_mut() = refs);
     let mut unwrap = Vec::new();
     let blocks = parse_blocks(&lines, true, &mut unwrap);
     let mut stops = Vec::new();
@@ -195,7 +483,29 @@ pub fn parse_document(text: &str) -> Doc {
     let mut prefixes = Vec::new();
     line_prefixes(&blocks, &mut prefixes);
     prefixes.sort_by_key(|r| r.start);
-    Doc { blocks, stops, unwrap, prefixes }
+    let (mut link_defs, mut notes) = (Vec::new(), Vec::new());
+    collect_defs(text, &blocks, &mut link_defs, &mut notes);
+    Doc { blocks, stops, unwrap, prefixes, link_defs, notes, refs_sig }
+}
+
+fn collect_defs(src: &str, blocks: &[Block], links: &mut Vec<(String, R)>, notes: &mut Vec<(String, R, usize)>) {
+    for b in blocks {
+        match &b.kind {
+            BlockKind::LinkDef { label, dest } => {
+                let k = normalize_label(&src[label.clone()]);
+                if !links.iter().any(|(l, _)| *l == k) {
+                    links.push((k, dest.clone()));
+                }
+            }
+            BlockKind::Footnote { label, marker, children } => {
+                notes.push((src[label.clone()].to_string(), b.range.clone(), marker.end));
+                collect_defs(src, children, links, notes);
+            }
+            BlockKind::Quote { children } | BlockKind::Callout { children, .. } => collect_defs(src, children, links, notes),
+            BlockKind::List { items, .. } => items.iter().for_each(|it| collect_defs(src, &it.children, links, notes)),
+            _ => {}
+        }
+    }
 }
 
 fn line_prefixes(blocks: &[Block], out: &mut Vec<R>) {
@@ -207,6 +517,10 @@ fn line_prefixes(blocks: &[Block], out: &mut Vec<R>) {
             }
             BlockKind::Callout { title, line, children, .. } => {
                 out.push(line.start..title.lines.first().map_or(line.end, |l| l.start));
+                line_prefixes(children, out);
+            }
+            BlockKind::Footnote { marker, children, .. } => {
+                out.push(marker.clone());
                 line_prefixes(children, out);
             }
             BlockKind::Quote { children } => line_prefixes(children, out),
@@ -235,7 +549,7 @@ pub fn plain_document(text: &str) -> Doc {
     for b in &blocks {
         block_stops(b, &mut stops);
     }
-    Doc { blocks, stops, unwrap: Vec::new(), prefixes: Vec::new() }
+    Doc { blocks, stops, unwrap: Vec::new(), prefixes: Vec::new(), link_defs: Vec::new(), notes: Vec::new(), refs_sig: 0 }
 }
 
 pub fn block_stops(b: &Block, out: &mut Vec<R>) {
@@ -275,6 +589,12 @@ pub fn block_stops(b: &Block, out: &mut Vec<R>) {
             }
         }
         BlockKind::Blank { lines, sep } => out.extend(lines.iter().skip(usize::from(*sep)).cloned()),
+        BlockKind::Footnote { marker, children, .. } => {
+            out.push(marker.clone());
+            children.iter().for_each(|c| block_stops(c, out));
+        }
+        BlockKind::LinkDef { .. } => out.push(b.range.clone()),
+        BlockKind::Html { lines, .. } => out.extend(lines.iter().cloned()),
     }
 }
 
@@ -430,6 +750,8 @@ fn starts_block(line: &str) -> bool {
         || is_rule(t)
         || t.starts_with('>')
         || list_marker(line).is_some_and(|m| !m.ordered || m.number == 1)
+        || footnote_def(t).is_some()
+        || html_block_start(t).is_some()
 }
 
 fn parse_delim_row(line: &str) -> Option<Vec<Align>> {
@@ -643,6 +965,30 @@ fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
                 i = next;
                 continue;
             }
+            if let Some(end) = html_block_start(t.text) {
+                let (ranges, last) = html_block(lines, i, end);
+                out.push(Block {
+                    range: line.start..lines[last].end(),
+                    kind: BlockKind::Html { lines: ranges, comment: matches!(end, HtmlEnd::Comment) },
+                });
+                i = last + 1;
+                continue;
+            }
+            if let Some((label, mlen)) = footnote_def(t.text) {
+                let (block, next) = parse_footnote(lines, i, t, label, mlen, unwrap);
+                out.push(block);
+                i = next;
+                continue;
+            }
+            if let Some((label, dest)) = link_def(t.text) {
+                let o = t.start;
+                out.push(Block {
+                    range: t.range(),
+                    kind: BlockKind::LinkDef { label: o + label.start..o + label.end, dest: o + dest.start..o + dest.end },
+                });
+                i += 1;
+                continue;
+            }
             if i + 1 < lines.len() && t.text.contains('|') {
                 if let Some(aligns) = parse_delim_row(lines[i + 1].text) {
                     let header = row_of(line);
@@ -693,6 +1039,44 @@ fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
         i = j;
     }
     out
+}
+
+/// A footnote definition starting at line `i` (`t`: the line without indentation): its first
+/// line's text, lines indented by 4 (with blank lines between), and lazy continuation lines.
+fn parse_footnote(lines: &[Line], i: usize, t: Line, label: R, mlen: usize, unwrap: &mut Vec<R>) -> (Block, usize) {
+    let first = t.skip(mlen);
+    let mut content = vec![first];
+    let mut last = i;
+    let mut j = i + 1;
+    let mut blanks = Vec::new();
+    while j < lines.len() {
+        let lt = lines[j];
+        if lt.is_blank() {
+            blanks.push(lt);
+            j += 1;
+            continue;
+        }
+        let (c2, _) = indent_of(lt.text);
+        if c2 >= 4 {
+            content.append(&mut blanks);
+            content.push(lt.skip(cols_bytes(lt.text, 4)));
+            last = j;
+            j += 1;
+            continue;
+        }
+        let table_next = lt.text.contains('|') && j + 1 < lines.len() && parse_delim_row(lines[j + 1].text).is_some();
+        if blanks.is_empty() && !starts_block(lt.text) && link_def(lt.text.trim_start()).is_none() && !table_next {
+            content.push(lt.trim_start());
+            last = j;
+            j += 1;
+            continue;
+        }
+        break;
+    }
+    let marker = t.start..first.start;
+    let label = t.start + label.start..t.start + label.end;
+    let children = if content.len() == 1 && first.is_blank() { Vec::new() } else { parse_blocks(&content, false, unwrap) };
+    (Block { range: t.start..lines[last].end(), kind: BlockKind::Footnote { label, marker, children } }, last + 1)
 }
 
 fn row_of(line: Line) -> Row {
@@ -865,6 +1249,14 @@ fn remap(n: &mut Inline, f: &impl Fn(usize) -> usize) {
             *src = f(src.start)..f(src.end);
         }
         InlineKind::AutoLink { url } => *url = f(url.start)..f(url.end),
+        InlineKind::FootnoteRef { label } => *label = f(label.start)..f(label.end),
+        InlineKind::Html { open, close, children, .. } => {
+            *open = f(open.start)..f(open.end);
+            if let Some(c) = close {
+                *c = f(c.start)..f(c.end);
+            }
+            children.iter_mut().for_each(|c| remap(c, f));
+        }
         _ => {}
     }
 }
@@ -930,8 +1322,8 @@ pub fn scan_inline_math(s: &str, i: usize) -> Option<(R, usize)> {
     None
 }
 
-/// `[text](url)` at `i`: (index of `]`, byte past `)`).
-fn scan_link(s: &str, i: usize) -> Option<(usize, usize)> {
+/// The `]` matching the `[` at `i` (code spans and escapes skipped).
+fn scan_brackets(s: &str, i: usize) -> Option<usize> {
     let b = s.as_bytes();
     let mut depth = 0i32;
     let mut j = i;
@@ -960,6 +1352,13 @@ fn scan_link(s: &str, i: usize) -> Option<(usize, usize)> {
         }
         j += 1;
     };
+    Some(text_end)
+}
+
+/// `[text](url)` at `i`: (index of `]`, byte past `)`).
+fn scan_link(s: &str, i: usize) -> Option<(usize, usize)> {
+    let b = s.as_bytes();
+    let text_end = scan_brackets(s, i)?;
     if b.get(text_end + 1) != Some(&b'(') {
         return None;
     }
@@ -996,6 +1395,89 @@ pub(crate) fn link_destination(s: &str, open: usize, close: usize) -> R {
     }
     let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
     start..start + end
+}
+
+/// `[text][label]`, `[text][]` or `[label]` at `i` whose label is defined: (index of the
+/// text's `]`, end).
+fn scan_ref_link(s: &str, i: usize) -> Option<(usize, usize)> {
+    let text_end = scan_brackets(s, i)?;
+    let b = s.as_bytes();
+    let (label, end) = if b.get(text_end + 1) == Some(&b'[') {
+        let close = s[text_end + 2..].find(']')? + text_end + 2;
+        let l = &s[text_end + 2..close];
+        if l.contains(['[', '\n']) {
+            return None;
+        }
+        (if l.trim().is_empty() { &s[i + 1..text_end] } else { l }, close + 1)
+    } else {
+        if matches!(b.get(text_end + 1), Some(b'(' | b':')) {
+            return None;
+        }
+        (&s[i + 1..text_end], text_end + 1)
+    };
+    let key = normalize_label(label);
+    (!key.is_empty() && REFS.with(|r| r.borrow().links.contains(&key))).then_some((text_end, end))
+}
+
+/// `[^label]` at `i` with a definition: (label range, end).
+fn scan_footnote_ref(s: &str, i: usize) -> Option<(R, usize)> {
+    let rest = s[i..].strip_prefix("[^")?;
+    let close = rest.find(']')?;
+    let label = &rest[..close];
+    if label.is_empty() || label.contains(|c: char| c.is_whitespace() || c == '[') {
+        return None;
+    }
+    REFS.with(|r| r.borrow().notes.contains(label)).then_some((i + 2..i + 2 + close, i + 2 + close + 1))
+}
+
+/// An inline HTML element (`<u>…</u>`, `<br>`, `<img …>`) or comment at `i`.
+fn scan_inline_html(s: &str, i: usize, base: usize) -> Option<(Inline, usize)> {
+    if s[i..].starts_with("<!--") {
+        let end = s[i + 4..].find("-->")? + i + 4 + 3;
+        return Some((Inline { range: base + i..base + end, kind: InlineKind::Comment }, end));
+    }
+    let t = crate::html_in::scan_tag(s, i)?;
+    if t.closing {
+        return None;
+    }
+    let name = &s[t.name.clone()];
+    let tag = html_tag(name)?;
+    let open = base + i..base + t.end;
+    if matches!(tag, HtmlTag::Br | HtmlTag::Img) {
+        return Some((Inline { range: open.clone(), kind: InlineKind::Html { tag, open, close: None, children: Vec::new() } }, t.end));
+    }
+    if t.self_closing {
+        return None;
+    }
+    let (cs, ce) = find_html_close(s, t.end, name)?;
+    let children = parse_inlines(&s[t.end..cs], base + t.end);
+    Some((Inline { range: base + i..base + ce, kind: InlineKind::Html { tag, open, close: Some(base + cs..base + ce), children } }, ce))
+}
+
+/// The `</name>` closing an element opened before `from` (elements of the same name nest).
+fn find_html_close(s: &str, from: usize, name: &str) -> Option<(usize, usize)> {
+    let mut depth = 0;
+    let mut j = from;
+    while let Some(off) = s[j..].find('<') {
+        let at = j + off;
+        match crate::html_in::scan_tag(s, at) {
+            Some(t) => {
+                if !t.self_closing && s[t.name.clone()].eq_ignore_ascii_case(name) {
+                    if t.closing {
+                        if depth == 0 {
+                            return Some((at, t.end));
+                        }
+                        depth -= 1;
+                    } else {
+                        depth += 1;
+                    }
+                }
+                j = t.end;
+            }
+            None => j = at + 1,
+        }
+    }
+    None
 }
 
 /// `<https://…>`, `<mailto:…>` (a scheme of 2–32 characters, no blanks) or `<a@b.c>`:
@@ -1057,6 +1539,7 @@ pub fn visit_inlines<'a>(blocks: &'a [Block], f: &mut impl FnMut(&'a [Inline])) 
             }
             BlockKind::List { items, .. } => items.iter().for_each(|it| visit_inlines(&it.children, f)),
             BlockKind::Table { rows, .. } => rows.iter().for_each(|r| r.cells.iter().for_each(|c| f(&c.inlines.nodes))),
+            BlockKind::Footnote { children, .. } => visit_inlines(children, f),
             _ => {}
         }
     }
@@ -1202,7 +1685,10 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
             b'!' | b'[' => {
                 let embed = c == b'!';
                 let at = if embed { i + 1 } else { i };
-                if s[at..].starts_with("[[") {
+                let note = if embed { None } else { scan_footnote_ref(s, at) };
+                if let Some((label, end)) = note {
+                    Some((Inline { range: base + i..base + end, kind: InlineKind::FootnoteRef { label: base + label.start..base + label.end } }, end))
+                } else if s[at..].starts_with("[[") {
                     s[at + 2..].find("]]").filter(|&close| !s[at + 2..at + 2 + close].contains('\n')).map(|close| {
                         let inner = at + 2..at + 2 + close;
                         let bar = s[inner.clone()].find('|').map(|p| inner.start + p);
@@ -1242,7 +1728,7 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                         )
                     })
                 } else if s[at..].starts_with('[') {
-                    scan_link(s, at).map(|(text_end, end)| {
+                    scan_link(s, at).or_else(|| scan_ref_link(s, at)).map(|(text_end, end)| {
                         let children = parse_inlines(&s[at + 1..text_end], base + at + 1);
                         (
                             Inline {
@@ -1256,8 +1742,10 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                     None
                 }
             }
-            b'<' => scan_angle_autolink(s, i).map(|(url, end)| {
-                (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + url.start..base + url.end } }, end)
+            b'<' => scan_inline_html(s, i, base).or_else(|| {
+                scan_angle_autolink(s, i).map(|(url, end)| {
+                    (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + url.start..base + url.end } }, end)
+                })
             }),
             b'h' | b'w' if i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'\n' | b'*' | b'_' | b'~' | b'(') || b[i - 1] >= 0x80 => {
                 scan_bare_url(s, i).map(|end| (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + i..base + end } }, end))
@@ -1315,8 +1803,74 @@ mod tests {
                 InlineKind::Wiki { .. } => "wiki",
                 InlineKind::Image { .. } => "image",
                 InlineKind::AutoLink { .. } => "auto",
+                InlineKind::FootnoteRef { .. } => "note",
+                InlineKind::Html { .. } => "html",
+                InlineKind::Comment => "comment",
             })
             .collect()
+    }
+
+    fn block_kinds(blocks: &[Block]) -> Vec<&'static str> {
+        blocks
+            .iter()
+            .map(|b| match &b.kind {
+                BlockKind::Paragraph(_) => "para",
+                BlockKind::Blank { .. } => "blank",
+                BlockKind::Footnote { .. } => "footnote",
+                BlockKind::LinkDef { .. } => "linkdef",
+                BlockKind::Html { .. } => "html",
+                BlockKind::Heading { .. } => "heading",
+                BlockKind::List { .. } => "list",
+                _ => "other",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn footnotes_and_link_references() {
+        let src = "See[^1] and [^no] and [text][ref], [ref][], [Ref] or [none].\n\n[^1]: The **note**\n    more\n[ref]: https://e.com \"T\"\n[注]: 这是说明\n";
+        let doc = parse_document(src);
+        assert_eq!(block_kinds(&doc.blocks), ["para", "blank", "footnote", "linkdef", "para", "blank"]);
+        let BlockKind::Paragraph(p) = &doc.blocks[0].kind else { panic!() };
+        assert_eq!(kinds(&p.nodes), ["text", "note", "text", "link", "text", "link", "text", "link", "text"]);
+        let InlineKind::FootnoteRef { label } = &p.nodes[1].kind else { panic!() };
+        assert_eq!(&src[label.clone()], "1");
+        // Every reference form points at the definition's destination.
+        for n in p.nodes.iter().filter(|n| matches!(n.kind, InlineKind::Link { .. })) {
+            let InlineKind::Link { text, .. } = &n.kind else { unreachable!() };
+            let dest = crate::links::link_dest(src, &doc, &n.range, text).expect("defined");
+            assert_eq!(&src[dest], "https://e.com", "{}", &src[n.range.clone()]);
+        }
+        let BlockKind::Footnote { label, marker, children } = &doc.blocks[2].kind else { panic!() };
+        assert_eq!((&src[label.clone()], &src[marker.clone()]), ("1", "[^1]: "));
+        let BlockKind::Paragraph(note) = &children[0].kind else { panic!() };
+        assert_eq!(note.lines.iter().map(|l| &src[l.clone()]).collect::<Vec<_>>(), ["The **note**", "more"]);
+        assert_eq!(doc.note("1").map(|(_, c)| c), Some(marker.end));
+        assert!(doc.stops.iter().any(|s| *s == *marker), "the label is a caret position");
+        // Labels compare like CommonMark: case and blanks ignored; without a definition `[x]` is text.
+        assert!(doc.link_def("REF").is_some() && doc.link_def("none").is_none());
+        let plain = parse_document("[ref] [^1]\n");
+        let BlockKind::Paragraph(p) = &plain.blocks[0].kind else { panic!() };
+        assert_eq!(kinds(&p.nodes), ["text"]);
+    }
+
+    #[test]
+    fn inline_and_block_html() {
+        let src = "a <b>bold</b> <br> <img src=\"x.png\" width=20> <span style=\"color:red\">r</span> <!-- c --> Vec<T> x</b>\n\n<details>\n<summary>S</summary>\n\nbody\n\n</details>\n\n<!-- multi\nline -->\ntext\n<div>interrupts</div>\n";
+        let doc = parse_document(src);
+        let BlockKind::Paragraph(p) = &doc.blocks[0].kind else { panic!() };
+        assert_eq!(kinds(&p.nodes), ["text", "html", "text", "html", "text", "html", "text", "html", "text", "comment", "text"]);
+        let InlineKind::Html { tag, open, close, children } = &p.nodes[1].kind else { panic!() };
+        assert_eq!((*tag, &src[open.clone()], close.as_ref().map(|c| &src[c.clone()])), (HtmlTag::Bold, "<b>", Some("</b>")));
+        assert_eq!(kinds(children), ["text"]);
+        assert!(matches!(p.nodes[3].kind, InlineKind::Html { tag: HtmlTag::Br, close: None, .. }));
+        assert!(matches!(p.nodes[5].kind, InlineKind::Html { tag: HtmlTag::Img, close: None, .. }));
+        assert_eq!(&src[p.nodes[10].range.clone()], " Vec<T> x</b>", "unknown and unmatched tags stay text");
+        assert_eq!(block_kinds(&doc.blocks), ["para", "blank", "html", "blank", "para", "blank", "html", "blank", "html", "para", "html", "blank"]);
+        let BlockKind::Html { lines, comment } = &doc.blocks[8].kind else { panic!() };
+        assert!(*comment && lines.len() == 2);
+        let BlockKind::Html { lines, .. } = &doc.blocks[2].kind else { panic!() };
+        assert_eq!(lines.iter().map(|l| &src[l.clone()]).collect::<Vec<_>>(), ["<details>", "<summary>S</summary>"]);
     }
 
     #[test]

@@ -27,8 +27,8 @@ fn corpus() -> Vec<String> {
         return all.split('\u{1e}').filter(|t| !t.is_empty()).map(str::to_string).collect();
     }
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut files = vec![root.join("README.md"), root.join("DEV.md"), root.join("samples/demo.md")];
-    for dir in ["docs", "tests/editing"] {
+    let mut files = vec![root.join("README.md"), root.join("DEV.md")];
+    for dir in ["samples", "docs", "tests/editing"] {
         if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
             let mut v: Vec<_> = rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "md" || x == "cases")).collect();
             v.sort();

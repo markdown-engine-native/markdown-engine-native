@@ -188,6 +188,18 @@ public final class MDEngine {
         return Link(kind: kind == 2 ? .wiki : .url, target: target, range: NSRange(location: Int(start), length: Int(len)))
     }
 
+    /// The footnote at a point in document coordinates: a reference `[^1]` (goes to its
+    /// definition; `text` is the definition, for hover) or a definition's label (goes back to the
+    /// first reference; `text` empty). `position` is UTF-16.
+    public func footnote(at p: CGPoint) -> (position: Int, text: String)? {
+        var jump: UInt32 = 0
+        var ptr: UnsafePointer<UInt8>?
+        var n = 0
+        guard md_footnote_at(raw, Float(p.x), Float(p.y), &jump, &ptr, &n) else { return nil }
+        let text = ptr.map { String(decoding: UnsafeBufferPointer(start: $0, count: n), as: UTF8.self) } ?? ""
+        return (Int(jump), text)
+    }
+
     // MARK: [[…]] resolved by the host
 
     public func nextWikiRequest() -> (UInt32, String)? {
@@ -222,6 +234,17 @@ public final class MDEngine {
         var n = 0
         m.withUTF8 { md_to_html($0.baseAddress, $0.count, &p, &n) }
         return p.map { String(decoding: UnsafeBufferPointer(start: $0, count: n), as: UTF8.self) } ?? ""
+    }
+
+    /// HTML (from the clipboard) as Markdown; nil when plain text is the better paste (nothing
+    /// left, or a code editor's copy).
+    public static func markdown(fromHTML html: String) -> String? {
+        var h = html
+        var p: UnsafePointer<UInt8>?
+        var n = 0
+        let ok = h.withUTF8 { md_html_to_markdown($0.baseAddress, $0.count, &p, &n) }
+        guard ok, let p else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self)
     }
 
     // MARK: Outline

@@ -21,6 +21,7 @@ enum ApiTest {
         _ = NSApplication.shared
         editor()
         staticView()
+        footnotesAndHTML()
         customBlocks()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
@@ -167,6 +168,28 @@ enum ApiTest {
         view.setHighlights([(NSRange(location: 0, length: 6), .systemYellow)])
         view.purgeCaches()
         check(abs(view.height(forWidth: 400) - h2) < 0.5, "purgeCaches, then the same height")
+    }
+
+    private static func footnotesAndHTML() {
+        let view = MarkdownStaticView()
+        view.markdown = "正文[^1]，还有[文档][d]。\n\n[^1]: 脚注内容\n\n[d]: https://e.com/doc\n"
+        let h = view.height(forWidth: 400)
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: h)
+        _ = window(view)
+        let src = view.markdown as NSString
+        // The reference is drawn as a raised "1": its definition's text and where it starts.
+        if let r = view.engine.rangeRects(NSRange(location: src.range(of: "1]").location, length: 1)).first {
+            let note = view.engine.footnote(at: CGPoint(x: r.midX, y: r.midY))
+            check(note?.text == "脚注内容" && note?.position == src.range(of: "脚注内容").location,
+                  "footnote(at:): the definition's text and position (\(String(describing: note)))")
+        } else {
+            check(false, "footnote reference drawn")
+        }
+        if let r = view.engine.rangeRects(src.range(of: "文档")).first {
+            check(view.engine.link(at: CGPoint(x: r.midX, y: r.midY))?.target == "https://e.com/doc", "a reference link opens its definition's address")
+        }
+        check(MDEngine.markdown(fromHTML: "<p>a <b>b</b> <a href=\"https://e.com\">c</a></p>") == "a **b** [c](https://e.com)", "markdown(fromHTML:)")
+        check(MDEngine.markdown(fromHTML: "<div style=\"white-space: pre\">let a = 1</div>") == nil, "a code editor's copy pastes as plain text")
     }
 
     private static func customBlocks() {

@@ -3,7 +3,7 @@
 //! document list).
 
 use crate::layout::Engine;
-use crate::parse::{Inline, InlineKind, R, link_destination, visit_inlines};
+use crate::parse::{Block, BlockKind, Doc, HtmlTag, Inline, InlineKind, R, link_destination, visit_inlines};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkKind {
@@ -23,8 +23,24 @@ pub struct LinkHit {
     pub range: R,
 }
 
+/// Where a link node `[t](dest)`, `[t][label]`, `[t][]` or `[label]` points: the destination's
+/// range in the source (in the definition for a reference). `r` is the node, `t` its text.
+pub fn link_dest(src: &str, doc: &Doc, r: &R, t: &R) -> Option<R> {
+    if r.end == t.end + 1 {
+        return doc.link_def(&src[t.clone()]);
+    }
+    match src.as_bytes().get(t.end + 1) {
+        Some(b'(') => Some(link_destination(src, t.end + 2, r.end - 1)),
+        Some(b'[') => {
+            let label = &src[t.end + 2..r.end - 1];
+            doc.link_def(if label.trim().is_empty() { &src[t.clone()] } else { label })
+        }
+        _ => None,
+    }
+}
+
 /// The outermost link containing source offset `p` (inclusive ends).
-pub fn link_at_offset(text: &str, nodes: &[Inline], p: usize) -> Option<LinkHit> {
+pub fn link_at_offset(text: &str, doc: &Doc, nodes: &[Inline], p: usize) -> Option<LinkHit> {
     for n in nodes {
         if p < n.range.start || p > n.range.end {
             continue;
@@ -32,8 +48,13 @@ pub fn link_at_offset(text: &str, nodes: &[Inline], p: usize) -> Option<LinkHit>
         let r = n.range.clone();
         match &n.kind {
             InlineKind::Link { text: t, .. } => {
-                let dest = link_destination(text, t.end + 2, r.end - 1);
+                let dest = link_dest(text, doc, &r, t)?;
                 return Some(LinkHit { kind: LinkKind::Url, target: text[dest].to_string(), range: r });
+            }
+            InlineKind::Html { tag: HtmlTag::Link, open, .. } => {
+                let href = crate::html_in::scan_tag(text, open.start).and_then(|t| t.attr(text, "href"))?;
+                let target = crate::html_in::decode_entities(text[href].trim());
+                return (!target.is_empty()).then_some(LinkHit { kind: LinkKind::Url, target, range: r });
             }
             InlineKind::AutoLink { url } => {
                 let u = &text[url.clone()];
@@ -50,12 +71,105 @@ pub fn link_at_offset(text: &str, nodes: &[Inline], p: usize) -> Option<LinkHit>
                 let target = crate::wiki::wiki_target(&text[r.clone()]);
                 return Some(LinkHit { kind: LinkKind::Wiki, target: target.to_string(), range: r });
             }
-            InlineKind::Delim { children, .. } => {
-                if let Some(h) = link_at_offset(text, children, p) {
+            InlineKind::Delim { children, .. } | InlineKind::Html { children, .. } => {
+                if let Some(h) = link_at_offset(text, doc, children, p) {
                     return Some(h);
                 }
             }
             _ => {}
+        }
+    }
+    None
+}
+
+/// A footnote under the pointer: where clicking it goes, and what hovering it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FootnoteHit {
+    /// A reference goes to its definition's text; a definition's label back to the first reference.
+    pub jump: usize,
+    /// For a reference: the definition as plain text (hover text). Empty for a definition.
+    pub text: String,
+    /// What was hit, in the source.
+    pub range: R,
+}
+
+/// The footnote reference containing `p`: (its range, its label's range).
+fn footnote_ref_at(nodes: &[Inline], p: usize) -> Option<(R, R)> {
+    for n in nodes {
+        if p < n.range.start || p > n.range.end {
+            continue;
+        }
+        match &n.kind {
+            InlineKind::FootnoteRef { label } => return Some((n.range.clone(), label.clone())),
+            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => {
+                if let Some(h) = footnote_ref_at(children, p) {
+                    return Some(h);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The first reference to footnote `label` in `nodes`.
+fn first_ref(src: &str, nodes: &[Inline], label: &str) -> Option<usize> {
+    nodes.iter().find_map(|n| match &n.kind {
+        InlineKind::FootnoteRef { label: l } if &src[l.clone()] == label => Some(n.range.start),
+        InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => first_ref(src, children, label),
+        _ => None,
+    })
+}
+
+/// The footnote definition whose label (`[^1]: `) contains `p`: (label range, marker range).
+fn definition_marker_at(blocks: &[Block], p: usize) -> Option<(R, R)> {
+    for b in blocks {
+        if p < b.range.start || p > b.range.end {
+            continue;
+        }
+        match &b.kind {
+            BlockKind::Footnote { label, marker, children } => {
+                // The label is drawn as one piece: a click on it lands at either end.
+                if marker.start <= p && p <= marker.end {
+                    return Some((label.clone(), marker.clone()));
+                }
+                return definition_marker_at(children, p);
+            }
+            BlockKind::Quote { children } | BlockKind::Callout { children, .. } => return definition_marker_at(children, p),
+            BlockKind::List { items, .. } => return items.iter().find_map(|it| definition_marker_at(&it.children, p)),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// A footnote definition (its blocks) as plain text, paragraphs on their own lines.
+fn definition_text(src: &str, blocks: &[Block], at: usize) -> Option<String> {
+    for b in blocks {
+        if at < b.range.start || at > b.range.end {
+            continue;
+        }
+        match &b.kind {
+            BlockKind::Footnote { children, .. } if b.range.start == at => {
+                let mut parts = Vec::new();
+                visit_inlines(children, &mut |nodes| {
+                    let mut t = String::new();
+                    crate::outline::plain_text(src, nodes, &mut t);
+                    if !t.trim().is_empty() {
+                        parts.push(t.trim().to_string());
+                    }
+                });
+                let mut text = parts.join("\n");
+                if text.chars().count() > 600 {
+                    text = text.chars().take(600).collect::<String>() + "…";
+                }
+                return Some(text);
+            }
+            BlockKind::Quote { children } | BlockKind::Callout { children, .. } | BlockKind::Footnote { children, .. } => {
+                return definition_text(src, children, at);
+            }
+            BlockKind::List { items, .. } => return items.iter().find_map(|it| definition_text(src, &it.children, at)),
+            _ => return None,
         }
     }
     None
@@ -69,15 +183,43 @@ impl Engine {
         let mut found = None;
         visit_inlines(&self.doc.blocks, &mut |nodes| {
             if found.is_none() {
-                found = link_at_offset(&self.text, nodes, p);
+                found = link_at_offset(&self.text, &self.doc, nodes, p);
             }
         });
         let hit = found?;
-        let on_text = self
-            .range_rects(hit.range.start, hit.range.end, y - 1.0, y + 1.0)
-            .iter()
-            .any(|r| x >= r.0 - 1.0 && x <= r.0 + r.2 + 1.0 && y >= r.1 && y <= r.1 + r.3);
-        on_text.then_some(hit)
+        self.drawn_at(&hit.range, x, y).then_some(hit)
+    }
+
+    /// Whether source range `r` is drawn under document point (x, y).
+    fn drawn_at(&mut self, r: &R, x: f32, y: f32) -> bool {
+        self.range_rects(r.start, r.end, y - 1.0, y + 1.0).iter().any(|q| x >= q.0 - 1.0 && x <= q.0 + q.2 + 1.0 && y >= q.1 && y <= q.1 + q.3)
+    }
+
+    /// The footnote reference or definition label drawn under document point (x, y).
+    pub fn footnote_at(&mut self, x: f32, y: f32) -> Option<FootnoteHit> {
+        let (p, _, _) = self.hit(x, y);
+        let mut found = None;
+        visit_inlines(&self.doc.blocks, &mut |nodes| {
+            if found.is_none() {
+                found = footnote_ref_at(nodes, p);
+            }
+        });
+        let hit = if let Some((range, label)) = found {
+            let (def, content) = self.doc.note(&self.text[label])?;
+            let text = definition_text(&self.text, &self.doc.blocks, def.start).unwrap_or_default();
+            FootnoteHit { jump: content, text, range }
+        } else {
+            let (label, marker) = definition_marker_at(&self.doc.blocks, p)?;
+            let label = &self.text[label];
+            let mut jump = None;
+            visit_inlines(&self.doc.blocks, &mut |nodes| {
+                if jump.is_none() {
+                    jump = first_ref(&self.text, nodes, label);
+                }
+            });
+            FootnoteHit { jump: jump?, text: String::new(), range: marker }
+        };
+        self.drawn_at(&hit.range, x, y).then_some(hit)
     }
 }
 
@@ -114,5 +256,59 @@ mod tests {
         // Far to the right of the line's end is not on the link.
         let (_, y) = point_of(&mut e, "alias");
         assert_eq!(e.link_at(630.0, y), None);
+    }
+
+    #[test]
+    fn reference_and_html_links() {
+        let src = "a [docs][d] b [d] c <a href=\"https://h.org/?a=1&amp;b=2\">html</a>\n\n[d]: https://e.com/d\n";
+        let mut e = engine(src);
+        let (x, y) = point_of(&mut e, "docs");
+        assert_eq!(e.link_at(x, y).map(|h| h.target), Some("https://e.com/d".into()));
+        let at = src.find("[d] c").unwrap() + 1;
+        let r = e.range_rects(at, at + 1, 0.0, 1e6)[0];
+        let (x, y) = (r.0 + r.2 / 2.0, r.1 + r.3 / 2.0);
+        assert_eq!(e.link_at(x, y).map(|h| h.target), Some("https://e.com/d".into()));
+        let (x, y) = point_of(&mut e, "html<");
+        assert_eq!(e.link_at(x, y).map(|h| h.target), Some("https://h.org/?a=1&b=2".into()));
+    }
+
+    #[test]
+    fn footnotes_jump_both_ways() {
+        let src = "text[^n] more\n\n[^n]: the **note**\n    second line\n";
+        let mut e = engine(src);
+        let def = src.find("[^n]:").unwrap();
+        // The reference (drawn as a raised "n"): to the definition's text, hover text = the note.
+        let (x, y) = point_of(&mut e, "n]");
+        let hit = e.footnote_at(x, y).expect("reference");
+        assert_eq!(hit.jump, def + "[^n]: ".len());
+        assert_eq!(hit.text, "the note second line");
+        // The definition's label: back to the reference.
+        let (x, y) = point_of(&mut e, "[^n]: ");
+        let hit = e.footnote_at(x, y).expect("label");
+        assert_eq!((hit.jump, hit.text.as_str()), (src.find("[^n]").unwrap(), ""));
+        // Plain text is neither.
+        let (x, y) = point_of(&mut e, "more");
+        assert!(e.footnote_at(x, y).is_none());
+    }
+
+    #[test]
+    fn read_only_views_hide_definitions_and_empty_html() {
+        let height = |src: &str| {
+            let mut e = Engine::new(false, 15.0);
+            e.set_text(src.into());
+            e.layout(640.0)
+        };
+        // One gap where a hidden block was, not two.
+        assert_eq!(height("a\n\n<!-- note -->\n\nb"), height("a\n\nb"));
+        assert_eq!(height("a\n\n</details>\n\nb"), height("a\n\nb"));
+        assert_eq!(height("a\n\n[x]: https://e.com\n[y]: https://f.com\n\nb"), height("a\n\nb"));
+        // HTML right after a paragraph keeps the gap below it.
+        assert_eq!(height("a\n<!-- note -->\n\nb"), height("a\n\nb"));
+        // While editing they are shown (muted source), so the caret can reach them.
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.set_text("a\n\n<!-- note -->\n\nb".into());
+        let editing = e.layout(640.0);
+        assert!(editing > height("a\n\nb") + 10.0);
     }
 }

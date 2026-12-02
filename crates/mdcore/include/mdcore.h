@@ -194,6 +194,10 @@ void md_image_reset(MdEngine *e);
 enum { MD_LINK_URL = 1, MD_LINK_WIKI = 2 };
 bool md_link_at(MdEngine *e, float x, float y, uint32_t *kind, const uint8_t **target, size_t *target_len,
                 uint32_t *start, uint32_t *len);
+// Footnotes: the reference [^1] or definition label drawn at a document point. jump: UTF-16 position
+// to go to (a reference's definition text, a label's first reference); text: for a reference the
+// definition as plain text (hover text), empty for a label.
+bool md_footnote_at(MdEngine *e, float x, float y, uint32_t *jump, const uint8_t **text, size_t *text_len);
 
 // Outline. md_outline collects the headings and returns how many; md_outline_item reads one
 // (level 1-6, text with markers removed, UTF-16 position of its line) until the next md_outline.
@@ -269,6 +273,10 @@ void md_theme_reset(MdEngine *e);
 // front matter is left out; starts with <meta charset="utf-8">. No engine needed; the result stays
 // valid until the next call on this thread.
 void md_to_html(const uint8_t *utf8, size_t len, const uint8_t **out, size_t *out_len);
+// HTML -> Markdown (pasting from a web page, Word, Pages, Google Docs). False when plain text is the
+// better paste (nothing left, or a code editor's copy). No engine needed; valid until the next call
+// on this thread.
+bool md_html_to_markdown(const uint8_t *utf8, size_t len, const uint8_t **out, size_t *out_len);
 
 // Host edits: replace a UTF-16 range with text as one undo step (caret after it); a custom block's view
 // writes its source back (body lines, no fences; container prefixes kept). Nothing in a read-only engine.

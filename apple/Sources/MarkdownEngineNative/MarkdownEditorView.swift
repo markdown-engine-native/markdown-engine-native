@@ -667,6 +667,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         let p = convert(event.locationInWindow, from: nil)
         // Typora: ⌘-click opens a link; a plain click puts the caret in it to edit. Read-only: a plain click opens it.
         let opens = event.modifierFlags.contains(.command) || (!engine.isEditable && !event.modifierFlags.contains(.shift))
+        if opens, event.clickCount == 1, let note = engine.footnote(at: p) {
+            scrollTo(position: note.position)
+            return
+        }
         if opens, event.clickCount == 1, let link = engine.link(at: p) {
             MarkdownEditorView.open(link, handler: onLinkClick)
             return
@@ -713,12 +717,14 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     private func updatePointer(at p: CGPoint, flags: NSEvent.ModifierFlags) {
         guard bounds.contains(p) else { return }
         let link = engine.link(at: p)
-        if flags.contains(.command) || !engine.isEditable, link != nil {
+        let note = link == nil ? engine.footnote(at: p) : nil
+        if flags.contains(.command) || !engine.isEditable, link != nil || note != nil {
             NSCursor.pointingHand.set()
         } else {
             NSCursor.iBeam.set()
         }
-        let tip = link.flatMap { $0.kind == .wiki ? engine.wikiTooltip($0.target) : nil }
+        // Hover text: a [[…]] the host described, or a footnote's definition.
+        let tip = link.flatMap { $0.kind == .wiki ? engine.wikiTooltip($0.target) : nil } ?? note.flatMap { $0.text.isEmpty ? nil : $0.text }
         if toolTip != tip { toolTip = tip }
     }
 

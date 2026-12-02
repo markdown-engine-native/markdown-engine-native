@@ -1,7 +1,7 @@
 //! Headings of the document (table of contents, `#heading` links) and where things are on screen.
 
 use crate::layout::Engine;
-use crate::parse::{Block, BlockKind, Inline, InlineKind, R};
+use crate::parse::{Block, BlockKind, HtmlTag, Inline, InlineKind, R};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Heading {
@@ -24,6 +24,9 @@ pub fn plain_text(src: &str, nodes: &[Inline], out: &mut String) {
             InlineKind::Wiki { display } => out.push_str(&src[display.clone()]),
             InlineKind::Image { alt, .. } => out.push_str(&src[alt.clone()]),
             InlineKind::AutoLink { url } => out.push_str(&src[url.clone()]),
+            InlineKind::FootnoteRef { .. } | InlineKind::Comment => {}
+            InlineKind::Html { tag: HtmlTag::Br, .. } => out.push(' '),
+            InlineKind::Html { children, .. } => plain_text(src, children, out),
         }
     }
 }

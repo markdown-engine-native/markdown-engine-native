@@ -2,12 +2,12 @@
 //! Numbers, Excel and Word paste a real table. Formulas keep their TeX source; front matter is
 //! left out.
 
-use crate::parse::{Align, Block, BlockKind, DelimKind, Inline, InlineKind, parse_document};
+use crate::parse::{Align, Block, BlockKind, DelimKind, Doc, Inline, InlineKind, parse_document};
 
 pub fn to_html(src: &str) -> String {
     let doc = parse_document(src);
     let mut out = String::from("<meta charset=\"utf-8\">");
-    blocks(src, &doc.blocks, &mut out, false);
+    blocks(src, &doc, &doc.blocks, &mut out, false);
     out
 }
 
@@ -23,26 +23,26 @@ fn esc(s: &str, out: &mut String) {
     }
 }
 
-fn blocks(src: &str, bs: &[Block], out: &mut String, tight: bool) {
+fn blocks(src: &str, doc: &Doc, bs: &[Block], out: &mut String, tight: bool) {
     for b in bs {
-        block(src, b, out, tight);
+        block(src, doc, b, out, tight);
     }
 }
 
-fn block(src: &str, b: &Block, out: &mut String, tight: bool) {
+fn block(src: &str, doc: &Doc, b: &Block, out: &mut String, tight: bool) {
     match &b.kind {
         BlockKind::Paragraph(i) => {
             if !tight {
                 out.push_str("<p>");
             }
-            inlines(src, &i.nodes, out);
+            inlines(src, doc, &i.nodes, out);
             if !tight {
                 out.push_str("</p>");
             }
         }
         BlockKind::Heading { level, content, .. } => {
             out.push_str(&format!("<h{level}>"));
-            inlines(src, &content.nodes, out);
+            inlines(src, doc, &content.nodes, out);
             out.push_str(&format!("</h{level}>"));
         }
         BlockKind::Code { lang, body, .. } => {
@@ -63,10 +63,23 @@ fn block(src: &str, b: &Block, out: &mut String, tight: bool) {
             out.push_str("$$</p>");
         }
         BlockKind::Rule { .. } => out.push_str("<hr>"),
-        BlockKind::FrontMatter { .. } | BlockKind::Blank { .. } => {}
+        BlockKind::FrontMatter { .. } | BlockKind::Blank { .. } | BlockKind::LinkDef { .. } => {}
+        BlockKind::Html { lines, .. } => {
+            for l in lines {
+                out.push_str(&src[l.clone()]);
+                out.push('\n');
+            }
+        }
+        BlockKind::Footnote { label, children, .. } => {
+            out.push_str("<div class=\"footnote\"><sup>");
+            esc(&src[label.clone()], out);
+            out.push_str("</sup> ");
+            blocks(src, doc, children, out, true);
+            out.push_str("</div>");
+        }
         BlockKind::Quote { children } => {
             out.push_str("<blockquote>");
-            blocks(src, children, out, false);
+            blocks(src, doc, children, out, false);
             out.push_str("</blockquote>");
         }
         BlockKind::Callout { kind, title, children, .. } => {
@@ -76,10 +89,10 @@ fn block(src: &str, b: &Block, out: &mut String, tight: bool) {
             if title.nodes.is_empty() {
                 esc(kind, out);
             } else {
-                inlines(src, &title.nodes, out);
+                inlines(src, doc, &title.nodes, out);
             }
             out.push_str("</strong></p>");
-            blocks(src, children, out, false);
+            blocks(src, doc, children, out, false);
             out.push_str("</blockquote>");
         }
         BlockKind::List { ordered, start, items } => {
@@ -99,7 +112,7 @@ fn block(src: &str, b: &Block, out: &mut String, tight: bool) {
                 }
                 // A single paragraph stays inline (tight list).
                 let single = it.children.iter().filter(|c| !matches!(c.kind, BlockKind::Blank { .. })).count() <= 1;
-                blocks(src, &it.children, out, single);
+                blocks(src, doc, &it.children, out, single);
                 out.push_str("</li>");
             }
             out.push_str(if *ordered { "</ol>" } else { "</ul>" });
@@ -122,7 +135,7 @@ fn block(src: &str, b: &Block, out: &mut String, tight: bool) {
                         _ => "",
                     };
                     out.push_str(&format!("<{tag}{align}>"));
-                    inlines(src, &cell.inlines.nodes, out);
+                    inlines(src, doc, &cell.inlines.nodes, out);
                     out.push_str(&format!("</{tag}>"));
                 }
                 out.push_str("</tr>");
@@ -138,7 +151,7 @@ fn block(src: &str, b: &Block, out: &mut String, tight: bool) {
     }
 }
 
-fn inlines(src: &str, nodes: &[Inline], out: &mut String) {
+fn inlines(src: &str, doc: &Doc, nodes: &[Inline], out: &mut String) {
     for n in nodes {
         let r = n.range.clone();
         match &n.kind {
@@ -164,17 +177,31 @@ fn inlines(src: &str, nodes: &[Inline], out: &mut String) {
                     DelimKind::Highlight => ("<mark>", "</mark>"),
                 };
                 out.push_str(open);
-                inlines(src, children, out);
+                inlines(src, doc, children, out);
                 out.push_str(close);
             }
             InlineKind::Link { text, children } => {
-                let dest = crate::parse::link_destination(src, text.end + 2, r.end - 1);
+                let dest = crate::links::link_dest(src, doc, &r, text).unwrap_or(0..0);
                 out.push_str("<a href=\"");
                 esc(&src[dest], out);
                 out.push_str("\">");
-                inlines(src, children, out);
+                inlines(src, doc, children, out);
                 out.push_str("</a>");
             }
+            InlineKind::FootnoteRef { label } => {
+                out.push_str("<sup>");
+                esc(&src[label.clone()], out);
+                out.push_str("</sup>");
+            }
+            // The document's own HTML, as written.
+            InlineKind::Html { open, close, children, .. } => {
+                out.push_str(&src[open.clone()]);
+                inlines(src, doc, children, out);
+                if let Some(c) = close {
+                    out.push_str(&src[c.clone()]);
+                }
+            }
+            InlineKind::Comment => {}
             InlineKind::AutoLink { url } => {
                 let u = &src[url.clone()];
                 let href = if u.len() > 4 && u[..4].eq_ignore_ascii_case("www.") {

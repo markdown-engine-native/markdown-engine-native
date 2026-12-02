@@ -110,7 +110,7 @@ fn prose_nodes(nodes: &[Inline], out: &mut Vec<Range<usize>>) {
     for n in nodes {
         match &n.kind {
             InlineKind::Text => out.push(n.range.clone()),
-            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } => prose_nodes(children, out),
+            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => prose_nodes(children, out),
             _ => {}
         }
     }
@@ -119,7 +119,7 @@ fn prose_nodes(nodes: &[Inline], out: &mut Vec<Range<usize>>) {
 fn prose_block(b: &Block, out: &mut Vec<Range<usize>>) {
     match &b.kind {
         BlockKind::Paragraph(i) | BlockKind::Heading { content: i, .. } => prose_nodes(&i.nodes, out),
-        BlockKind::Quote { children } => children.iter().for_each(|c| prose_block(c, out)),
+        BlockKind::Quote { children } | BlockKind::Footnote { children, .. } => children.iter().for_each(|c| prose_block(c, out)),
         BlockKind::Callout { title, children, .. } => {
             prose_nodes(&title.nodes, out);
             children.iter().for_each(|c| prose_block(c, out));
@@ -273,7 +273,7 @@ fn find_code_line(blocks: &[Block], p: usize) -> Option<Range<usize>> {
             BlockKind::Code { body, .. } | BlockKind::FrontMatter { body, .. } => {
                 return body.iter().find(|l| l.start <= p && p <= l.end).cloned();
             }
-            BlockKind::Quote { children } | BlockKind::Callout { children, .. } => return find_code_line(children, p),
+            BlockKind::Quote { children } | BlockKind::Callout { children, .. } | BlockKind::Footnote { children, .. } => return find_code_line(children, p),
             BlockKind::List { items, .. } => {
                 for it in items {
                     if let Some(r) = find_code_line(&it.children, p) {
@@ -707,7 +707,7 @@ impl Engine {
             for b in blocks {
                 match &b.kind {
                     BlockKind::Code { open, close, .. } if open.end == le && open.start >= ls => return Some(close.is_none()),
-                    BlockKind::Quote { children } | BlockKind::Callout { children, .. } => {
+                    BlockKind::Quote { children } | BlockKind::Callout { children, .. } | BlockKind::Footnote { children, .. } => {
                         if let Some(r) = walk(children, ls, le) {
                             return Some(r);
                         }
@@ -1442,7 +1442,7 @@ impl Engine {
                 }
                 match &b.kind {
                     BlockKind::Code { open, body, .. } => return Some((open.clone(), body.clone())),
-                    BlockKind::Quote { children } | BlockKind::Callout { children, .. } => return find(children, p),
+                    BlockKind::Quote { children } | BlockKind::Callout { children, .. } | BlockKind::Footnote { children, .. } => return find(children, p),
                     BlockKind::List { items, .. } => return items.iter().find_map(|it| find(&it.children, p)),
                     _ => return None,
                 }

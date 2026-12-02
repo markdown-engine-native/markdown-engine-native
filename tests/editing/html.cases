@@ -1,0 +1,85 @@
+# HTML：行内的 `<u>` `<b>` `<br>` `<img>` `<span style="color">` 等，标签像标记一样，光标碰到才显示；
+# 整段 HTML（`<div>`、`<details>`、`<table>`、注释）光标进去显示源码，否则显示效果。
+
+=== 右移进入行内 HTML：碰到就显示标签，逐字经过
+before:
+‸a<b>粗</b>c
+keys: <Right><Right>
+after:
+a<‸b>粗</b>c
+
+=== 逐字输入 <u>…</u>：打完结束标签变成下划线
+options: auto_pair=off
+before:
+‸
+keys: \<u>x\</u>
+after:
+<u>x</u>‸
+
+=== 行内 <br> 后面退格：删掉 >，变回文字
+before:
+a<br>‸b
+keys: <BS>
+after:
+a<br‸b
+
+=== 表格里的 <br>：Tab 到下一格不受影响（选中下一格的内容）
+before:
+| a | b |
+|---|---|
+| 1<br>2‸ | x |
+keys: <Tab>
+after:
+| a | b |
+|---|---|
+| 1<br>2 | ⟦x⟧ |
+
+=== 行内 <img>：碰到显示源码，退格删一个字符
+options: images=200x100
+before:
+a <img src="x.png">‸
+keys: <BS>
+after:
+a <img src="x.png"‸
+
+=== 行内注释：光标在旁边时显示，退格删一个字符
+before:
+a<!-- c -->‸b
+keys: <BS>
+after:
+a<!-- c --‸b
+
+=== 整段 HTML 里打字：源码照常编辑
+before:
+<div>x‸</div>
+keys: y
+after:
+<div>xy‸</div>
+
+=== 整段 HTML 里回车：拆成两行，仍是一段 HTML
+before:
+<div>x‸</div>
+keys: <Enter>
+after:
+<div>x
+‸</div>
+
+=== 从上一段下移进整段 HTML：光标进去，显示源码
+before:
+a‸
+
+<details>
+<summary>S</summary>
+keys: <Down>
+after:
+a
+
+‸<details>
+<summary>S</summary>
+
+=== 整段注释里退格
+before:
+<!-- 说明‸ -->
+keys: <BS>
+after:
+<!-- 说‸ -->

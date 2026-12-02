@@ -180,6 +180,12 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     public override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
         let p = convert(event.locationInWindow, from: nil)
+        if event.clickCount == 1, !event.modifierFlags.contains(.shift), let note = engine.footnote(at: p) {
+            // To the definition (or back to the reference), in whatever scroll view holds this view.
+            let y = engine.y(of: note.position)
+            scrollToVisible(NSRect(x: 0, y: max(0, y - 24), width: 1, height: 96))
+            return
+        }
         if event.clickCount == 1, !event.modifierFlags.contains(.shift), let link = engine.link(at: p) {
             MarkdownEditorView.open(link, handler: onLinkClick)
             return
@@ -222,8 +228,9 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     private func updatePointer(_ p: CGPoint) {
         guard bounds.contains(p) else { return }
         let link = engine.link(at: p)
-        (link != nil ? NSCursor.pointingHand : NSCursor.iBeam).set()
-        let tip = link.flatMap { $0.kind == .wiki ? engine.wikiTooltip($0.target) : nil }
+        let note = link == nil ? engine.footnote(at: p) : nil
+        (link != nil || note != nil ? NSCursor.pointingHand : NSCursor.iBeam).set()
+        let tip = link.flatMap { $0.kind == .wiki ? engine.wikiTooltip($0.target) : nil } ?? note.flatMap { $0.text.isEmpty ? nil : $0.text }
         if toolTip != tip { toolTip = tip }
     }
 

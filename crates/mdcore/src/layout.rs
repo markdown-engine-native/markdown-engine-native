@@ -29,7 +29,7 @@ use crate::fonts::{FontRegistry, MathFonts};
 use crate::image::{ImageState, ImageStore, display_size, placeholder_label};
 use crate::math::{MathBox, typeset};
 use crate::paint::{GlyphPos, Item, PaintBuffer, PathOp};
-use crate::parse::{Align, Block, BlockKind, Cell, DelimKind, Doc, Inline, InlineKind, Inlines, ListItem, R, Row, parse_document};
+use crate::parse::{Align, Block, BlockKind, Cell, DelimKind, Doc, HtmlTag, Inline, InlineKind, Inlines, ListItem, R, Row, parse_document};
 use crate::theme::{Theme, with_alpha};
 
 /// Brush carried through parley: text colour + background (inline code, highlight).
@@ -180,6 +180,8 @@ struct SpanState {
     /// 0 = inherit the paragraph colour
     color: u32,
     bg: u32,
+    /// 1 = superscript, -1 = subscript (smaller, raised / lowered).
+    sup: i8,
 }
 
 /// Which source positions show their markers: those of constructs containing the caret.
@@ -536,11 +538,11 @@ impl Engine {
         let mut live = HashSet::with_capacity(n);
         for (k, b) in blocks.iter().enumerate() {
             let blank = matches!(b.kind, BlockKind::Blank { .. });
-            if k > 0 && !blank && !matches!(blocks[k - 1].kind, BlockKind::Blank { .. }) {
-                y += self.gap_before(b);
+            if k > 0 && !blank && !matches!(blocks[k - 1].kind, BlockKind::Blank { .. }) && !self.hidden(&text, b) {
+                y += if both_link_defs(&blocks[k - 1], b) { base * 0.15 } else { self.gap_before(b) };
             }
             let laid = if let BlockKind::Blank { lines, sep } = &b.kind {
-                let gap = if k + 1 < n { self.gap_before(&blocks[k + 1]) } else { 0.0 };
+                let gap = if k + 1 < n && !self.gap_taken(&text, &blocks, k) { self.gap_before(&blocks[k + 1]) } else { 0.0 };
                 Arc::new(blank_block(lines, b.range.start, !sep, gap, line_h, content_w))
             } else {
                 let key = {
@@ -550,6 +552,12 @@ impl Engine {
                     self.theme_version.hash(&mut h);
                     self.customs.version.hash(&mut h);
                     reveal_sig(&text, b, rv, self.properties_collapsed).hash(&mut h);
+                    // Read-only views hide link definitions and empty HTML.
+                    self.editable.hash(&mut h);
+                    // `[x]` / `[^x]` are references only while something defines them.
+                    if text[b.range.clone()].contains('[') {
+                        self.doc.refs_sig.hash(&mut h);
+                    }
                     if matches!(b.kind, BlockKind::FrontMatter { .. }) {
                         (self.properties_collapsed, self.editable, &self.properties_label).hash(&mut h);
                     }
@@ -696,6 +704,27 @@ impl Engine {
         self.stats.paint_ms = ms(t0);
     }
 
+    /// Blocks a read-only view does not show (no height, no gap): link reference definitions and
+    /// HTML that shows nothing (a comment, a lone `</details>`).
+    fn hidden(&self, src: &str, b: &Block) -> bool {
+        !self.editable
+            && match &b.kind {
+                BlockKind::LinkDef { .. } => true,
+                BlockKind::Html { lines, .. } => crate::html_in::html_block_markdown(&joined_lines(src, lines)).trim().is_empty(),
+                _ => false,
+            }
+    }
+
+    /// Whether the blank lines at `k` follow hidden blocks that already have a gap before them
+    /// (or open the container): then they add none, so hiding leaves one gap, not two.
+    fn gap_taken(&self, src: &str, blocks: &[Block], k: usize) -> bool {
+        let mut j = k;
+        while j > 0 && self.hidden(src, &blocks[j - 1]) {
+            j -= 1;
+        }
+        j < k && (j == 0 || matches!(blocks[j - 1].kind, BlockKind::Blank { .. }))
+    }
+
     fn gap_before(&self, b: &Block) -> f32 {
         let base = self.theme.base_size;
         match b.kind {
@@ -725,13 +754,13 @@ impl Engine {
         for (k, b) in blocks.iter().enumerate() {
             let blank = matches!(b.kind, BlockKind::Blank { .. });
             let prev_blank = k > 0 && matches!(blocks[k - 1].kind, BlockKind::Blank { .. });
-            if k > 0 && !blank && !prev_blank {
-                cy += self.gap_before(b) * 0.8;
+            if k > 0 && !blank && !prev_blank && !self.hidden(src, b) {
+                cy += if both_link_defs(&blocks[k - 1], b) { base * 0.15 } else { self.gap_before(b) * 0.8 };
             }
             let (h, fb) = if let BlockKind::Blank { lines, sep } = &b.kind {
                 // Empty lines inside a quote / list item (e.g. a new empty line after Enter, or an
                 // item whose first line is empty): each is a line the caret can sit on.
-                let gap = if k + 1 < n { self.gap_before(&blocks[k + 1]) * 0.8 } else { 0.0 };
+                let gap = if k + 1 < n && !self.gap_taken(src, blocks, k) { self.gap_before(&blocks[k + 1]) * 0.8 } else { 0.0 };
                 let lb = blank_block(lines, lx.base, !sep, gap, base * 1.65, w);
                 let fb = lb.targets.first().map(|t| cy + t.y + base * 1.2);
                 for t in lb.targets {
@@ -878,7 +907,91 @@ impl Engine {
             BlockKind::List { ordered, start, items } => self.list(src, *ordered, *start, items, x, y, w, ctx, lx),
             BlockKind::Table { aligns, rows } => self.table(src, aligns, rows, x, y, w, ctx, lx),
             BlockKind::Blank { .. } => (0.0, None),
+            BlockKind::Footnote { label, marker, children } => self.footnote(src, b, label, marker, children, x, y, w, ctx, lx),
+            BlockKind::LinkDef { .. } => {
+                if !self.editable {
+                    return (0.0, None);
+                }
+                // While editing: the source, small and muted (it is not part of the text read).
+                let st = ParaStyle { size: base * 0.85, color: self.theme.muted, bold: false, mono: false, line_height: 1.5, align: Align::None };
+                let mut f = Flat::new(w);
+                f.src(src, b.range.clone(), SpanState::default());
+                let r = self.place(f, &st, w, x, y, lx, true);
+                (r.height, Some(y + r.first_baseline))
+            }
+            BlockKind::Html { lines, .. } => self.html_block(src, b, lines, x, y, w, ctx, lx),
         }
+    }
+
+    /// `[^1]: text`: the definition in place, muted, its first line starting with the label
+    /// raised (the source `[^1]: ` while the caret is in it).
+    #[allow(clippy::too_many_arguments)]
+    fn footnote(&mut self, src: &str, b: &Block, label: &R, marker: &R, children: &[Block], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let rv = lx.rv;
+        let inner = Ctx { color: self.theme.muted, depth: ctx.depth };
+        let st = self.body(inner);
+        let mut f = Flat::new(w);
+        if rv.marks(&b.range) {
+            f.src(src, marker.clone(), self.marker_span());
+        } else {
+            let tag = SpanState { color: self.theme.link, sup: 1, ..SpanState::default() };
+            f.atomic(&format!("{} ", &src[label.clone()]), marker.clone(), tag);
+        }
+        let rest = match children.first() {
+            Some(Block { kind: BlockKind::Paragraph(inl), .. }) => {
+                self.flatten(src, &inl.nodes, &st, SpanState::default(), rv, &mut f);
+                &children[1..]
+            }
+            _ => children,
+        };
+        let r = self.place(f, &st, w, x, y, lx, true);
+        let mut h = r.height;
+        if !rest.is_empty() {
+            h += base * 0.3;
+            let (ch, _) = self.layout_blocks(src, rest, x, y + h, w, inner, lx);
+            h += ch;
+        }
+        (h, Some(y + r.first_baseline))
+    }
+
+    /// An HTML block: its source with the caret in it; otherwise what it shows, laid out from its
+    /// Markdown equivalent (a click on it puts the caret in the source). HTML that shows nothing
+    /// (a comment, a lone closing tag) is its source, muted, while editing, and nothing otherwise.
+    #[allow(clippy::too_many_arguments)]
+    fn html_block(&mut self, src: &str, b: &Block, lines: &[R], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        if lx.rv.at(&b.range) {
+            let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
+            let ls: Vec<(R, bool)> = lines.iter().map(|l| (l.clone(), false)).collect();
+            return self.source_box(src, &ls, "html", lines[0].start, &st, base * 0.9, x, y, w, lx);
+        }
+        let md = crate::html_in::html_block_markdown(&joined_lines(src, lines));
+        if md.trim().is_empty() {
+            if !self.editable {
+                return (0.0, None);
+            }
+            let st = ParaStyle { size: base * 0.85, color: self.theme.muted, bold: false, mono: true, line_height: 1.5, align: Align::None };
+            let mut f = Flat::new(w);
+            for (k, l) in lines.iter().enumerate() {
+                if k > 0 {
+                    f.atomic("\n", lines[k - 1].end..l.start, SpanState::default());
+                }
+                f.src(src, l.clone(), SpanState::default());
+            }
+            f.placeholder(b.range.start);
+            let r = self.place(f, &st, w, x, y, lx, true);
+            return (r.height, Some(y + r.first_baseline));
+        }
+        let doc = parse_document(&md);
+        let mut sub = Lx { frames: Vec::new(), items: Vec::new(), places: Vec::new(), targets: Vec::new(), paras: Vec::new(), base: 0, rv: Reveal { caret: None, markers: lx.rv.markers } };
+        let (h, fb) = self.layout_blocks(&md, &doc.blocks, x, y, w, ctx, &mut sub);
+        let h = h.max(base);
+        lx.items.extend(sub.items);
+        lx.paras.extend(sub.paras);
+        let at = lx.rel(&(b.range.start..b.range.start));
+        lx.targets.push(Target { src: at, x, y, w, h, kind: TargetKind::Line });
+        (h, fb)
     }
 
     fn error_box(&mut self, tex: &str, msg: &str, x: f32, y: f32, w: f32, lx: &mut Lx) -> (f32, Option<f32>) {
@@ -1391,9 +1504,26 @@ impl Engine {
             let r = n.range.clone();
             match &n.kind {
                 InlineKind::Image { alt, src: dest, size } => {
-                    let breaks = |n: Option<&Inline>| n.is_none_or(|n| matches!(n.kind, InlineKind::SoftBreak | InlineKind::HardBreak));
-                    let alone = breaks(k.checked_sub(1).map(|j| &nodes[j])) && breaks(nodes.get(k + 1));
-                    self.image(src, r, alt.clone(), dest.clone(), *size, alone, span, rv, f);
+                    self.image(src, r, alt.clone(), dest.clone(), *size, alone_on_line(nodes, k), span, rv, f);
+                }
+                InlineKind::FootnoteRef { label } => {
+                    let note = SpanState { color: self.theme.link, ..span };
+                    if rv.marks(&r) {
+                        f.src(src, r.start..label.start, marker);
+                        f.src(src, label.clone(), note);
+                        f.src(src, label.end..r.end, marker);
+                    } else {
+                        f.src(src, label.clone(), SpanState { sup: 1, ..note });
+                    }
+                }
+                InlineKind::Comment => {
+                    if rv.marks(&r) {
+                        f.src(src, r, marker);
+                    }
+                }
+                InlineKind::Html { tag, open, close, children } => {
+                    let alone = alone_on_line(nodes, k);
+                    self.inline_html(src, r, *tag, open, close.as_ref(), children, alone, st, span, rv, f);
                 }
                 InlineKind::Text => f.src(src, r, span),
                 InlineKind::Escape => {
@@ -1496,6 +1626,63 @@ impl Engine {
         }
     }
 
+    /// An inline HTML element: `<br>` a line break, `<img>` a picture, the others their style
+    /// (tags hidden like markers).
+    #[allow(clippy::too_many_arguments)]
+    fn inline_html(&mut self, src: &str, r: R, tag: HtmlTag, open: &R, close: Option<&R>, children: &[Inline], alone: bool, st: &ParaStyle, span: SpanState, rv: Reveal, f: &mut Flat) {
+        let marker = SpanState { color: self.theme.marker, ..span };
+        let scan = || crate::html_in::scan_tag(src, open.start);
+        let inner = match tag {
+            HtmlTag::Br => {
+                if rv.marks(&r) {
+                    f.src(src, r.clone(), marker);
+                    f.atomic("\n", r.end..r.end, span);
+                } else {
+                    f.atomic("\n", r, span);
+                }
+                return;
+            }
+            HtmlTag::Img => {
+                let Some(t) = scan() else { return f.src(src, r, span) };
+                let Some(dest) = t.attr(src, "src").filter(|d| !src[d.clone()].trim().is_empty()) else { return f.src(src, r, marker) };
+                let alt = t.attr(src, "alt").unwrap_or(r.end..r.end);
+                let px = |name: &str| t.attr(src, name).and_then(|v| src[v].trim().trim_end_matches("px").parse::<u32>().ok()).unwrap_or(0);
+                let size = (px("width"), px("height"));
+                return self.image(src, r, alt, dest, size, alone, span, rv, f);
+            }
+            HtmlTag::Bold => SpanState { bold: true, ..span },
+            HtmlTag::Italic => SpanState { italic: true, ..span },
+            HtmlTag::Underline => SpanState { underline: true, ..span },
+            HtmlTag::Strike => SpanState { strike: true, ..span },
+            HtmlTag::Mark => SpanState { bg: self.theme.highlight_bg, ..span },
+            HtmlTag::Code | HtmlTag::Kbd => SpanState { mono: true, bg: self.theme.code_bg, ..span },
+            HtmlTag::Sup => SpanState { sup: 1, ..span },
+            HtmlTag::Sub => SpanState { sup: -1, ..span },
+            HtmlTag::Small => span,
+            HtmlTag::Link => SpanState { color: self.theme.link, underline: true, ..span },
+            HtmlTag::Span => {
+                let color = scan().and_then(|t| {
+                    let from_style = t.attr(src, "style").and_then(|v| {
+                        src[v].split(';').find_map(|d| d.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("color")).map(|(_, c)| c.trim().to_string()))
+                    });
+                    from_style.or_else(|| t.attr(src, "color").map(|v| src[v].to_string()))
+                });
+                match color.and_then(|c| crate::html_in::css_color(&c)) {
+                    Some(c) => SpanState { color: c, ..span },
+                    None => span,
+                }
+            }
+        };
+        let close = close.cloned().unwrap_or(r.end..r.end);
+        if rv.marks(&r) {
+            f.src(src, open.clone(), marker);
+            self.flatten(src, children, st, inner, rv, f);
+            f.src(src, close, marker);
+        } else {
+            self.flatten(src, children, st, inner, rv, f);
+        }
+    }
+
     /// An image: the picture as an inline box (bottom on the baseline), or while it is not loaded
     /// / cannot be, a placeholder with its alternative text. With the caret in it the source is
     /// shown too, and for an image alone on its line the picture goes on the line below the source
@@ -1592,6 +1779,12 @@ impl Engine {
                 b.push(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(mono))), r.clone());
                 b.push(StyleProperty::FontSize(st.size * 0.88), r.clone());
                 b.push(optical_size(st.size * 0.88), r.clone());
+            }
+            if s.sup != 0 {
+                let size = if s.mono && !st.mono { st.size * 0.88 } else { st.size } * 0.75;
+                b.push(StyleProperty::FontSize(size), r.clone());
+                b.push(optical_size(size), r.clone());
+                b.push(StyleProperty::VerticalAlign(if s.sup > 0 { VerticalAlign::SUPER } else { VerticalAlign::SUB }), r.clone());
             }
             if s.strike {
                 b.push(StyleProperty::Strikethrough(true), r.clone());
@@ -1904,6 +2097,24 @@ impl Engine {
     }
 }
 
+/// Link definitions one after another read as one group: no paragraph gap between them.
+fn both_link_defs(a: &Block, b: &Block) -> bool {
+    matches!(a.kind, BlockKind::LinkDef { .. }) && matches!(b.kind, BlockKind::LinkDef { .. })
+}
+
+/// Whether inline node `k` has a line break (or nothing) on both sides.
+fn alone_on_line(nodes: &[Inline], k: usize) -> bool {
+    let breaks = |n: Option<&Inline>| {
+        n.is_none_or(|n| matches!(n.kind, InlineKind::SoftBreak | InlineKind::HardBreak | InlineKind::Html { tag: HtmlTag::Br, .. }))
+    };
+    breaks(k.checked_sub(1).map(|j| &nodes[j])) && breaks(nodes.get(k + 1))
+}
+
+/// Source lines joined with `\n`.
+fn joined_lines(src: &str, lines: &[R]) -> String {
+    lines.iter().map(|l| &src[l.clone()]).collect::<Vec<_>>().join("\n")
+}
+
 fn break_entry(e: &mut ParaEntry, w: f32, align: Align) {
     if e.broken == Some((w.to_bits(), align)) {
         return;
@@ -2117,7 +2328,7 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
                 continue;
             }
             let shows = match &n.kind {
-                InlineKind::Math { .. } | InlineKind::Image { .. } => true,
+                InlineKind::Math { .. } | InlineKind::Image { .. } | InlineKind::Html { tag: HtmlTag::Img, .. } => true,
                 InlineKind::Text | InlineKind::SoftBreak => false,
                 _ => rv.markers,
             };
@@ -2126,7 +2337,9 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
                 *any = true;
             }
             match &n.kind {
-                InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } => inl(children, rv, base, h, any),
+                InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => {
+                    inl(children, rv, base, h, any)
+                }
                 _ => {}
             }
         }
@@ -2144,10 +2357,18 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
                 }
                 inl(&content.nodes, rv, base, h, any);
             }
-            BlockKind::Code { .. } | BlockKind::Math { .. } | BlockKind::Rule { .. } | BlockKind::FrontMatter { .. } => {
+            BlockKind::Code { .. } | BlockKind::Math { .. } | BlockKind::Rule { .. } | BlockKind::FrontMatter { .. } | BlockKind::Html { .. } => {
                 (2u8, b.range.start - base).hash(h);
                 *any = true;
             }
+            BlockKind::Footnote { children, .. } => {
+                if rv.markers {
+                    (4u8, b.range.start - base).hash(h);
+                    *any = true;
+                }
+                children.iter().for_each(|c| blk(c, rv, base, h, any));
+            }
+            BlockKind::LinkDef { .. } => {}
             BlockKind::Quote { children } => children.iter().for_each(|c| blk(c, rv, base, h, any)),
             BlockKind::Callout { title, line, children, .. } => {
                 if rv.marks(line) {

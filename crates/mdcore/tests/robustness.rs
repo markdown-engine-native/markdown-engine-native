@@ -13,6 +13,11 @@ const FRAGMENTS: &[&str] = &[
     "https://a.b/c", "www.x.cn", "<a@b.c>", "<http://e.f>", "![", "](", ":", "%", "&", ";", "｜", "＄", "：", "@", "^",
     "{", "}", "\\frac{1}{2}", "x^2", "![[a.png|30]]", "[[笔记#标题|别名]]", "| a | b |\n|---|---|\n", "```rust\n",
     "    ", "\r\n", "—", "…", "〔", "〕", "\u{200b}", "\u{fffc}",
+    // Footnotes, link references, HTML.
+    "[^1]", "[^1]: ", "[^x]:", "[a]: https://e.com", "[t][a]", "[a][]", "<b>", "</b>", "<br>", "<br/>",
+    "<img src=\"a.png\" width=9>", "<!--", "-->", "<div>", "</div>", "<details>", "<summary>", "</summary>",
+    "<span style=\"color:red\">", "</span>", "<u>", "</u>", "<p>", "<table><tr><td>", "&amp;", "<pre>", "</pre>",
+    "<a href=\"x\">", "</a>", "<sup>", "</sup>",
 ];
 
 struct Lcg(u64);

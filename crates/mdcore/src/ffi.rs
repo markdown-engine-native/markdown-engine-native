@@ -804,6 +804,29 @@ pub unsafe extern "C" fn md_link_at(
     })
 }
 
+/// The footnote drawn at a document point: a reference `[^1]` or a definition's label. `jump`: the
+/// UTF-16 position to go to (a reference's definition text, a label's first reference); `text`:
+/// for a reference the definition as plain text (hover text), empty for a label. Valid until the
+/// next call that hands out text.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_footnote_at(e: *mut Engine, x: f32, y: f32, jump: *mut u32, text: *mut *const u8, text_len: *mut usize) -> bool {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let Some(hit) = e.footnote_at(x, y) else { return false };
+        let j = crate::text::u8_to_u16(e.source(), hit.jump);
+        e.scratch = hit.text;
+        unsafe {
+            *jump = j as u32;
+            *text = e.scratch.as_ptr();
+            *text_len = e.scratch.len();
+        }
+        true
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Outline (see outline.rs)
 // ---------------------------------------------------------------------------
@@ -1221,6 +1244,30 @@ pub unsafe extern "C" fn md_to_html(utf8: *const u8, len: usize, out: *mut *cons
                 *out_len = h.len();
             }
         });
+    })
+}
+
+/// HTML from the clipboard (a web page, Word, Pages, Google Docs …) → Markdown to paste. False
+/// when plain text is the better paste (nothing left after converting, or a code editor's copy);
+/// then `out` is not set. No engine needed; the result stays valid until the next call on this
+/// thread.
+///
+/// # Safety
+/// `utf8` readable for `len` bytes; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_html_to_markdown(utf8: *const u8, len: usize, out: *mut *const u8, out_len: *mut usize) -> bool {
+    guard(move || {
+        let html = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        let Some(md) = crate::html_in::html_to_markdown(&html) else { return false };
+        HTML_OUT.with(|h| {
+            let mut h = h.borrow_mut();
+            *h = md;
+            unsafe {
+                *out = h.as_ptr();
+                *out_len = h.len();
+            }
+        });
+        true
     })
 }
 
