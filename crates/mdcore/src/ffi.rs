@@ -937,6 +937,18 @@ pub unsafe extern "C" fn md_fold_all(e: *mut Engine, fold: bool) {
     guard(move || unsafe { &mut *e }.fold_all(fold))
 }
 
+/// Every foldable heading shows its arrow, not only the one under the pointer (touch screens).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_fold_arrows(e: *mut Engine, on: bool) {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.fold_arrows = on;
+    })
+}
+
 /// Increases when the user folds or opens a section (an arrow, a command, the selection moving
 /// into a folded section); not when the host calls `md_set_folds`.
 ///

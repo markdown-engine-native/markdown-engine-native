@@ -277,14 +277,14 @@ impl Engine {
 
     /// The arrows (hovered heading: ▾, folded ones: ▸) and the ⋯ after folded headings.
     pub(crate) fn paint_folds(&mut self, y0: f32, y1: f32) {
-        if !self.fold_gutter() || (self.folds.is_empty() && self.fold_hover.is_none()) {
+        if !self.fold_gutter() || (self.folds.is_empty() && self.fold_hover.is_none() && !self.fold_arrows) {
             return;
         }
         let base = self.theme.base_size;
         let color = self.theme.muted;
         for s in self.sections() {
             let folded = self.folds.contains(&s.start);
-            if !folded && self.fold_hover != Some(s.start) {
+            if !folded && self.fold_hover != Some(s.start) && !self.fold_arrows {
                 continue;
             }
             let Some(p) = self.placed.get(s.block) else { continue };
@@ -320,6 +320,21 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn touch_screens_show_every_arrow() {
+        let mut e = Engine::new(false, 15.0);
+        e.set_text(DOC.into());
+        e.layout(600.0);
+        let paths = |e: &mut Engine| {
+            e.paint(0.0, 1e6);
+            e.paint_buf.cmds.iter().filter(|c| c.kind == crate::paint::CMD_FILL_PATH).count()
+        };
+        let before = paths(&mut e);
+        e.fold_arrows = true;
+        // A, B and C each have a section to fold.
+        assert_eq!(paths(&mut e) - before, 3);
+    }
 
     const DOC: &str = "# A\n\none\n\n## B\n\ntwo\n\n# C\n\nthree\n";
 

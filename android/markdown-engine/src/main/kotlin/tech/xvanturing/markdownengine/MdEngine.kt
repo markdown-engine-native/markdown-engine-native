@@ -190,6 +190,15 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** Folds the section holding the caret, or opens the folded heading the caret is on. */
     fun foldAtCaret(fold: Boolean): Boolean = MdNative.foldAtCaret(h(), fold)
 
+    /** Every foldable heading shows its arrow in the left margin (touch screens have no hover). */
+    fun setFoldArrows(on: Boolean) = MdNative.setFoldArrows(h(), on)
+
+    /** Increases when the user folds or opens a section. */
+    val foldRevision: Long get() = MdNative.foldRevision(h())
+
+    /** The folded headings (positions of their lines; keep them to fold the same again after [setText]). */
+    val folds: IntArray get() = MdNative.folds(h())
+
     /** Folds exactly the headings starting at these positions. */
     fun setFolds(positions: IntArray) = MdNative.setFolds(h(), positions)
 

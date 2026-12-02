@@ -81,6 +81,22 @@ open class MarkdownView internal constructor(
             relayout(force = true)
         }
 
+    /**
+     * Every foldable heading shows its arrow in the left margin; a tap on it (or on the ⋯ of a
+     * folded heading) folds or opens the section. On by default (touch screens have no hover);
+     * needs a left margin (the static view has none).
+     */
+    var foldArrows = true
+        set(v) {
+            field = v
+            engine.setFoldArrows(v)
+            invalidate()
+        }
+
+    /** The user folded or opened a section: the folded headings now ([MdEngine.folds]; to keep them, set them again with [MdEngine.setFolds] after [setText]). */
+    var onFoldChange: ((IntArray) -> Unit)? = null
+    private var lastFoldRevision = 0L
+
     /** Find commands from a hardware keyboard (Ctrl+F, Ctrl+G / Shift+Ctrl+G or F3, Ctrl+E): show a find bar ([MdFindBar.attach] wires one). */
     var onFindRequest: ((MdFindAction) -> Unit)? = null
 
@@ -151,6 +167,7 @@ open class MarkdownView internal constructor(
     init {
         setWillNotDraw(false)
         engine.setEditable(editable, revealMarkers)
+        engine.setFoldArrows(true)
         painter.image = { bitmaps[it] }
         if (fits) {
             // A reader in a list: no margins, and it does not take the focus (a chat's input
@@ -649,7 +666,15 @@ open class MarkdownView internal constructor(
                 return
             }
         }
+        val folds = engine.foldRevision
         engine.pointer(true, x, y)
+        if (engine.foldRevision != folds) {
+            // A fold arrow (or the ⋯ of a folded heading): the section folded or opened, the
+            // caret and the keyboard stay as they were.
+            relayout(force = true)
+            afterChange(scroll = false)
+            return
+        }
         if (editable) {
             requestFocus()
             imm()?.showSoftInput(this, 0)
@@ -877,6 +902,11 @@ open class MarkdownView internal constructor(
             if (dragging < 0) handles = Handles.NONE
             if (serveImages()) engine.layout(laidWidth)
             onTextChange?.invoke(engine.source)
+        }
+        val fr = engine.foldRevision
+        if (fr != lastFoldRevision) {
+            lastFoldRevision = fr
+            onFoldChange?.invoke(engine.folds)
         }
         val sel = engine.selection.toList()
         if (sel != lastSelection) {

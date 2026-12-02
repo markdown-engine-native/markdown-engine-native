@@ -78,4 +78,7 @@ internal object MdNative {
     @JvmStatic external fun findStatus(h: Long): IntArray
     @JvmStatic external fun replaceFound(h: Long, utf8: ByteArray, all: Boolean): Int
     @JvmStatic external fun findClear(h: Long)
+    @JvmStatic external fun setFoldArrows(h: Long, on: Boolean)
+    @JvmStatic external fun foldRevision(h: Long): Long
+    @JvmStatic external fun folds(h: Long): IntArray
 }

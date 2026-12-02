@@ -118,7 +118,9 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 查找替换：视图的 `find(query, caseSensitive)`（返回匹配数，选中光标后第一个并滚过去，高亮由引擎画）、`findNext(backwards)`、`findStatus`、`replaceFound(with, all)`（各一次撤销）、`endFind()`；外接键盘的 Ctrl+F、Ctrl+G / Shift+Ctrl+G、F3、Ctrl+E 交给 `onFindRequest`。库里带一个现成的查找栏 `MdFindBar`（中英文；`attach(view)` 后快捷键也接好），App 也可以自己做。
 
-还没做：折叠的点击、无障碍。
+按标题折叠：安卓上每个可以折叠的标题都在左页边显示三角（`foldArrows`，默认开，触屏没有悬停；引擎的 `md_set_fold_arrows`），点三角或折叠后的「⋯」折叠 / 展开，光标和键盘不动；`onFoldChange` 给出折叠的标题，`engine.folds` / `engine.setFolds` 存取。
+
+还没做：无障碍（读屏）。
 
 ## 编译（macOS）
 

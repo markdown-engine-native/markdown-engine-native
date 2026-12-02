@@ -268,6 +268,10 @@ void md_set_embeds(MdEngine *e, bool on);
 // the caret stops stay as written.
 void md_set_cjk_spacing(MdEngine *e, bool on);
 
+// Every foldable heading shows its fold arrow in the left margin, not only the one under the pointer
+// (touch screens have no hover). Off by default.
+void md_set_fold_arrows(MdEngine *e, bool on);
+
 // Tables wider than the text column are drawn clipped to it (MD_CMD_CLIP ... MD_CMD_UNCLIP) with a
 // thin scroll bar under them, and scroll sideways each on its own. Send horizontal wheel / trackpad
 // movement over one here: dx points (positive shows more of its right side; the opposite of

@@ -397,6 +397,9 @@ pub struct Engine {
     pub(crate) stops_filtered: bool,
     /// The heading under the pointer (its line start): its fold arrow is shown.
     pub(crate) fold_hover: Option<usize>,
+    /// Every foldable heading shows its arrow, not only the one under the pointer (touch screens,
+    /// which have no pointer hovering).
+    pub fold_arrows: bool,
     /// Increases when the user folds or opens a section (the host may keep the state).
     pub fold_revision: u64,
     /// A quarter-em gap between CJK and Latin text next to each other (display only).
@@ -478,6 +481,7 @@ impl Engine {
             hidden: Vec::new(),
             stops_filtered: false,
             fold_hover: None,
+            fold_arrows: false,
             fold_revision: 0,
             cjk_spacing: false,
             table_scroll: Vec::new(),

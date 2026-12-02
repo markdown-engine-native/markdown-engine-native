@@ -201,6 +201,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             check(clicked?.target == "https://example.com/a" && clicked?.wiki == false, "a tap on a link in a reader calls onLinkClick ($clicked)")
         }
         findAndReplace()
+        folding()
         customBlocks()
         wikiLinks()
         staticViews(table, cells)
@@ -242,6 +243,41 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             bar.closeButton.performClick()
             check(bar.visibility == View.GONE && view.findStatus.first == 0, "closing it ends the search")
             view.onFindRequest = null
+        }
+    }
+
+    /** Fold arrows are always shown on a touch screen; a tap on one folds the section (and again opens it) without moving the caret. */
+    private fun folding() {
+        val doc = "# 第一章\n\n内容一\n\n# 第二章\n\n内容二\n"
+        var told: IntArray? = null
+        var caret = 0
+        fun arrow(): Pair<Float, Float> {
+            val r = view.engine.firstRect(doc.indexOf("第一章"), 0)!!
+            val x = view.engine.contentX - 16f * 0.95f
+            return (x * density + view.paddingLeft) to (((r.top + r.bottom) / 2f - view.scrollTop) * density + view.paddingTop)
+        }
+        step {
+            view.editable = true
+            view.setText(doc)
+            view.onFoldChange = { told = it }
+            view.engine.select(doc.indexOf("内容二"))
+            caret = view.engine.selection[0]
+            val (x, y) = arrow()
+            touch(MotionEvent.ACTION_DOWN, x, y)
+            touch(MotionEvent.ACTION_UP, x, y)
+        }
+        step(400) {
+            val hidden = view.engine.rangeRects(doc.indexOf("内容一"), 3).isEmpty()
+            check(view.engine.folds.toList() == listOf(0) && hidden, "a tap on a heading's arrow folds its section (${view.engine.folds.toList()}, 内容一 hidden: $hidden)")
+            check(view.engine.selection[0] == caret && view.handles != MarkdownView.Handles.CARET, "the caret stays where it was, no handle (${view.engine.selection.toList()})")
+            check(told?.toList() == listOf(0), "onFoldChange gets the folded headings (${told?.toList()})")
+            val (x, y) = arrow()
+            touch(MotionEvent.ACTION_DOWN, x, y)
+            touch(MotionEvent.ACTION_UP, x, y)
+        }
+        step(400) {
+            check(view.engine.folds.isEmpty() && view.engine.rangeRects(doc.indexOf("内容一"), 3).isNotEmpty(), "a second tap opens it (${view.engine.folds.toList()})")
+            view.onFoldChange = null
         }
     }
 

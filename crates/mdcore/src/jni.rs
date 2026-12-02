@@ -660,3 +660,24 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_repla
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_findClear(_: *mut JNIEnv, _: jclass, h: jlong) {
     unsafe { md_find_clear(e(h)) }
 }
+
+/// Every foldable heading shows its arrow (touch screens have no hover).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setFoldArrows(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean) {
+    unsafe { md_set_fold_arrows(e(h), on) }
+}
+
+/// Increases when the user folds or opens a section.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_foldRevision(_: *mut JNIEnv, _: jclass, h: jlong) -> jlong {
+    unsafe { md_fold_revision(e(h)) as jlong }
+}
+
+/// The folded headings (UTF-16 positions of their lines).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_folds(env: *mut JNIEnv, _: jclass, h: jlong) -> jintArray {
+    let mut buf = vec![0u32; 4096];
+    let n = unsafe { md_folds(e(h), buf.as_mut_ptr(), buf.len()) }.min(buf.len());
+    let v: Vec<i32> = buf[..n].iter().map(|&p| p as i32).collect();
+    unsafe { ints_out(env, &v) }
+}
