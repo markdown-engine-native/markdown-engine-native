@@ -113,6 +113,9 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// from Finder): store it where the document can reach it and return the path or address to
     /// write (`![](…)`), or nil to leave it out. Without it images are not pasted.
     public var onPasteImage: ((MDPastedImage) -> String?)?
+    /// Like `onPasteImage`, but what it returns is inserted as written (`![[name.png]]`, a sized
+    /// image …), not wrapped in `![](…)`. Used instead of `onPasteImage` when both are set.
+    public var onPasteImageMarkdown: ((MDPastedImage) -> String?)?
 
     /// The properties panel shows only its header.
     public var propertiesCollapsed: Bool {
@@ -953,10 +956,13 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// `![](…)` for the images on a pasteboard, as the host stored them; nil when there are none
     /// (or no `onPasteImage`).
     private func pastedImages(_ pb: NSPasteboard) -> String? {
-        guard let store = onPasteImage else { return nil }
-        let markdown = { (path: String) -> String in
-            "![](\(path.contains(where: { " ()".contains($0) }) ? "<\(path)>" : path))"
+        let wrapped = onPasteImage.map { handler in
+            { (image: MDPastedImage) -> String? in
+                handler(image).map { path in "![](\(path.contains(where: { " ()".contains($0) }) ? "<\(path)>" : path))" }
+            }
         }
+        guard let store = onPasteImageMarkdown ?? wrapped else { return nil }
+        let markdown = { (s: String) in s }
         // Image files (copied or dragged from Finder).
         if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL], !urls.isEmpty {
             let images = urls.filter { Self.imageExtensions.contains($0.pathExtension.lowercased()) }

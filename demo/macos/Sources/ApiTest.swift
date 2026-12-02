@@ -254,6 +254,11 @@ enum ApiTest {
         }
         check(view.text == "![](<assets/shot 1.png>)" && stored.first?.fileExtension == "png" && stored.first?.data != nil,
               "a pasted screenshot: onPasteImage stores it as PNG (\(view.text.debugDescription))")
+        // onPasteImageMarkdown: inserted as written, and preferred when both are set.
+        view.onPasteImageMarkdown = { _ in "![[shot-1a2b.png]]" }
+        view.setText("")
+        view.paste(from: pb)
+        check(view.text == "![[shot-1a2b.png]]", "onPasteImageMarkdown is inserted as written (\(view.text.debugDescription))")
     }
 
     private static func customBlocks() {

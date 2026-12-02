@@ -62,7 +62,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 按标题折叠（`onFoldChange` 给出折叠的标题；要记住就存起来，下次 `setText` 之后设回 `engine.folds`；`engine.foldAll(_:)`、`engine.foldAtCaret(_:)`、`engine.unfold(at:)`）。
 折叠的三角画在左页边里，页边太窄（小于字号的 1.2 倍）时不画；`setText` 会清空折叠。
 
-粘贴和拖入（`paste(from:plain:)`，⌘V、拖放、「服务」都走它）：本视图复制的内容按 Markdown 原文；图片交给 `onPasteImage`（截图、浏览器里复制的图片给 `data`，Finder 里的图片文件给 `fileURL`），宿主存好后返回要写进 `![](…)` 的路径，不设就不粘贴图片；
+粘贴和拖入（`paste(from:plain:)`，⌘V、拖放、「服务」都走它）：本视图复制的内容按 Markdown 原文；图片交给 `onPasteImage`（截图、浏览器里复制的图片给 `data`，Finder 里的图片文件给 `fileURL`），宿主存好后返回要写进 `![](…)` 的路径（要自己决定写法时用 `onPasteImageMarkdown`，返回值原样插入，比如 `![[文件名]]`；两个都设时用它），不设就不粘贴图片；
 其他 App 的 HTML 转成 Markdown；其余是纯文字。光标在代码块、公式、属性、表格里，或用 ⌥⇧⌘V（`pasteAsPlainText`）时总是纯文字。演示 App 把图片存进文档旁边的 `assets/`。
 
 可编辑视图在 `engine.setEditable(false)` 时按只读处理：不画光标、不启输入法，菜单只有拷贝和全选，⌘X / ⌘V / 撤销不响应，普通点击就打开链接。
