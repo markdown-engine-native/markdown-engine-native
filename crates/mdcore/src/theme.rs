@@ -65,8 +65,9 @@ impl Theme {
         // Chinese in code: PingFang on Apple (before `monospace`, which has none); elsewhere a
         // Chinese family after `monospace` (Latin stays monospaced). Without one, Android's font
         // fallback may pick a Traditional Chinese font that lacks simplified characters (HyperOS:
-        // MiSans TC drew 内 and 码 as nothing).
-        let mono_family = "\"SF Mono\", Menlo, Consolas, \"PingFang SC\", monospace, \"Noto Sans CJK SC\", \"Microsoft YaHei\"";
+        // MiSans TC drew 内 and 码 as nothing). Android's monospaced font by name: fontique does
+        // not map the generic `monospace` there yet (it fell back to Roboto).
+        let mono_family = "\"SF Mono\", Menlo, Consolas, \"PingFang SC\", \"Droid Sans Mono\", monospace, \"Noto Sans CJK SC\", \"Microsoft YaHei\"";
         if dark {
             Self {
                 dark,

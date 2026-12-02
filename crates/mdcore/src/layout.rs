@@ -3232,6 +3232,23 @@ mod tests {
     }
 
     #[test]
+    fn code_is_monospaced() {
+        // Eight i and eight M are as wide in a code block and in inline code, whatever fonts the
+        // platform has.
+        let mut e = Engine::new(false, 15.0);
+        let src = "```\niiiiiiii\nMMMMMMMM\n```\n\n`iiiiiiii` `MMMMMMMM`\n";
+        e.set_text(src.into());
+        e.layout(640.0);
+        let x = |e: &mut Engine, p: usize| e.caret_rect(p, Affinity::Downstream).unwrap().0;
+        let (a, b) = (src.find("iiii").unwrap(), src.find("MMMM").unwrap());
+        let (wi, wm) = (x(&mut e, a + 8) - x(&mut e, a), x(&mut e, b + 8) - x(&mut e, b));
+        assert!((wi - wm).abs() < 0.5, "code block: iiiiiiii {wi} vs MMMMMMMM {wm}");
+        let (a, b) = (src.rfind("iiii").unwrap() - 4, src.rfind("MMMM").unwrap() - 4);
+        let (wi, wm) = (x(&mut e, a + 8) - x(&mut e, a), x(&mut e, b + 8) - x(&mut e, b));
+        assert!((wi - wm).abs() < 0.5, "inline code: iiiiiiii {wi} vs MMMMMMMM {wm}");
+    }
+
+    #[test]
     fn chinese_has_its_glyphs_everywhere() {
         // Simplified characters in every kind of text: none drawn as a missing glyph (.notdef, id
         // 0), whichever fonts the platform has.
