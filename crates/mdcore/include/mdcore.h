@@ -232,6 +232,13 @@ void md_wiki_reset(MdEngine *e);
 // On false, err / err_len (may be NULL) get the reason, valid until the next call on this thread.
 bool md_math_check(const uint8_t *utf8, size_t len, bool display, const uint8_t **err, size_t *err_len);
 
+// Page geometry (points): margins and the widest text column (0 = no limit; a narrower column is
+// centred between the margins). Negative = automatic (left / right 6 % of width within 16-56 pt, top
+// 1.6x and bottom 2x the text size). Document height = top + content + bottom exactly. Takes effect
+// at the next md_layout. md_content_x: left edge of the text column.
+void md_set_page(MdEngine *e, float top, float left, float bottom, float right, float max_width);
+float md_content_x(const MdEngine *e);
+
 #ifdef __cplusplus
 }
 #endif

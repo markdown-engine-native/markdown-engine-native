@@ -942,3 +942,38 @@ pub unsafe extern "C" fn md_math_check(utf8: *const u8, len: usize, display: boo
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Page geometry
+// ---------------------------------------------------------------------------
+
+/// Margins (points) and the widest text column (0 = no limit; a narrower column is centred
+/// between the margins). Negative values mean automatic (left / right 6 % of the width within
+/// 16–56 pt, top 1.6 × and bottom 2 × the text size). The document height is exactly
+/// top + content + bottom. Takes effect at the next md_layout.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_page(e: *mut Engine, top: f32, left: f32, bottom: f32, right: f32, max_width: f32) {
+    unsafe { &mut *e }.page = crate::layout::Page { top, left, bottom, right, max_width };
+}
+
+/// Left edge of the text column in document coordinates (after the last md_layout).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_content_x(e: *const Engine) -> f32 {
+    unsafe { &*e }.content_x
+}
+
+/// Frees the layout caches of an engine that is off screen (text, selection, undo and host
+/// answers stay). Call md_layout again before painting or asking for geometry.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_purge_caches(e: *mut Engine) {
+    unsafe { &mut *e }.purge_caches();
+}

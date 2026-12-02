@@ -309,6 +309,26 @@ pub struct Engine {
     pub(crate) scratch: String,
     /// The last outline handed out through the C interface.
     pub(crate) outline_cache: Vec<crate::outline::Heading>,
+    /// Page margins and column width.
+    pub page: Page,
+}
+
+/// Page geometry (points). A negative value means automatic: left / right 6 % of the width
+/// (16–56 pt), top 1.6 × and bottom 2 × the text size. `max_width` > 0 caps the text column,
+/// centred between the margins. The document height is exactly top + content + bottom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Page {
+    pub top: f32,
+    pub left: f32,
+    pub bottom: f32,
+    pub right: f32,
+    pub max_width: f32,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Page { top: -1.0, left: -1.0, bottom: -1.0, right: -1.0, max_width: 0.0 }
+    }
 }
 
 impl Engine {
@@ -347,6 +367,7 @@ impl Engine {
             auto_pair: true,
             scratch: String::new(),
             outline_cache: Vec::new(),
+            page: Page::default(),
         };
         e.stats.init_ms = ms(t0);
         e
@@ -395,6 +416,21 @@ impl Engine {
         self.doc_height
     }
 
+    /// Frees everything layout keeps (paragraph, block and formula caches, the laid-out document,
+    /// draw buffers) for an engine that is off screen. The text, selection, undo history and host
+    /// answers stay; call `layout` again before painting or asking for geometry.
+    pub fn purge_caches(&mut self) {
+        self.block_cache = HashMap::new();
+        self.para_cache = HashMap::new();
+        self.math_cache = HashMap::new();
+        self.placed = Vec::new();
+        self.paint_buf = PaintBuffer::default();
+        self.lcx = LayoutContext::new();
+        self.outline_cache = Vec::new();
+        self.scratch = String::new();
+        self.doc_height = 0.0;
+    }
+
     pub(crate) fn relayout(&mut self) {
         if self.last_width > 0.0 {
             self.layout(self.last_width);
@@ -411,16 +447,21 @@ impl Engine {
         self.stats.paras_rebroken = 0;
         self.stats.maths_typeset = 0;
 
-        let pad_x = (width * 0.06).clamp(16.0, 56.0);
-        let content_w = (width - 2.0 * pad_x).max(120.0);
-        self.content_x = pad_x;
+        let pg = self.page;
+        let auto_x = (width * 0.06).clamp(16.0, 56.0);
+        let left = if pg.left >= 0.0 { pg.left } else { auto_x };
+        let right = if pg.right >= 0.0 { pg.right } else { auto_x };
+        let avail = (width - left - right).max(if pg.left >= 0.0 && pg.right >= 0.0 { 20.0 } else { 120.0 });
+        let content_w = if pg.max_width > 0.0 { avail.min(pg.max_width) } else { avail };
+        // A capped column is centred in the space between the margins.
+        self.content_x = left + (avail - content_w) / 2.0;
         let base = self.theme.base_size;
         let line_h = base * 1.65;
         let rv = Reveal { caret: self.editable.then_some(self.ed.focus), markers: self.reveal_markers };
         let text = std::mem::take(&mut self.text);
         let blocks = std::mem::take(&mut self.doc.blocks);
         let n = blocks.len();
-        let mut y = base * 1.6;
+        let mut y = if pg.top >= 0.0 { pg.top } else { base * 1.6 };
         let mut placed = Vec::with_capacity(n);
         let mut live = HashSet::with_capacity(n);
         for (k, b) in blocks.iter().enumerate() {
@@ -503,7 +544,7 @@ impl Engine {
         let gen_ = self.generation;
         self.para_cache.retain(|_, e| e.used == gen_);
         self.placed = placed;
-        self.doc_height = y + base * 2.0;
+        self.doc_height = y + if pg.bottom >= 0.0 { pg.bottom } else { base * 2.0 };
         self.stats.layout_ms = ms(t0);
         self.doc_height
     }
@@ -2070,6 +2111,29 @@ mod tests {
         e.layout(640.0);
         assert_eq!(image_cmds(&mut e).len(), 1);
         assert!(e.images.next_request().is_none());
+    }
+
+    #[test]
+    fn page_margins_and_column_width() {
+        let mut e = Engine::new(false, 15.0);
+        e.set_text("# H\n\ntext".into());
+        let auto = e.layout(800.0);
+        assert_eq!(e.content_x, 48.0);
+        e.page = Page { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0, max_width: 0.0 };
+        let tight = e.layout(300.0);
+        assert_eq!(e.content_x, 0.0);
+        assert!(tight < auto, "no top / bottom space");
+        // Height = top + content + bottom exactly.
+        let content = tight;
+        e.page = Page { top: 8.0, left: 8.0, bottom: 8.0, right: 8.0, max_width: 0.0 };
+        assert!((e.layout(316.0) - (content + 16.0)).abs() < 0.01);
+        // Caret / hit geometry follows the column (24 pt margins, at most 760, centred).
+        e.page = Page { top: 24.0, left: 24.0, bottom: 24.0, right: 24.0, max_width: 760.0 };
+        e.layout(1200.0);
+        assert_eq!(e.content_x, 24.0 + (1152.0 - 760.0) / 2.0);
+        let x0 = e.content_x;
+        let r = e.range_rects(5, 9, 0.0, 1e6);
+        assert!((r[0].0 - x0).abs() < 1.0, "{r:?}");
     }
 
     #[test]
