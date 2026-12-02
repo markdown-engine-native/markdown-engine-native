@@ -324,6 +324,9 @@ final class MdEngineRef {
 
     @discardableResult func tableOp(_ op: Int) -> Bool { md_table_op(raw, UInt32(op)) }
 
+    /// The caret column's alignment as an MD_TABLE_ALIGN_* code; 0 outside a table.
+    var tableAlign: Int { Int(md_table_align(raw)) }
+
     // MARK: Find
 
     @discardableResult func find(_ q: String, caseSensitive: Bool) -> Int {

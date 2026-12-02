@@ -1002,3 +1002,12 @@ pub unsafe extern "C" fn md_theme_set_value(e: *mut Engine, key: u32, value: f32
 pub unsafe extern "C" fn md_theme_reset(e: *mut Engine) {
     unsafe { &mut *e }.reset_theme_overrides();
 }
+
+/// Alignment of the caret's column, as the matching MD_TABLE_ALIGN_* code; 0 outside a table.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_table_align(e: *const Engine) -> u32 {
+    unsafe { &*e }.table_align().unwrap_or(0)
+}

@@ -47,3 +47,7 @@
 "Save the current document first" = "Save the current document first";
 "Outline" = "Outline";
 "No headings" = "No headings";
+"Move Row Up" = "Move Row Up";
+"Move Row Down" = "Move Row Down";
+"Move Column Left" = "Move Column Left";
+"Move Column Right" = "Move Column Right";

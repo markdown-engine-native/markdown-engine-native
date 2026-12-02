@@ -50,6 +50,10 @@ pub mod table_op {
     pub const ALIGN_CENTER: u32 = 8;
     pub const ALIGN_RIGHT: u32 = 9;
     pub const ALIGN_NONE: u32 = 10;
+    pub const MOVE_ROW_UP: u32 = 11;
+    pub const MOVE_ROW_DOWN: u32 = 12;
+    pub const MOVE_COL_LEFT: u32 = 13;
+    pub const MOVE_COL_RIGHT: u32 = 14;
 }
 
 /// Brackets and quotes that close themselves.
@@ -962,6 +966,20 @@ impl Engine {
         Some((t.ri, t.ci, t.rows.len(), t.rows[0].1.len()))
     }
 
+    /// Alignment of the caret's column as the matching `table_op::ALIGN_*` code; None outside a table.
+    pub fn table_align(&self) -> Option<u32> {
+        let p = self.ed.focus;
+        let t = self.table_at(p)?;
+        let b = self.doc.blocks.iter().find(|b| b.range.start <= p && p <= b.range.end)?;
+        let BlockKind::Table { aligns, .. } = &b.kind else { return None };
+        Some(match aligns.get(t.ci).copied().unwrap_or(Align::None) {
+            Align::Left => table_op::ALIGN_LEFT,
+            Align::Center => table_op::ALIGN_CENTER,
+            Align::Right => table_op::ALIGN_RIGHT,
+            Align::None => table_op::ALIGN_NONE,
+        })
+    }
+
     /// Inserts / deletes a row or column or sets a column's alignment. The table's source is
     /// written out again (cell contents kept verbatim) as one undo step.
     pub fn table_op(&mut self, op: u32) -> bool {
@@ -1011,6 +1029,33 @@ impl Engine {
                 }
                 aligns.remove(ci);
                 ci = ci.min(n - 2);
+            }
+            // The header row stays first: it cannot move, and no row moves above it.
+            MOVE_ROW_UP => {
+                if ri < 2 {
+                    return false;
+                }
+                grid.swap(ri, ri - 1);
+                ri -= 1;
+            }
+            MOVE_ROW_DOWN => {
+                if ri == 0 || ri + 1 >= grid.len() {
+                    return false;
+                }
+                grid.swap(ri, ri + 1);
+                ri += 1;
+            }
+            MOVE_COL_LEFT | MOVE_COL_RIGHT => {
+                let to = if op == MOVE_COL_LEFT { ci.checked_sub(1) } else { (ci + 1 < n).then_some(ci + 1) };
+                let Some(to) = to else { return false };
+                for row in &mut grid {
+                    while row.len() < n {
+                        row.push(String::new());
+                    }
+                    row.swap(ci, to);
+                }
+                aligns.swap(ci, to);
+                ci = to;
             }
             ALIGN_LEFT => aligns[ci] = Align::Left,
             ALIGN_CENTER => aligns[ci] = Align::Center,
@@ -1481,6 +1526,25 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn table_align_reports_the_caret_column() {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        let src = "| a | b | c |\n|:--|:-:|---|\n| 1 | 2 | 3 |";
+        e.set_text(src.into());
+        e.layout(600.0);
+        let at = |e: &mut Engine, s: &str| {
+            let p = src.find(s).unwrap();
+            e.set_selection(p, p);
+            e.table_align()
+        };
+        assert_eq!(at(&mut e, "1"), Some(table_op::ALIGN_LEFT));
+        assert_eq!(at(&mut e, "2"), Some(table_op::ALIGN_CENTER));
+        assert_eq!(at(&mut e, "3"), Some(table_op::ALIGN_NONE));
+        e.set_text("text".into());
+        assert_eq!(e.table_align(), None);
+    }
     use super::*;
 
     fn engine(text: &str) -> Engine {

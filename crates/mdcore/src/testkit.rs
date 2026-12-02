@@ -18,7 +18,7 @@
 //! newline. Keys: `<Enter> <S-Enter> <Tab> <S-Tab> <BS> <Del> <M-BS> <Left> <Right> <Up> <Down>
 //! <Home> <End> <M-Left> <M-Right> <DocStart> <DocEnd>` (prefix `S-` to extend the selection
 //! where it makes sense), `<Marked:…> <Commit:…> <Paste:…>` (input method / paste; `\n` is a
-//! newline), `<Undo> <Redo> <SelectAll>`; anything else is typed one character at a time
+//! newline), `<Undo> <Redo> <SelectAll>`, `<TableOp:11>` (a table operation, `edit::table_op`); anything else is typed one character at a time
 //! (`\<` types `<`).
 //!
 //! `options:` `auto_pair=off`, `reveal=off`; `images=200x100` answers every image source with
@@ -61,6 +61,8 @@ pub enum Key {
     Marked(String),
     Commit(String),
     Paste(String),
+    /// A table operation (`edit::table_op` code).
+    TableOp(u32),
     Undo,
     Redo,
     SelectAll,
@@ -157,6 +159,7 @@ pub fn parse_keys(s: &str) -> Result<Vec<Key>, String> {
             ("Marked", Some(a)) => Key::Marked(unescape(a)),
             ("Commit", Some(a)) => Key::Commit(unescape(a)),
             ("Paste", Some(a)) => Key::Paste(unescape(a)),
+            ("TableOp", Some(a)) => Key::TableOp(a.trim().parse().map_err(|_| format!("bad table op <TableOp:{a}>"))?),
             ("Undo", None) => Key::Undo,
             ("Redo", None) => Key::Redo,
             ("SelectAll", None) => Key::SelectAll,
@@ -348,6 +351,9 @@ fn apply(e: &mut Engine, k: &Key) {
             e.redo();
         }
         Key::SelectAll => e.command(cmd::SELECT_ALL),
+        Key::TableOp(op) => {
+            e.table_op(*op);
+        }
         Key::Char(c) => e.insert_text(&c.to_string(), None),
     }
 }

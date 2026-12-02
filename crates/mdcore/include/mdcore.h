@@ -155,9 +155,13 @@ enum {
     MD_TABLE_ROW_ABOVE = 1, MD_TABLE_ROW_BELOW = 2, MD_TABLE_COL_LEFT = 3, MD_TABLE_COL_RIGHT = 4,
     MD_TABLE_DELETE_ROW = 5, MD_TABLE_DELETE_COL = 6,
     MD_TABLE_ALIGN_LEFT = 7, MD_TABLE_ALIGN_CENTER = 8, MD_TABLE_ALIGN_RIGHT = 9, MD_TABLE_ALIGN_NONE = 10,
+    // Move the caret's row / column (the header row cannot move, nothing moves above it).
+    MD_TABLE_MOVE_ROW_UP = 11, MD_TABLE_MOVE_ROW_DOWN = 12, MD_TABLE_MOVE_COL_LEFT = 13, MD_TABLE_MOVE_COL_RIGHT = 14,
 };
 bool md_table_state(const MdEngine *e, uint32_t *row, uint32_t *col, uint32_t *rows, uint32_t *cols);
 bool md_table_op(MdEngine *e, uint32_t op);
+// Alignment of the caret's column as MD_TABLE_ALIGN_LEFT / CENTER / RIGHT / NONE; 0 outside a table.
+uint32_t md_table_align(const MdEngine *e);
 
 // Find and replace. md_find selects the first match at or after the selection; empty query ends.
 uint32_t md_find(MdEngine *e, const uint8_t *utf8, size_t len, bool case_sensitive);

@@ -14,7 +14,7 @@ enum CaseRunner {
         case enter, shiftEnter, tab, shiftTab, backspace, delete, wordBackspace
         case left(Bool), right(Bool), up(Bool), down(Bool), home(Bool), end(Bool)
         case wordLeft(Bool), wordRight(Bool), docStart(Bool), docEnd(Bool)
-        case marked(String), commit(String), paste(String), undo, redo, selectAll
+        case marked(String), commit(String), paste(String), undo, redo, selectAll, tableOp(Int)
         case char(Character)
     }
 
@@ -78,6 +78,7 @@ enum CaseRunner {
             case ("Undo", nil): keys.append(.undo)
             case ("Redo", nil): keys.append(.redo)
             case ("SelectAll", nil): keys.append(.selectAll)
+            case ("TableOp", let a?): keys.append(.tableOp(Int(a.trimmingCharacters(in: .whitespaces)) ?? 0))
             default: throw NSError(domain: "cases", code: 2, userInfo: [NSLocalizedDescriptionKey: "unknown key <\(raw)>"])
             }
         }
@@ -264,6 +265,8 @@ enum CaseRunner {
             case .undo: view.undo(nil)
             case .redo: view.redo(nil)
             case .selectAll: view.selectAll(nil)
+            case .tableOp(let op):
+                if engine.tableOp(op) { view.engineDidChange() }
             case .char(let ch): key(String(ch), 0)
             }
             if engine.caretRect == nil {

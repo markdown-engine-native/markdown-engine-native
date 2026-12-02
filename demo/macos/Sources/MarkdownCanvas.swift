@@ -575,6 +575,11 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
             add(L("Insert Column Right"), #selector(tableAction(_:)), tag: Int(MD_TABLE_COL_RIGHT))
             add(L("Delete Row"), #selector(tableAction(_:)), enabled: t.row > 0 && t.rows > 1, tag: Int(MD_TABLE_DELETE_ROW))
             add(L("Delete Column"), #selector(tableAction(_:)), enabled: t.cols > 1, tag: Int(MD_TABLE_DELETE_COL))
+            menu.addItem(.separator())
+            add(L("Move Row Up"), #selector(tableAction(_:)), enabled: t.row > 1, tag: Int(MD_TABLE_MOVE_ROW_UP))
+            add(L("Move Row Down"), #selector(tableAction(_:)), enabled: t.row > 0 && t.row + 1 < t.rows, tag: Int(MD_TABLE_MOVE_ROW_DOWN))
+            add(L("Move Column Left"), #selector(tableAction(_:)), enabled: t.col > 0, tag: Int(MD_TABLE_MOVE_COL_LEFT))
+            add(L("Move Column Right"), #selector(tableAction(_:)), enabled: t.col + 1 < t.cols, tag: Int(MD_TABLE_MOVE_COL_RIGHT))
             let alignItem = NSMenuItem(title: L("Align Column"), action: nil, keyEquivalent: "")
             let sub = NSMenu()
             sub.autoenablesItems = false
@@ -582,6 +587,8 @@ final class MarkdownDocumentView: NSView, NSTextInputClient, NSMenuItemValidatio
             add(L("Align Center"), #selector(tableAction(_:)), tag: Int(MD_TABLE_ALIGN_CENTER), to: sub)
             add(L("Align Right"), #selector(tableAction(_:)), tag: Int(MD_TABLE_ALIGN_RIGHT), to: sub)
             add(L("No Alignment"), #selector(tableAction(_:)), tag: Int(MD_TABLE_ALIGN_NONE), to: sub)
+            let current = engine.tableAlign
+            for item in sub.items { item.state = item.tag == current ? .on : .off }
             alignItem.submenu = sub
             menu.addItem(alignItem)
         }

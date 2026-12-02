@@ -47,3 +47,7 @@
 "Save the current document first" = "请先保存当前文档";
 "Outline" = "目录";
 "No headings" = "没有标题";
+"Move Row Up" = "上移行";
+"Move Row Down" = "下移行";
+"Move Column Left" = "左移列";
+"Move Column Right" = "右移列";
