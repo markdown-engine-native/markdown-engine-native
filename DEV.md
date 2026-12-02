@@ -92,7 +92,8 @@ bash scripts/test-android.sh      # 没有设备时后台启动模拟器 mdengin
 
 `test-android.sh` 做三件事：
 - 引擎自己的测试（单元测试、编辑场景、随机文本、样张回放）编成安卓程序，连同 `tests/`、`samples/`、`docs/` 推到设备上，用安卓的系统字体跑（`MD_ROOT` 指向推过去的目录）。
-- 演示 App 的 `cases` 模式：同一批 `tests/editing/*.cases`，命名键走按键事件（外接键盘），打字、`<Commit:…>` 走输入法接口的 `commitText`，`<Marked:…>` 走 `setComposingText`，`<Paste:…>` 走剪贴板；宽 700 dp、15 号字，和 macOS 的按键场景一样。自定义块的场景暂时跳过。
+- 演示 App 的 `cases` 模式：同一批 `tests/editing/*.cases`，命名键走按键事件（外接键盘），打字、`<Commit:…>` 走输入法接口的 `commitText`，`<Marked:…>` 走 `setComposingText`，`<Paste:…>` 走剪贴板；宽 700 dp、15 号字，和 macOS 的按键场景一样；`custom=anim:80` 注册一个固定高度的自定义块。
+- 测试要在前台跑（后台的界面不排版、读不到剪贴板）：脚本启动前唤醒屏幕，测试模式保持亮屏；设备有锁屏密码时要先解锁（HyperOS 不让测试界面显示在锁屏上方）。
 - `apitest` 模式：在真实视图上合成触摸，检查点按放光标、拖光标把手、长按选词、拖选区把手、横扫宽表格、输入法组字和上屏、只读时点链接、`[[…]]` 的解析（只问一次、显示文字、点击、鼠标悬停提示、重新询问）；再把几个 `MarkdownStaticView` 放进 `ScrollView`（下面一个输入框），检查高度、竖着拖滚动列表、横扫表格不滚列表、点链接和标签、长按选词且输入框保住焦点。
 - `chat` 模式：气泡里的回复，用来看效果（`--es mode chat`）。
 - `snapshot` 模式：把编辑视图画成 PNG 拉回来（`demo/macos/build/android-snapshot.png`）。
@@ -113,7 +114,9 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 `MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`resolveWiki` + `reloadWiki()`（`[[目标]]` 在不在、显示什么、悬停提示：`MdWikiInfo`；不在的画成灰色；接鼠标或手写笔时悬停显示提示、链接上是手形指针）、`resolveEmbed` + `reloadEmbeds()`、`onTagClick`、`drawsBackground`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
 视图自己滚动（不要放进 ScrollView），横扫宽表格、宽公式时滚动它们；单击放光标并弹出键盘（只读时打开链接），光标下有把手可以拖动（4 秒后或打字时隐藏）；长按或双击选中一个词，选区两端有把手可以拖（拖的时候显示放大镜），松手弹出剪切、复制、粘贴、全选。把手用系统主题的图标；`handles` 给出现在显示的是哪种。
 
-还没做：自定义块、查找替换界面、折叠的点击、无障碍。
+自定义块：`customBlocks = MdCustomBlocks().register("anim", provider)`；`MdCustomBlockProvider` 给出高度（点）和视图，视图用 `MdCustomBlockContext` 写回源码（一次撤销）或把光标放进源码。视图是文字视图的子视图（两个视图都是 ViewGroup），跟着文字滚动；它不处理的点按落回编辑器（光标进源码），从它上面开始的竖向拖动由编辑器滚动。源码一改就换新视图。
+
+还没做：查找替换界面、折叠的点击、无障碍。
 
 ## 编译（macOS）
 
