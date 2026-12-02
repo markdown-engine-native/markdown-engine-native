@@ -141,3 +141,33 @@ a
 keys: <BS>
 after:
 a‸b
+
+=== 段落里两行之间回车：光标到新的空行，打字插在两行之间
+ref: Obsidian：一行一句的笔记，在两行之间插一行
+before:
+第一行‸
+第二行
+keys: <Enter>x
+after:
+第一行
+x‸
+第二行
+
+=== 两行之间回车后退格：回到原样
+before:
+第一行‸
+第二行
+keys: <Enter><BS>
+after:
+第一行‸
+第二行
+
+=== 两行之间回车后不打字就移走：空行还在，只算段落间距
+before:
+第一行‸
+第二行
+keys: <Enter><Down>
+after:
+第一行
+
+‸第二行

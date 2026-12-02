@@ -29,6 +29,8 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     /// The height changed by itself (a web image arrived, the properties panel was collapsed): resize the row.
     public var onHeightChange: ((CGFloat) -> Void)?
     /// The user collapsed / expanded the properties panel.
+    /// A `#tag` was clicked: its name without `#`. Without it tags are not clickable.
+    public var onTagClick: ((String) -> Void)?
     public var onPropertiesCollapsedChange: ((Bool) -> Void)?
     /// Fill the background with the theme's colour (off: transparent, for bubbles with their own).
     public var drawsBackground = false { didSet { needsDisplay = true } }
@@ -190,6 +192,10 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
             MarkdownEditorView.open(link, handler: onLinkClick)
             return
         }
+        if event.clickCount == 1, !event.modifierFlags.contains(.shift), let onTagClick, let tag = engine.tag(at: p) {
+            onTagClick(tag)
+            return
+        }
         let collapsed = engine.propertiesCollapsed
         engine.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
         needsDisplay = true
@@ -229,7 +235,8 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         guard bounds.contains(p) else { return }
         let link = engine.link(at: p)
         let note = link == nil ? engine.footnote(at: p) : nil
-        (link != nil || note != nil ? NSCursor.pointingHand : NSCursor.iBeam).set()
+        let tag = link == nil && note == nil && onTagClick != nil ? engine.tag(at: p) : nil
+        (link != nil || note != nil || tag != nil ? NSCursor.pointingHand : NSCursor.iBeam).set()
         let tip = link.flatMap { $0.kind == .wiki ? engine.wikiTooltip($0.target) : nil } ?? note.flatMap { $0.text.isEmpty ? nil : $0.text }
         if toolTip != tip { toolTip = tip }
     }

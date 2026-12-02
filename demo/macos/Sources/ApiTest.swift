@@ -208,6 +208,21 @@ enum ApiTest {
             check(view.engine.link(at: CGPoint(x: r.midX, y: r.midY))?.target == "https://e.com/doc", "a reference link opens its definition's address")
         }
         check(MDEngine.markdown(fromHTML: "<p>a <b>b</b> <a href=\"https://e.com\">c</a></p>") == "a **b** [c](https://e.com)", "markdown(fromHTML:)")
+        // Tags: listed (property first), and a click goes to onTagClick.
+        let tagged = MarkdownStaticView()
+        tagged.markdown = "---\ntags: [读书]\n---\n\n看完了 #小说 #读书\n"
+        let th = tagged.height(forWidth: 400)
+        tagged.frame = NSRect(x: 0, y: 0, width: 400, height: th)
+        _ = window(tagged)
+        check(tagged.engine.tags == ["读书", "小说"], "engine.tags (\(tagged.engine.tags))")
+        var clickedTag: String?
+        tagged.onTagClick = { clickedTag = $0 }
+        if let r = tagged.engine.rangeRects((tagged.markdown as NSString).range(of: "#小说")).first,
+           let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: tagged.convert(NSPoint(x: r.midX, y: r.midY), to: nil), modifierFlags: [],
+                                       timestamp: 0, windowNumber: tagged.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+            tagged.mouseDown(with: ev)
+        }
+        check(clickedTag == "小说", "a click on a tag calls onTagClick (\(String(describing: clickedTag)))")
         check(MDEngine.markdown(fromHTML: "<div style=\"white-space: pre\">let a = 1</div>") == nil, "a code editor's copy pastes as plain text")
     }
 

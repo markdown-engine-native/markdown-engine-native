@@ -82,6 +82,40 @@ pub fn link_at_offset(text: &str, doc: &Doc, nodes: &[Inline], p: usize) -> Opti
     None
 }
 
+/// The tag (`#tag`) containing `p`: its range.
+fn tag_at_offset(nodes: &[Inline], p: usize) -> Option<R> {
+    for n in nodes {
+        if p < n.range.start || p > n.range.end {
+            continue;
+        }
+        match &n.kind {
+            InlineKind::Tag => return Some(n.range.clone()),
+            InlineKind::Delim { children, .. } | InlineKind::Html { children, .. } => {
+                if let Some(r) = tag_at_offset(children, p) {
+                    return Some(r);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn collect_tags(src: &str, nodes: &[Inline], out: &mut Vec<String>) {
+    for n in nodes {
+        match &n.kind {
+            InlineKind::Tag => {
+                let t = src[n.range.start + 1..n.range.end].to_string();
+                if !out.contains(&t) {
+                    out.push(t);
+                }
+            }
+            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => collect_tags(src, children, out),
+            _ => {}
+        }
+    }
+}
+
 /// A footnote under the pointer: where clicking it goes, and what hovering it shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FootnoteHit {
@@ -195,6 +229,36 @@ impl Engine {
         self.range_rects(r.start, r.end, y - 1.0, y + 1.0).iter().any(|q| x >= q.0 - 1.0 && x <= q.0 + q.2 + 1.0 && y >= q.1 && y <= q.1 + q.3)
     }
 
+    /// The tag drawn under document point (x, y): its name without `#`.
+    pub fn tag_at(&mut self, x: f32, y: f32) -> Option<String> {
+        let (p, _, _) = self.hit(x, y);
+        let mut found = None;
+        visit_inlines(&self.doc.blocks, &mut |nodes| {
+            if found.is_none() {
+                found = tag_at_offset(nodes, p);
+            }
+        });
+        let r = found?;
+        self.drawn_at(&r, x, y).then(|| self.text[r.start + 1..r.end].to_string())
+    }
+
+    /// The document's tags without `#`, in order of first use: the `tags` (or `tag`) property,
+    /// then the `#tags` in the text.
+    pub fn tags(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some((_, _, _, rows)) = self.front_matter_rows() {
+            for r in rows.iter().filter(|r| r.key.eq_ignore_ascii_case("tags") || r.key.eq_ignore_ascii_case("tag")) {
+                for t in r.value.split([',', ' ']).map(|t| t.trim().trim_start_matches('#')).filter(|t| !t.is_empty()) {
+                    if !out.iter().any(|o| o == t) {
+                        out.push(t.to_string());
+                    }
+                }
+            }
+        }
+        visit_inlines(&self.doc.blocks, &mut |nodes| collect_tags(&self.text, nodes, &mut out));
+        out
+    }
+
     /// The footnote reference or definition label drawn under document point (x, y).
     pub fn footnote_at(&mut self, x: f32, y: f32) -> Option<FootnoteHit> {
         let (p, _, _) = self.hit(x, y);
@@ -273,6 +337,17 @@ mod tests {
     }
 
     #[test]
+    fn tags_are_listed_and_clicked() {
+        let src = "---\ntags: [a, b]\n---\n\ntext #b and #c/d\n";
+        let mut e = engine(src);
+        assert_eq!(e.tags(), ["a", "b", "c/d"]);
+        let (x, y) = point_of(&mut e, "#c/d");
+        assert_eq!(e.tag_at(x, y).as_deref(), Some("c/d"));
+        let (x, y) = point_of(&mut e, "text");
+        assert_eq!(e.tag_at(x, y), None);
+    }
+
+    #[test]
     fn footnotes_jump_both_ways() {
         let src = "text[^n] more\n\n[^n]: the **note**\n    second line\n";
         let mut e = engine(src);
@@ -302,6 +377,9 @@ mod tests {
         assert_eq!(height("a\n\n<!-- note -->\n\nb"), height("a\n\nb"));
         assert_eq!(height("a\n\n</details>\n\nb"), height("a\n\nb"));
         assert_eq!(height("a\n\n[x]: https://e.com\n[y]: https://f.com\n\nb"), height("a\n\nb"));
+        // A hidden block before a heading: the heading keeps its own (larger) gap.
+        assert_eq!(height("a\n\n%% note %%\n\n# H"), height("a\n\n# H"));
+        assert_eq!(height("a\n\n[x]: https://e.com\n\n## H"), height("a\n\n## H"));
         // HTML right after a paragraph keeps the gap below it.
         assert_eq!(height("a\n<!-- note -->\n\nb"), height("a\n\nb"));
         // While editing they are shown (muted source), so the caret can reach them.

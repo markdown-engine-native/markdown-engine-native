@@ -25,6 +25,7 @@ pub fn plain_text(src: &str, nodes: &[Inline], out: &mut String) {
             InlineKind::Image { alt, .. } => out.push_str(&src[alt.clone()]),
             InlineKind::AutoLink { url } => out.push_str(&src[url.clone()]),
             InlineKind::FootnoteRef { .. } | InlineKind::Comment => {}
+            InlineKind::Tag => out.push_str(&src[n.range.clone()]),
             InlineKind::Html { tag: HtmlTag::Br, .. } => out.push(' '),
             InlineKind::Html { children, .. } => plain_text(src, children, out),
         }

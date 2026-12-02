@@ -1352,6 +1352,42 @@ pub unsafe extern "C" fn md_to_html(utf8: *const u8, len: usize, out: *mut *cons
     })
 }
 
+/// The tag (`#tag`) drawn at a document point: its name without `#`. Valid until the next call
+/// that hands out text.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_tag_at(e: *mut Engine, x: f32, y: f32, tag: *mut *const u8, tag_len: *mut usize) -> bool {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let Some(t) = e.tag_at(x, y) else { return false };
+        e.scratch = t;
+        unsafe {
+            *tag = e.scratch.as_ptr();
+            *tag_len = e.scratch.len();
+        }
+        true
+    })
+}
+
+/// The document's tags without `#` (the `tags` property, then `#tags` in the text, each once),
+/// one per line. Valid until the next call that hands out text.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_tags(e: *mut Engine, out: *mut *const u8, out_len: *mut usize) {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.scratch = e.tags().join("\n");
+        unsafe {
+            *out = e.scratch.as_ptr();
+            *out_len = e.scratch.len();
+        }
+    })
+}
+
 /// HTML from the clipboard (a web page, Word, Pages, Google Docs …) → Markdown to paste. False
 /// when plain text is the better paste (nothing left after converting, or a code editor's copy);
 /// then `out` is not set. No engine needed; the result stays valid until the next call on this

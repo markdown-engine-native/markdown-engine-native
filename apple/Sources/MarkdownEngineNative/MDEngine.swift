@@ -200,6 +200,23 @@ public final class MDEngine {
         return (Int(jump), text)
     }
 
+    /// The tag (`#tag`) at a point in document coordinates, without `#`.
+    public func tag(at p: CGPoint) -> String? {
+        var ptr: UnsafePointer<UInt8>?
+        var n = 0
+        guard md_tag_at(raw, Float(p.x), Float(p.y), &ptr, &n), let ptr else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self)
+    }
+
+    /// The document's tags without `#`: the `tags` property, then the `#tags` in the text, each once.
+    public var tags: [String] {
+        var ptr: UnsafePointer<UInt8>?
+        var n = 0
+        md_tags(raw, &ptr, &n)
+        guard let ptr, n > 0 else { return [] }
+        return String(decoding: UnsafeBufferPointer(start: ptr, count: n), as: UTF8.self).split(separator: "\n").map(String.init)
+    }
+
     // MARK: [[…]] resolved by the host
 
     public func nextWikiRequest() -> (UInt32, String)? {

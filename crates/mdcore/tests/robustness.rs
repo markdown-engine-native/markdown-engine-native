@@ -18,6 +18,8 @@ const FRAGMENTS: &[&str] = &[
     "<img src=\"a.png\" width=9>", "<!--", "-->", "<div>", "</div>", "<details>", "<summary>", "</summary>",
     "<span style=\"color:red\">", "</span>", "<u>", "</u>", "<p>", "<table><tr><td>", "&amp;", "<pre>", "</pre>",
     "<a href=\"x\">", "</a>", "<sup>", "</sup>",
+    // Obsidian tags and comments, setext underlines.
+    "#tag", "#标签/子", " #1", "%%", "%% c %%", "\n%%\n", "\n===", "\n---", "===\n", "--- ",
 ];
 
 struct Lcg(u64);

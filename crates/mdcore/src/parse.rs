@@ -54,8 +54,10 @@ pub enum InlineKind {
     /// An inline HTML element the engine draws (`<u>…</u>`, `<br>`, `<img …>` …). `close` is
     /// None for elements without content (`<br>`, `<img>`).
     Html { tag: HtmlTag, open: R, close: Option<R>, children: Vec<Inline> },
-    /// `<!-- … -->` inside a paragraph: not shown.
+    /// `<!-- … -->` or Obsidian's `%%…%%` inside a paragraph: not shown.
     Comment,
+    /// An Obsidian tag `#tag` (`#` included): letters, digits, `_`, `-`, `/`, not digits only.
+    Tag,
 }
 
 /// The inline HTML elements the engine draws; any other tag stays text.
@@ -129,8 +131,9 @@ pub struct Block {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BlockKind {
     Paragraph(Inlines),
-    /// `marker` is `## ` (hashes and the following space).
-    Heading { level: u8, marker: R, content: Inlines },
+    /// `marker` is `## ` (hashes and the following space), or for a setext heading (`setext`,
+    /// text lines underlined with `===` / `---`) the underline line.
+    Heading { level: u8, marker: R, content: Inlines, setext: bool },
     /// Lines are the content after any container prefix.
     Code { lang: String, open: R, close: Option<R>, body: Vec<R> },
     Math { lines: Vec<R>, tex: String },
@@ -151,6 +154,8 @@ pub enum BlockKind {
     /// Raw HTML lines (`<div>`, `<details>`, `<table>`, a comment …), ended by a blank line (or by
     /// `-->`, `</pre>` … for those). `comment`: it starts with `<!--`.
     Html { lines: Vec<R>, comment: bool },
+    /// An Obsidian comment `%% … %%` on lines of its own (it may span empty lines).
+    Comment { lines: Vec<R> },
     /// One or more empty lines. `sep`: between two blocks of the same container, where the last
     /// line (next to the following block) only separates them (drawn as the ordinary gap, not a
     /// caret stop); the lines before it are full lines the caret can sit on, so the new line Enter
@@ -193,6 +198,8 @@ pub struct Doc {
     /// Line prefixes that are not caret positions while markers are never shown (heading `## `,
     /// callout `> [!note] `, footnote `[^1]: `), sorted.
     pub prefixes: Vec<R>,
+    /// The same at a block's end: a setext heading's underline, from the line break before it.
+    pub suffixes: Vec<R>,
     /// Link reference definitions: (normalised label, destination); the first one wins.
     pub link_defs: Vec<(String, R)>,
     /// Footnote definitions: (label, block range, content start).
@@ -481,12 +488,13 @@ pub fn parse_document(text: &str) -> Doc {
     }
     stops.sort_by_key(|r| (r.start, r.end));
     unwrap.sort_by_key(|r| r.start);
-    let mut prefixes = Vec::new();
-    line_prefixes(&blocks, &mut prefixes);
+    let (mut prefixes, mut suffixes) = (Vec::new(), Vec::new());
+    line_prefixes(&blocks, &mut prefixes, &mut suffixes);
     prefixes.sort_by_key(|r| r.start);
+    suffixes.sort_by_key(|r| r.start);
     let (mut link_defs, mut notes) = (Vec::new(), Vec::new());
     collect_defs(text, &blocks, &mut link_defs, &mut notes);
-    Doc { blocks, stops, unwrap, prefixes, link_defs, notes, refs_sig }
+    Doc { blocks, stops, unwrap, prefixes, suffixes, link_defs, notes, refs_sig }
 }
 
 fn collect_defs(src: &str, blocks: &[Block], links: &mut Vec<(String, R)>, notes: &mut Vec<(String, R, usize)>) {
@@ -509,23 +517,26 @@ fn collect_defs(src: &str, blocks: &[Block], links: &mut Vec<(String, R)>, notes
     }
 }
 
-fn line_prefixes(blocks: &[Block], out: &mut Vec<R>) {
+fn line_prefixes(blocks: &[Block], out: &mut Vec<R>, suffixes: &mut Vec<R>) {
     for b in blocks {
         match &b.kind {
+            BlockKind::Heading { content, marker, setext: true, .. } => {
+                suffixes.push(content.lines.last().map_or(marker.start, |l| l.end)..marker.end);
+            }
             BlockKind::Heading { content, .. } => {
                 let start = content.lines.first().map_or(b.range.end, |l| l.start);
                 out.push(b.range.start..start);
             }
             BlockKind::Callout { title, line, children, .. } => {
                 out.push(line.start..title.lines.first().map_or(line.end, |l| l.start));
-                line_prefixes(children, out);
+                line_prefixes(children, out, suffixes);
             }
             BlockKind::Footnote { marker, children, .. } => {
                 out.push(marker.clone());
-                line_prefixes(children, out);
+                line_prefixes(children, out, suffixes);
             }
-            BlockKind::Quote { children } => line_prefixes(children, out),
-            BlockKind::List { items, .. } => items.iter().for_each(|it| line_prefixes(&it.children, out)),
+            BlockKind::Quote { children } => line_prefixes(children, out, suffixes),
+            BlockKind::List { items, .. } => items.iter().for_each(|it| line_prefixes(&it.children, out, suffixes)),
             _ => {}
         }
     }
@@ -550,12 +561,16 @@ pub fn plain_document(text: &str) -> Doc {
     for b in &blocks {
         block_stops(b, &mut stops);
     }
-    Doc { blocks, stops, unwrap: Vec::new(), prefixes: Vec::new(), link_defs: Vec::new(), notes: Vec::new(), refs_sig: 0 }
+    Doc { blocks, stops, unwrap: Vec::new(), prefixes: Vec::new(), suffixes: Vec::new(), link_defs: Vec::new(), notes: Vec::new(), refs_sig: 0 }
 }
 
 pub fn block_stops(b: &Block, out: &mut Vec<R>) {
     match &b.kind {
         BlockKind::Paragraph(inl) => out.extend(inl.lines.iter().cloned()),
+        BlockKind::Heading { content, marker, setext: true, .. } => {
+            out.extend(content.lines.iter().cloned());
+            out.push(marker.clone());
+        }
         BlockKind::Heading { .. } => out.push(b.range.clone()),
         BlockKind::Code { open, close, body, .. } => {
             out.push(open.clone());
@@ -595,7 +610,7 @@ pub fn block_stops(b: &Block, out: &mut Vec<R>) {
             children.iter().for_each(|c| block_stops(c, out));
         }
         BlockKind::LinkDef { .. } => out.push(b.range.clone()),
-        BlockKind::Html { lines, .. } => out.extend(lines.iter().cloned()),
+        BlockKind::Html { lines, .. } | BlockKind::Comment { lines } => out.extend(lines.iter().cloned()),
     }
 }
 
@@ -926,6 +941,7 @@ fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
                         level,
                         marker: t.start..t.start + mlen.min(t.text.len()),
                         content: inlines_of(&[content]),
+                        setext: false,
                     },
                 });
                 i += 1;
@@ -964,6 +980,14 @@ fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
                 let (block, next) = parse_list(lines, i, m, unwrap);
                 out.push(block);
                 i = next;
+                continue;
+            }
+            if let Some(last) = comment_block(lines, i, t.text) {
+                out.push(Block {
+                    range: line.start..lines[last].end(),
+                    kind: BlockKind::Comment { lines: lines[i..=last].iter().map(|l| l.range()).collect() },
+                });
+                i = last + 1;
                 continue;
             }
             if let Some(end) = html_block_start(t.text) {
@@ -1018,13 +1042,21 @@ fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
                 }
             }
         }
-        // Paragraph.
+        // Paragraph (or the text of a setext heading, when an underline follows).
         let mut j = i;
         let mut para = Vec::new();
+        let mut setext = None;
         while j < lines.len() {
             let lt = lines[j];
             if lt.is_blank() {
                 break;
+            }
+            if j > i {
+                if let Some(level) = setext_underline(lt.text) {
+                    setext = Some((level, lt.trim_start()));
+                    j += 1;
+                    break;
+                }
             }
             if j > i && starts_block(lt.text) {
                 break;
@@ -1035,8 +1067,19 @@ fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
             para.push(lt.trim_start());
             j += 1;
         }
-        let range = para[0].start..para[para.len() - 1].end();
-        out.push(Block { range, kind: BlockKind::Paragraph(inlines_of(&para)) });
+        let last = para.len() - 1;
+        match setext {
+            Some((level, under)) => {
+                // A heading's text ends at its last character (trailing blanks are not part of it).
+                para[last] = Line { start: para[last].start, text: para[last].text.trim_end() };
+                let marker = under.start..under.start + under.text.trim_end().len();
+                out.push(Block { range: para[0].start..marker.end, kind: BlockKind::Heading { level, marker, content: inlines_of(&para), setext: true } });
+            }
+            None => {
+                let range = para[0].start..para[last].end();
+                out.push(Block { range, kind: BlockKind::Paragraph(inlines_of(&para)) });
+            }
+        }
         i = j;
     }
     out
@@ -1078,6 +1121,39 @@ fn parse_footnote(lines: &[Line], i: usize, t: Line, label: R, mlen: usize, unwr
     let label = t.start + label.start..t.start + label.end;
     let children = if content.len() == 1 && first.is_blank() { Vec::new() } else { parse_blocks(&content, false, unwrap) };
     (Block { range: t.start..lines[last].end(), kind: BlockKind::Footnote { label, marker, children } }, last + 1)
+}
+
+/// A setext underline (up to 3 spaces, then 3 or more `=` or `-`, trailing blanks): its level.
+/// CommonMark takes a single one; three keep a line from turning into a heading while `-` or `==`
+/// is typed under it.
+fn setext_underline(line: &str) -> Option<u8> {
+    let (cols, bytes) = indent_of(line);
+    let t = line[bytes..].trim_end();
+    if cols >= 4 || t.len() < 3 {
+        return None;
+    }
+    if t.bytes().all(|b| b == b'=') {
+        Some(1)
+    } else if t.bytes().all(|b| b == b'-') {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// An Obsidian comment block starting at line `i` (`t`: its text without indentation): `%%` …
+/// `%%` with nothing after the closing one. Its last line, or None (no closing `%%`: not one).
+fn comment_block(lines: &[Line], i: usize, t: &str) -> Option<usize> {
+    let rest = t.strip_prefix("%%")?;
+    if let Some(close) = rest.find("%%") {
+        return rest[close + 2..].trim().is_empty().then_some(i);
+    }
+    for (j, l) in lines.iter().enumerate().skip(i + 1) {
+        if let Some(close) = l.text.find("%%") {
+            return l.text[close + 2..].trim().is_empty().then_some(j);
+        }
+    }
+    None
 }
 
 fn row_of(line: Line) -> Row {
@@ -1420,6 +1496,15 @@ fn scan_ref_link(s: &str, i: usize) -> Option<(usize, usize)> {
     (!key.is_empty() && REFS.with(|r| r.borrow().links.contains(&key))).then_some((text_end, end))
 }
 
+/// An Obsidian tag `#tag` at `i` (after a line start or a blank): its end. Letters (any script),
+/// digits, `_`, `-` and `/`; not digits only (`#123` is an issue number, not a tag).
+fn scan_tag(s: &str, i: usize) -> Option<usize> {
+    let body = &s[i + 1..];
+    let len = body.char_indices().find(|(_, c)| !(c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))).map_or(body.len(), |(k, _)| k);
+    let tag = &body[..len];
+    (!tag.is_empty() && !tag.chars().all(|c| c.is_ascii_digit())).then_some(i + 1 + len)
+}
+
 /// `[^label]` at `i` with a definition: (label range, end).
 fn scan_footnote_ref(s: &str, i: usize) -> Option<(R, usize)> {
     let rest = s[i..].strip_prefix("[^")?;
@@ -1751,6 +1836,11 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
             b'h' | b'w' if i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'\n' | b'*' | b'_' | b'~' | b'(') || b[i - 1] >= 0x80 => {
                 scan_bare_url(s, i).map(|end| (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + i..base + end } }, end))
             }
+            b'%' if s[i..].starts_with("%%") => s[i + 2..].find("%%").map(|close| {
+                let end = i + 2 + close + 2;
+                (Inline { range: base + i..base + end, kind: InlineKind::Comment }, end)
+            }),
+            b'#' if i == 0 || s[..i].ends_with(char::is_whitespace) => scan_tag(s, i).map(|end| (Inline { range: base + i..base + end, kind: InlineKind::Tag }, end)),
             b'*' | b'_' | b'~' | b'=' => {
                 let run = count_run(b, i, c);
                 match try_delim(s, i, c, run, base) {
@@ -1807,6 +1897,7 @@ mod tests {
                 InlineKind::FootnoteRef { .. } => "note",
                 InlineKind::Html { .. } => "html",
                 InlineKind::Comment => "comment",
+                InlineKind::Tag => "tag",
             })
             .collect()
     }
@@ -1820,7 +1911,9 @@ mod tests {
                 BlockKind::Footnote { .. } => "footnote",
                 BlockKind::LinkDef { .. } => "linkdef",
                 BlockKind::Html { .. } => "html",
+                BlockKind::Comment { .. } => "comment",
                 BlockKind::Heading { .. } => "heading",
+                BlockKind::Rule { .. } => "rule",
                 BlockKind::List { .. } => "list",
                 _ => "other",
             })
@@ -1853,6 +1946,36 @@ mod tests {
         let plain = parse_document("[ref] [^1]\n");
         let BlockKind::Paragraph(p) = &plain.blocks[0].kind else { panic!() };
         assert_eq!(kinds(&p.nodes), ["text"]);
+    }
+
+    #[test]
+    fn obsidian_tags_comments_and_setext_headings() {
+        // Tags: after a line start or a blank; letters of any script, digits, _ - /; not digits only.
+        let src = "#tag 中文#no #标签/子 #123 C#x issue #1a (#paren) `#code` https://e.com/#frag";
+        let doc = parse_document(src);
+        let BlockKind::Paragraph(p) = &doc.blocks[0].kind else { panic!() };
+        let tags: Vec<&str> = p.nodes.iter().filter(|n| matches!(n.kind, InlineKind::Tag)).map(|n| &src[n.range.clone()]).collect();
+        assert_eq!(tags, ["#tag", "#标签/子", "#1a"]);
+
+        // %% comments: inline, and blocks of their own lines (across empty lines); no closing %%, no comment.
+        let src = "a %%hidden%% b\n\n%%\nblock\n\nstill\n%%\n\n%% one line %%\n\n%% no close\ntext\n";
+        let doc = parse_document(src);
+        assert_eq!(block_kinds(&doc.blocks), ["para", "blank", "comment", "blank", "comment", "blank", "para", "blank"]);
+        let BlockKind::Paragraph(p) = &doc.blocks[0].kind else { panic!() };
+        assert_eq!(kinds(&p.nodes), ["text", "comment", "text"]);
+        let BlockKind::Comment { lines } = &doc.blocks[2].kind else { panic!() };
+        assert_eq!(lines.len(), 5);
+
+        // Setext headings: 3 or more = / - under text; a --- after an empty line stays a rule.
+        let src = "Title\nmore\n===\n\nSub\n---\n\npara\n\n---\n\n-- x\nno\n==\n";
+        let doc = parse_document(src);
+        assert_eq!(block_kinds(&doc.blocks), ["heading", "blank", "heading", "blank", "para", "blank", "rule", "blank", "para", "blank"]);
+        let BlockKind::Heading { level, marker, content, setext } = &doc.blocks[0].kind else { panic!() };
+        assert_eq!((*level, &src[marker.clone()], *setext), (1, "===", true));
+        assert_eq!(content.lines.iter().map(|l| &src[l.clone()]).collect::<Vec<_>>(), ["Title", "more"]);
+        assert!(matches!(doc.blocks[2].kind, BlockKind::Heading { level: 2, setext: true, .. }));
+        assert!(doc.stops.contains(marker), "the underline is a caret position");
+        assert_eq!(doc.suffixes.first().map(|r| &src[r.clone()]), Some("\n==="));
     }
 
     #[test]

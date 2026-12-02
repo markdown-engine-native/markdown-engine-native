@@ -72,7 +72,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 `acceptsMouse`（关掉后不接鼠标、不设指针，外面的卡片接管点击和拖动）。页边默认 0。`MDCustomBlockProvider` 和 `MDCustomBlocks` 在主线程上（`@MainActor`）。
 
 脚注由两个视图自己处理，不经过 `onLinkClick`：点引用（编辑视图里 ⌘ 点击）滚到定义，点定义开头的编号滚回第一处引用，鼠标停在引用上显示脚注内容。
-要自己处理时用 `engine.footnote(at:)`。`MDEngine.markdown(fromHTML:)` 把剪贴板里的 HTML（网页、Word、Pages、Google 文档）转成 Markdown；代码编辑器复制的内容返回 nil，应按纯文字粘贴。
+要自己处理时用 `engine.footnote(at:)`。`#标签` 的点击交给 `onTagClick`（编辑视图 ⌘ 点击，只读时普通点击；不设就不能点），`engine.tags` 是文档的全部标签（属性里的 `tags` 在前）。`MDEngine.markdown(fromHTML:)` 把剪贴板里的 HTML（网页、Word、Pages、Google 文档）转成 Markdown；代码编辑器复制的内容返回 nil，应按纯文字粘贴。
 
 演示 App（`demo/macos`）就是用这个包写的，可以当例子看。
 

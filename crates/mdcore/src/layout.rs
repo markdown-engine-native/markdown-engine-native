@@ -571,8 +571,12 @@ impl Engine {
             }
             prev = Some(k);
             let laid = if let BlockKind::Blank { lines, sep } = &b.kind {
-                let gap = if k + 1 < n && !self.gap_taken(&text, &blocks, k) { self.gap_before(&blocks[k + 1]) } else { 0.0 };
-                Arc::new(blank_block(lines, b.range.start, !sep, gap, line_h, content_w))
+                let gap = match self.next_shown(&text, &blocks, k) {
+                    Some(j) if !self.gap_taken(&text, &blocks, k) => self.gap_before(&blocks[j]),
+                    _ => 0.0,
+                };
+                let open = self.open_line_in(&b.range);
+                Arc::new(blank_block(lines, b.range.start, !sep || open, gap, line_h, content_w))
             } else {
                 let key = {
                     let mut h = DefaultHasher::new();
@@ -739,7 +743,7 @@ impl Engine {
     fn hidden(&self, src: &str, b: &Block) -> bool {
         !self.editable
             && match &b.kind {
-                BlockKind::LinkDef { .. } => true,
+                BlockKind::LinkDef { .. } | BlockKind::Comment { .. } => true,
                 BlockKind::Html { lines, .. } => crate::html_in::html_block_markdown(&joined_lines(src, lines)).trim().is_empty(),
                 _ => false,
             }
@@ -753,6 +757,17 @@ impl Engine {
             j -= 1;
         }
         j < k && (j == 0 || matches!(blocks[j - 1].kind, BlockKind::Blank { .. }))
+    }
+
+    /// The block after blank lines `k` that their gap is for: the next one shown (hidden link
+    /// definitions and comments, and the blank lines after them, which add no gap, skipped).
+    fn next_shown(&self, src: &str, blocks: &[Block], k: usize) -> Option<usize> {
+        (k + 1..blocks.len()).find(|&j| !matches!(blocks[j].kind, BlockKind::Blank { .. }) && !self.hidden(src, &blocks[j]))
+    }
+
+    /// Whether the empty line Enter just made (drawn as a line, not a gap) is in `r`.
+    fn open_line_in(&self, r: &R) -> bool {
+        self.editable && self.ed.open_line.is_some_and(|p| r.start <= p && p <= r.end)
     }
 
     fn gap_before(&self, b: &Block) -> f32 {
@@ -778,7 +793,6 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     fn layout_blocks(&mut self, src: &str, blocks: &[Block], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
         let base = self.theme.base_size;
-        let n = blocks.len();
         let mut cy = y;
         let mut first = None;
         for (k, b) in blocks.iter().enumerate() {
@@ -790,8 +804,11 @@ impl Engine {
             let (h, fb) = if let BlockKind::Blank { lines, sep } = &b.kind {
                 // Empty lines inside a quote / list item (e.g. a new empty line after Enter, or an
                 // item whose first line is empty): each is a line the caret can sit on.
-                let gap = if k + 1 < n && !self.gap_taken(src, blocks, k) { self.gap_before(&blocks[k + 1]) * 0.8 } else { 0.0 };
-                let lb = blank_block(lines, lx.base, !sep, gap, base * 1.65, w);
+                let gap = match self.next_shown(src, blocks, k) {
+                    Some(j) if !self.gap_taken(src, blocks, k) => self.gap_before(&blocks[j]) * 0.8,
+                    _ => 0.0,
+                };
+                let lb = blank_block(lines, lx.base, !sep || self.open_line_in(&b.range), gap, base * 1.65, w);
                 let fb = lb.targets.first().map(|t| cy + t.y + base * 1.2);
                 for t in lb.targets {
                     lx.targets.push(Target { x: x + t.x, y: cy + t.y, ..t });
@@ -826,15 +843,21 @@ impl Engine {
                 let r = self.place(f, &st, w, x, y, lx, true);
                 (r.height, Some(y + r.first_baseline))
             }
-            BlockKind::Heading { level, marker, content } => {
+            BlockKind::Heading { level, marker, content, setext } => {
                 let scale = self.theme.heading_scale[(*level as usize).clamp(1, 6) - 1];
                 let color = if *level == 6 { self.theme.muted } else { ctx.color };
                 let st = ParaStyle { size: base * scale, color, bold: true, mono: false, line_height: 1.3, align: Align::None };
                 let mut f = Flat::new(w);
-                if rv.marks(&b.range) {
+                if rv.marks(&b.range) && !setext {
                     f.src(src, marker.clone(), self.marker_span());
                 }
                 self.flatten(src, &content.nodes, &st, SpanState::default(), rv, &mut f);
+                // A setext heading's underline: on its own line below the text, like `## ` before it.
+                if rv.marks(&b.range) && *setext {
+                    let text_end = content.lines.last().map_or(marker.start, |l| l.end);
+                    f.atomic("\n", text_end..marker.start, SpanState::default());
+                    f.src(src, marker.clone(), self.marker_span());
+                }
                 f.placeholder(content.lines.first().map_or(marker.end, |l| l.start));
                 let r = self.place(f, &st, w, x, y, lx, true);
                 let mut h = r.height;
@@ -950,6 +973,23 @@ impl Engine {
                 (r.height, Some(y + r.first_baseline))
             }
             BlockKind::Html { lines, .. } => self.html_block(src, b, lines, x, y, w, ctx, lx),
+            BlockKind::Comment { lines } => {
+                if !self.editable {
+                    return (0.0, None);
+                }
+                // While editing: the source, muted (a note to oneself, not part of the text read).
+                let st = ParaStyle { size: base * 0.9, color: self.theme.muted, bold: false, mono: false, line_height: 1.5, align: Align::None };
+                let mut f = Flat::new(w);
+                for (k, l) in lines.iter().enumerate() {
+                    if k > 0 {
+                        f.atomic("\n", lines[k - 1].end..l.start, SpanState::default());
+                    }
+                    f.src(src, l.clone(), SpanState::default());
+                }
+                f.placeholder(b.range.start);
+                let r = self.place(f, &st, w, x, y, lx, true);
+                (r.height, Some(y + r.first_baseline))
+            }
         }
     }
 
@@ -1550,6 +1590,11 @@ impl Engine {
                     if rv.marks(&r) {
                         f.src(src, r, marker);
                     }
+                }
+                // An Obsidian tag: a pill in the accent colour (its `#` stays).
+                InlineKind::Tag => {
+                    let bg = with_alpha(self.theme.accent, if self.theme.dark { 0x38 } else { 0x1E });
+                    f.src(src, r, SpanState { color: self.theme.accent, bg, ..span });
                 }
                 InlineKind::Html { tag, open, close, children } => {
                     let alone = alone_on_line(nodes, k);
@@ -2222,9 +2267,12 @@ pub(crate) fn disp_to_src(runs: &[MapRun], d: usize) -> usize {
 }
 
 fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts: &mut FontRegistry, out: &mut Vec<Item>) -> ParaOut {
-    let mut bg = Vec::new();
+    let mut bg: Vec<Item> = Vec::new();
     let mut fg = Vec::new();
     for line in layout.lines() {
+        // Backgrounds of neighbouring runs on this line merge (a tag or code span set in two fonts,
+        // `#` and Chinese, is one pill, not two overlapping ones).
+        let line_bg = bg.len();
         for item in line.items() {
             match item {
                 PositionedLayoutItem::GlyphRun(gr) => {
@@ -2242,7 +2290,17 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
                     let base = oy + gr.baseline();
                     let adv = gr.advance();
                     if paint.bg != 0 {
-                        bg.push(Item::Rect { x: x0 - 2.0, y: base - m.ascent - 1.0, w: adv + 4.0, h: m.ascent + m.descent + 2.0, color: paint.bg, radius: 4.0 });
+                        let (l, t, r, b) = (x0 - 2.0, base - m.ascent - 1.0, x0 + adv + 2.0, base + m.descent + 1.0);
+                        let this_line = bg.len() > line_bg;
+                        match bg.last_mut() {
+                            // Only runs that touch (the rectangle reaches 2 pt past its text): a blank
+                            // between two tags keeps them apart.
+                            Some(Item::Rect { x, y, w, h, color, .. }) if this_line && *color == paint.bg && (x0 - (*x + *w - 2.0)).abs() < 0.5 => {
+                                let (nl, nt, nr, nb) = (x.min(l), y.min(t), (*x + *w).max(r), (*y + *h).max(b));
+                                (*x, *y, *w, *h) = (nl, nt, nr - nl, nb - nt);
+                            }
+                            _ => bg.push(Item::Rect { x: l, y: t, w: r - l, h: b - t, color: paint.bg, radius: 4.0 }),
+                        }
                     }
                     let glyphs: Vec<GlyphPos> = gr.positioned_glyphs().map(|g| GlyphPos { id: g.id as u16, x: ox + g.x, y: oy + g.y }).collect();
                     fg.push(Item::Glyphs { font: fid, size: run.font_size(), color: paint.color, embolden: synth.embolden(), skew: synth.skew().unwrap_or(0.0), glyphs });
@@ -2396,7 +2454,7 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool) -> u64 {
                 }
                 children.iter().for_each(|c| blk(c, rv, base, h, any));
             }
-            BlockKind::LinkDef { .. } => {}
+            BlockKind::LinkDef { .. } | BlockKind::Comment { .. } => {}
             BlockKind::Quote { children } => children.iter().for_each(|c| blk(c, rv, base, h, any)),
             BlockKind::Callout { title, line, children, .. } => {
                 if rv.marks(line) {

@@ -63,7 +63,7 @@ fn block(src: &str, doc: &Doc, b: &Block, out: &mut String, tight: bool) {
             out.push_str("$$</p>");
         }
         BlockKind::Rule { .. } => out.push_str("<hr>"),
-        BlockKind::FrontMatter { .. } | BlockKind::Blank { .. } | BlockKind::LinkDef { .. } => {}
+        BlockKind::FrontMatter { .. } | BlockKind::Blank { .. } | BlockKind::LinkDef { .. } | BlockKind::Comment { .. } => {}
         BlockKind::Html { lines, .. } => {
             for l in lines {
                 out.push_str(&src[l.clone()]);
@@ -202,6 +202,11 @@ fn inlines(src: &str, doc: &Doc, nodes: &[Inline], out: &mut String) {
                 }
             }
             InlineKind::Comment => {}
+            InlineKind::Tag => {
+                out.push_str("<span class=\"tag\">");
+                esc(&src[r], out);
+                out.push_str("</span>");
+            }
             InlineKind::AutoLink { url } => {
                 let u = &src[url.clone()];
                 let href = if u.len() > 4 && u[..4].eq_ignore_ascii_case("www.") {

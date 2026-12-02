@@ -116,6 +116,9 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// Like `onPasteImage`, but what it returns is inserted as written (`![[name.png]]`, a sized
     /// image …), not wrapped in `![](…)`. Used instead of `onPasteImage` when both are set.
     public var onPasteImageMarkdown: ((MDPastedImage) -> String?)?
+    /// A `#tag` was ⌘-clicked (a plain click when read-only): its name without `#` (search for it).
+    /// Without it tags are not clickable.
+    public var onTagClick: ((String) -> Void)?
 
     /// The properties panel shows only its header.
     public var propertiesCollapsed: Bool {
@@ -735,6 +738,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             MarkdownEditorView.open(link, handler: onLinkClick)
             return
         }
+        if opens, event.clickCount == 1, let onTagClick, let tag = engine.tag(at: p) {
+            onTagClick(tag)
+            return
+        }
         let collapsed = engine.propertiesCollapsed
         engine.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
         engineDidChange()
@@ -785,7 +792,8 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         guard bounds.contains(p) else { return }
         let link = engine.link(at: p)
         let note = link == nil ? engine.footnote(at: p) : nil
-        if flags.contains(.command) || !engine.isEditable, link != nil || note != nil {
+        let tag = link == nil && note == nil && onTagClick != nil ? engine.tag(at: p) : nil
+        if flags.contains(.command) || !engine.isEditable, link != nil || note != nil || tag != nil {
             NSCursor.pointingHand.set()
         } else {
             NSCursor.iBeam.set()

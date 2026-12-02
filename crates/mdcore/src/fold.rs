@@ -36,14 +36,16 @@ impl Engine {
         let blocks = &self.doc.blocks;
         let mut out = Vec::new();
         for (k, b) in blocks.iter().enumerate() {
-            let BlockKind::Heading { level, marker, content } = &b.kind else { continue };
+            let BlockKind::Heading { level, marker, content, setext } = &b.kind else { continue };
             let level = *level;
             let text_start = content.lines.first().map_or(marker.end, |l| l.start);
+            // A setext heading's underline is not drawn: its line ends where its text does.
+            let line_end = if *setext { content.lines.last().map_or(b.range.end, |l| l.end) } else { b.range.end };
             let m = (k + 1..blocks.len()).find(|&j| matches!(blocks[j].kind, BlockKind::Heading { level: l, .. } if l <= level)).unwrap_or(blocks.len());
             if !blocks[k + 1..m].iter().any(|c| !matches!(c.kind, BlockKind::Blank { .. })) {
                 continue;
             }
-            out.push(Section { block: k, level, start: b.range.start, text_start, line_end: b.range.end, hidden: blocks[k + 1].range.start..blocks[m - 1].range.end });
+            out.push(Section { block: k, level, start: b.range.start, text_start, line_end, hidden: blocks[k + 1].range.start..blocks[m - 1].range.end });
         }
         out
     }

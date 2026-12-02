@@ -452,6 +452,11 @@ pub fn run_case(case: &Case) -> Outcome {
     fresh.layout(WIDTH);
     serve_images(&mut fresh, &case.options);
     fresh.set_selection(sel_a, sel_f);
+    if e.ed.open_line.is_some() {
+        fresh.ed.open_line = e.ed.open_line;
+        (fresh.ed.anchor, fresh.ed.focus) = (sel_a, sel_f);
+        fresh.relayout();
+    }
     fresh.ed.affinity = aff;
     let fresh_caret = fresh.caret_rect(sel_f, aff);
     let close = |a: Option<(f32, f32, f32, f32)>, b: Option<(f32, f32, f32, f32)>| match (a, b) {

@@ -163,6 +163,12 @@ pub struct EditState {
     redo: Vec<Change>,
     drag: Drag,
     pub(crate) find: Option<Find>,
+    /// An empty line Enter just made where the document has only a gap between two blocks (a
+    /// paragraph split by Enter between its lines): the caret may stay there, drawn as a line,
+    /// until it moves or text is typed on it.
+    pub(crate) open_line: Option<usize>,
+    /// Set while the Enter command runs (its text change may make such a line).
+    making_line: bool,
 }
 
 impl EditState {
@@ -296,9 +302,16 @@ impl Engine {
     /// Moves `p` to the nearest place the caret may rest: inside a line's content, never inside a
     /// hidden container prefix. `dir` picks the side when `p` is between stops (0 = nearest).
     pub(crate) fn snap(&self, p: usize, dir: i32) -> usize {
+        if self.ed.open_line == Some(p) {
+            return p;
+        }
         let q = self.snap_to_stop(p, dir);
-        // Markers never shown: a heading / callout prefix is not a place for the caret.
+        // Markers never shown: a heading / callout prefix is not a place for the caret, nor a
+        // setext heading's underline (forward it is skipped, otherwise the text's end).
         if !self.reveal_markers {
+            if let Some(r) = self.doc.suffixes.iter().find(|r| r.start < q && q <= r.end) {
+                return if dir > 0 && r.end < self.text.len() && self.snap_to_stop(r.end + 1, 1) > r.end { self.snap(r.end + 1, 1) } else { r.start };
+            }
             let pre = &self.doc.prefixes;
             let i = pre.partition_point(|r| r.end <= q);
             if let Some(r) = pre.get(i).filter(|r| r.start <= q && q < r.end) {
@@ -358,6 +371,7 @@ impl Engine {
     }
 
     pub fn set_selection(&mut self, anchor: usize, focus: usize) {
+        self.ed.open_line = None;
         self.ed.anchor = self.snap(anchor.min(self.text.len()), 0);
         self.ed.focus = self.snap(focus.min(self.text.len()), 0);
         self.ed.preferred_x = None;
@@ -373,7 +387,7 @@ impl Engine {
                 b.range.start <= p
                     && p <= b.range.end
                     && match &b.kind {
-                        BlockKind::Code { .. } | BlockKind::Math { .. } | BlockKind::FrontMatter { .. } | BlockKind::Html { .. } | BlockKind::Table { .. } => true,
+                        BlockKind::Code { .. } | BlockKind::Math { .. } | BlockKind::FrontMatter { .. } | BlockKind::Html { .. } | BlockKind::Comment { .. } | BlockKind::Table { .. } => true,
                         BlockKind::Quote { children } | BlockKind::Callout { children, .. } | BlockKind::Footnote { children, .. } => walk(children, p),
                         BlockKind::List { items, .. } => items.iter().any(|it| walk(&it.children, p)),
                         _ => false,
@@ -429,6 +443,13 @@ impl Engine {
         self.reparse();
         // An edit that leaves the caret in a folded section (Enter at a folded heading's end) opens it.
         self.open_folds_at(caret);
+        // Enter made an empty line that is only a gap between two blocks: the caret stays on it.
+        if self.ed.making_line && self.snap_to_stop(caret, 0) != caret {
+            let (ls, le) = self.line_bounds(caret);
+            if self.text[ls..le].trim().is_empty() {
+                self.ed.open_line = Some(caret);
+            }
+        }
         let caret = self.snap(caret, 0);
         self.ed.anchor = caret;
         self.ed.focus = caret;
@@ -446,6 +467,7 @@ impl Engine {
     }
 
     pub fn undo(&mut self) -> bool {
+        self.ed.open_line = None;
         if self.ed.marked.is_some() || !self.editable {
             return false;
         }
@@ -461,6 +483,7 @@ impl Engine {
     }
 
     pub fn redo(&mut self) -> bool {
+        self.ed.open_line = None;
         if self.ed.marked.is_some() || !self.editable {
             return false;
         }
@@ -480,6 +503,7 @@ impl Engine {
     // -----------------------------------------------------------------------
 
     pub fn command(&mut self, code: u32) {
+        let open = self.ed.open_line;
         let extend = code & cmd::EXTEND != 0;
         match code & 0xFF {
             cmd::LEFT => self.move_h(-1, extend, false),
@@ -509,7 +533,11 @@ impl Engine {
                     }
                 }
             }
-            cmd::NEWLINE => self.newline(),
+            cmd::NEWLINE => {
+                self.ed.making_line = true;
+                self.newline();
+                self.ed.making_line = false;
+            }
             cmd::SOFT_NEWLINE => self.soft_newline(),
             cmd::TAB => self.tab(false),
             cmd::BACKTAB => self.tab(true),
@@ -536,6 +564,12 @@ impl Engine {
         }
         if !matches!(code & 0xFF, cmd::UP | cmd::DOWN) {
             self.ed.preferred_x = None;
+        }
+        // The empty line Enter made is a line only while the caret stays on it.
+        if let Some(p) = open.filter(|&p| self.ed.open_line == Some(p) && (self.ed.focus != p || self.ed.anchor != p)) {
+            let _ = p;
+            self.ed.open_line = None;
+            self.relayout();
         }
     }
 
@@ -1022,6 +1056,7 @@ impl Engine {
     /// Inserts / deletes a row or column or sets a column's alignment. The table's source is
     /// written out again (cell contents kept verbatim) as one undo step.
     pub fn table_op(&mut self, op: u32) -> bool {
+        self.ed.open_line = None;
         use table_op::*;
         if !self.editable {
             return false;
@@ -1364,6 +1399,7 @@ impl Engine {
     // -----------------------------------------------------------------------
 
     pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
+        self.ed.open_line = None;
         // A heading's fold arrow, or the ⋯ of a folded one.
         if let Some(h) = self.fold_target_at(x, y) {
             if clicks == 1 && !shift {
@@ -1461,6 +1497,7 @@ impl Engine {
     /// The host replaces `r` (bytes) with `text` as one undo step (a completion written back, a
     /// find-and-replace of its own); the caret goes after the new text.
     pub fn replace_range(&mut self, r: Range<usize>, text: &str) {
+        self.ed.open_line = None;
         let r = floor_boundary(&self.text, r.start.min(self.text.len()))..floor_boundary(&self.text, r.end.min(self.text.len()));
         let caret = r.start + text.len();
         self.replace(r, text, caret, false);
@@ -1503,6 +1540,7 @@ impl Engine {
 
     /// Inserts typed or committed text. `repl` (UTF-16 start, length) overrides the target.
     pub fn insert_text(&mut self, s: &str, repl: Option<(usize, usize)>) {
+        self.ed.open_line = None;
         if !self.editable {
             return;
         }
@@ -1557,6 +1595,7 @@ impl Engine {
 
     /// The input method's in-progress text: it goes into the source (underlined) right away.
     pub fn set_marked_text(&mut self, s: &str, sel: (usize, usize), repl: Option<(usize, usize)>) {
+        self.ed.open_line = None;
         if !self.editable {
             return;
         }

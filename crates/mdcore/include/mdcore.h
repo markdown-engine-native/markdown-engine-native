@@ -216,6 +216,10 @@ bool md_unfold_at(MdEngine *e, uint32_t pos);
 // to go to (a reference's definition text, a label's first reference); text: for a reference the
 // definition as plain text (hover text), empty for a label.
 bool md_footnote_at(MdEngine *e, float x, float y, uint32_t *jump, const uint8_t **text, size_t *text_len);
+// Obsidian tags: the #tag drawn at a document point (name without #); all tags of the document (the
+// tags property, then #tags in the text, each once), one per line.
+bool md_tag_at(MdEngine *e, float x, float y, const uint8_t **tag, size_t *tag_len);
+void md_tags(MdEngine *e, const uint8_t **out, size_t *out_len);
 
 // Outline. md_outline collects the headings and returns how many; md_outline_item reads one
 // (level 1-6, text with markers removed, UTF-16 position of its line) until the next md_outline.
