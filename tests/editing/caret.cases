@@ -51,12 +51,27 @@ keys: <Left><Left>
 after:
 a **b‸** c
 
-=== 词移动：中文连续汉字算一个词
+=== 词移动：「你好」是一个词，后面接着英文词
 before:
 ‸你好 world
 keys: <M-Right><M-Right>
 after:
 你好 world‸
+
+=== 词移动：一串汉字按词典分词，逐词停
+ref: macOS / 安卓的文本框：⌥→、Ctrl+→ 在中文里按词移动（ICU 词典：社会 / 主义 / 初级 / 阶段）
+before:
+‸社会主义初级阶段
+keys: <M-Right><M-Right>
+after:
+社会主义‸初级阶段
+
+=== 按词删除：中文删掉前面一个词
+before:
+社会主义初级‸阶段
+keys: <M-BS>
+after:
+社会主义‸阶段
 
 === 段落末尾回车，后面隔着空行还有一段：光标到新的一行，打字接在这一段下面
 ref: Obsidian：回车就是换行，新行紧挨着上一段

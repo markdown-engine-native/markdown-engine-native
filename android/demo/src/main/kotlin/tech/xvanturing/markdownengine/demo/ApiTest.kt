@@ -98,6 +98,22 @@ class ApiTest(private val view: MarkdownView, private val done: (String) -> Unit
             check(view.engine.selectedText == "hello", "a long press selects the word (\"${view.engine.selectedText}\")")
             check(view.handles == MarkdownView.Handles.SELECTION, "and shows the selection's handles (${view.handles})")
         }
+        // A long press in Chinese selects the dictionary's word, not the whole run.
+        val zh = "社会主义初级阶段\n"
+        step {
+            view.setText(zh)
+            val (x, y) = at(zh.indexOf("义"))
+            touch(MotionEvent.ACTION_DOWN, x + 4 * density, y)
+        }
+        step(900) {
+            val (x, y) = at(zh.indexOf("义"))
+            touch(MotionEvent.ACTION_UP, x + 4 * density, y)
+        }
+        step(200) {
+            check(view.engine.selectedText == "主义", "a long press in Chinese selects a word (\"${view.engine.selectedText}\")")
+            view.setText(doc)
+            view.engine.select(doc.indexOf("hello"), 5)
+        }
         // Dragging the end handle to the end of "world" extends the selection.
         val worldEnd = doc.indexOf("world") + 5
         step {

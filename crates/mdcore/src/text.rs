@@ -123,8 +123,43 @@ fn class(c: char) -> Class {
     }
 }
 
-/// End of the word at or after `p` (whitespace and punctuation are skipped first). A run of CJK
-/// characters counts as one word: no dictionary yet.
+/// The run of characters of class `k` around byte `p` (`p` itself or the character before it is
+/// in it).
+fn run_around(s: &str, p: usize, k: Class) -> (usize, usize) {
+    let mut start = p;
+    for (i, ch) in s[..p].char_indices().rev() {
+        if class(ch) != k {
+            break;
+        }
+        start = i;
+    }
+    let mut end = p;
+    for (i, ch) in s[p..].char_indices() {
+        if class(ch) != k {
+            break;
+        }
+        end = p + i + ch.len_utf8();
+    }
+    (start, end.max(start))
+}
+
+/// Word boundaries in a run of Chinese / Japanese characters (byte offsets in the run, 0 and its
+/// length included), from ICU4X's dictionary (as Android's own text fields have it): 「社会主义初级
+/// 阶段」 → 社会 / 主义 / 初级 / 阶段.
+fn cjk_breaks(run: &str) -> Vec<usize> {
+    let seg = icu_segmenter::WordSegmenter::new_auto(Default::default());
+    let mut b: Vec<usize> = seg.segment_str(run).collect();
+    if b.first() != Some(&0) {
+        b.insert(0, 0);
+    }
+    if b.last() != Some(&run.len()) {
+        b.push(run.len());
+    }
+    b
+}
+
+/// End of the word at or after `p` (whitespace and punctuation are skipped first). In Chinese /
+/// Japanese text a word is what the dictionary says (`cjk_breaks`).
 pub fn next_word(s: &str, p: usize) -> usize {
     let mut it = s[p..].char_indices().peekable();
     while let Some(&(_, c)) = it.peek() {
@@ -134,8 +169,13 @@ pub fn next_word(s: &str, p: usize) -> usize {
             break;
         }
     }
-    let Some(&(_, c0)) = it.peek() else { return s.len() };
+    let Some(&(i0, c0)) = it.peek() else { return s.len() };
     let k = class(c0);
+    if k == Class::Cjk {
+        let q = p + i0;
+        let (rs, re) = run_around(s, q, k);
+        return cjk_breaks(&s[rs..re]).into_iter().map(|b| rs + b).find(|&b| b > q).unwrap_or(re);
+    }
     while let Some(&(i, c)) = it.peek() {
         if class(c) != k {
             return p + i;
@@ -154,8 +194,13 @@ pub fn prev_word(s: &str, p: usize) -> usize {
             break;
         }
     }
-    let Some(&(_, c0)) = it.peek() else { return 0 };
+    let Some(&(i0, c0)) = it.peek() else { return 0 };
     let k = class(c0);
+    if k == Class::Cjk {
+        let q = i0 + c0.len_utf8();
+        let (rs, re) = run_around(s, q, k);
+        return cjk_breaks(&s[rs..re]).into_iter().rev().map(|b| rs + b).find(|&b| b < q).unwrap_or(rs);
+    }
     let mut start = p;
     while let Some(&(i, c)) = it.peek() {
         if class(c) != k {
@@ -167,27 +212,22 @@ pub fn prev_word(s: &str, p: usize) -> usize {
     start
 }
 
-/// The word (or run of whitespace / punctuation) around `p`, for double-click.
+/// The word (or run of whitespace / punctuation) around `p`, for double-click and long press. In
+/// Chinese / Japanese text, the dictionary's word (`cjk_breaks`), not the whole run.
 pub fn word_at(s: &str, p: usize) -> (usize, usize) {
     let p = floor_boundary(s, p);
     let c = s[p..].chars().next().or_else(|| s[..p].chars().next_back());
     let Some(c) = c else { return (p, p) };
     let k = class(c);
-    let mut start = p;
-    for (i, ch) in s[..p].char_indices().rev() {
-        if class(ch) != k {
-            break;
-        }
-        start = i;
+    let (start, end) = run_around(s, p, k);
+    if k != Class::Cjk {
+        return (start, end);
     }
-    let mut end = p;
-    for (i, ch) in s[p..].char_indices() {
-        if class(ch) != k {
-            break;
-        }
-        end = p + i + ch.len_utf8();
-    }
-    (start, end.max(start))
+    let b = cjk_breaks(&s[start..end]);
+    let at = p - start;
+    // The word holding the character at `p` (at the run's end: the last word).
+    let i = b.partition_point(|&x| x <= at).clamp(1, b.len() - 1);
+    (start + b[i - 1], start + b[i])
 }
 
 #[cfg(test)]
@@ -220,5 +260,28 @@ mod tests {
         assert_eq!(next_word(s, 5), 13);
         assert_eq!(prev_word(s, s.len()), 14);
         assert_eq!(word_at(s, 8), (7, 13));
+    }
+
+    #[test]
+    fn chinese_words_from_the_dictionary() {
+        let s = "社会主义初级阶段的基本路线 Rust 已经有了空格";
+        let word = |p: usize| {
+            let (a, b) = word_at(s, p);
+            &s[a..b]
+        };
+        assert_eq!(word(0), "社会");
+        assert_eq!(word(s.find("义").unwrap()), "主义");
+        assert_eq!(word(s.find("阶").unwrap()), "阶段");
+        assert_eq!(word(s.find("空").unwrap()), "空格");
+        // At the end of a run (before the space): its last word.
+        let end = s.find(" Rust").unwrap();
+        assert_eq!(word_at(s, end - "线".len()), (s.find("路线").unwrap(), end));
+        // Moving by words stops between them.
+        assert_eq!(&s[..next_word(s, 0)], "社会");
+        assert_eq!(&s[..next_word(s, next_word(s, 0))], "社会主义");
+        assert_eq!(&s[prev_word(s, end)..end], "路线");
+        assert_eq!(&s[next_word(s, end - "线".len())..], " Rust 已经有了空格");
+        // Latin text: as before.
+        assert_eq!(word_at("snake_case word", 3), (0, 10));
     }
 }

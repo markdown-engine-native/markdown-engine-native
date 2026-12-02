@@ -1,6 +1,6 @@
 [package]
 name = "mdcore"
-version = "0.15.1"
+version = "0.16.0"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
@@ -23,6 +23,9 @@ ratex-parser = "=0.1.16"
 ratex-layout = "=0.1.16"
 ratex-types = "=0.1.16"
 ratex-katex-fonts = "=0.1.16"
+# Word boundaries for double-click / long press, with the dictionary for Chinese and Japanese
+# (already built for parley; `auto` adds the dictionary and the small Southeast Asian models).
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data", "auto"] }
 
 # The Android binding (src/jni.rs): the raw JNI types only.
 [target.'cfg(target_os = "android")'.dependencies]

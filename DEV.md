@@ -110,7 +110,7 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 `MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`resolveEmbed` + `reloadEmbeds()`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
 视图自己滚动（不要放进 ScrollView），横扫宽表格、宽公式时滚动它们；单击放光标并弹出键盘（只读时打开链接），光标下有把手可以拖动（4 秒后或打字时隐藏）；长按或双击选中一个词，选区两端有把手可以拖（拖的时候显示放大镜），松手弹出剪切、复制、粘贴、全选。把手用系统主题的图标；`handles` 给出现在显示的是哪种。
 
-还没做：自定义块、`[[…]]` 的解析和悬停、查找替换界面、折叠的点击、无障碍、列表里按内容算高度的只读视图。中文长按选中的是一整串汉字（分词库没有中文词典，macOS 双击也一样）。
+还没做：自定义块、`[[…]]` 的解析和悬停、查找替换界面、折叠的点击、无障碍、列表里按内容算高度的只读视图。
 
 ## 编译（macOS）
 
