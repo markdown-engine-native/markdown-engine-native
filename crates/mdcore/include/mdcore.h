@@ -245,6 +245,9 @@ bool md_math_check(const uint8_t *utf8, size_t len, bool display, const uint8_t 
 // at the next md_layout. md_content_x: left edge of the text column.
 void md_set_page(MdEngine *e, float top, float left, float bottom, float right, float max_width);
 float md_content_x(const MdEngine *e);
+// Frees the layout caches of an engine that is off screen (text, selection, undo and host answers stay).
+// Call md_layout again before painting or asking for geometry.
+void md_purge_caches(MdEngine *e);
 
 // Theme overrides on top of the light / dark theme, kept across md_set_theme; md_theme_reset drops
 // them. Colours are 0xRRGGBBAA. Values: heading size (x text size), space above a heading (x text
@@ -266,6 +269,16 @@ void md_theme_reset(MdEngine *e);
 // front matter is left out; starts with <meta charset="utf-8">. No engine needed; the result stays
 // valid until the next call on this thread.
 void md_to_html(const uint8_t *utf8, size_t len, const uint8_t **out, size_t *out_len);
+
+// Host edits: replace a UTF-16 range with text as one undo step (caret after it); a custom block's view
+// writes its source back (body lines, no fences; container prefixes kept). Nothing in a read-only engine.
+void md_replace_range(MdEngine *e, uint32_t start, uint32_t range_len, const uint8_t *utf8, size_t len);
+bool md_custom_replace_source(MdEngine *e, uint32_t id, const uint8_t *utf8, size_t len);
+
+// Highlights under the text (UTF-16 ranges, 0xRRGGBBAA), replacing the previous set; count 0 clears.
+// They do not follow edits: meant for read-only views.
+typedef struct { uint32_t start, len, color; } MdHighlight;
+void md_set_highlights(MdEngine *e, const MdHighlight *ranges, size_t count);
 
 #ifdef __cplusplus
 }

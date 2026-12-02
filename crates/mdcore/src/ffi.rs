@@ -1053,3 +1053,62 @@ pub unsafe extern "C" fn md_to_html(utf8: *const u8, len: usize, out: *mut *cons
         }
     });
 }
+
+// ---------------------------------------------------------------------------
+// Host edits and highlights
+// ---------------------------------------------------------------------------
+
+/// Replaces the UTF-16 range with `utf8` as one undo step (a completion written back); the
+/// caret goes after the new text. Does nothing in a read-only engine.
+///
+/// # Safety
+/// `e` valid; `utf8` readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_replace_range(e: *mut Engine, start: u32, range_len: u32, utf8: *const u8, len: usize) {
+    let e = unsafe { &mut *e };
+    let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+    let a = crate::text::u16_to_u8(e.source(), start as usize);
+    let b = crate::text::u16_to_u8(e.source(), (start + range_len) as usize);
+    e.replace_range(a..b, &s);
+}
+
+/// A custom block's view writes its source back (body lines, no fences) as one undo step.
+/// False when no block has this id after the last layout.
+///
+/// # Safety
+/// `e` valid; `utf8` readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_custom_replace_source(e: *mut Engine, id: u32, utf8: *const u8, len: usize) -> bool {
+    let e = unsafe { &mut *e };
+    let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+    e.replace_custom_source(id, &s)
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MdHighlight {
+    pub start: u32,
+    pub len: u32,
+    /// 0xRRGGBBAA
+    pub color: u32,
+}
+
+/// Highlights drawn under the text (UTF-16 ranges and colours), replacing the previous ones;
+/// count 0 clears them. They do not move with edits: meant for read-only views.
+///
+/// # Safety
+/// `e` valid; `ranges` readable for `count` items (may be null when count is 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_highlights(e: *mut Engine, ranges: *const MdHighlight, count: usize) {
+    let e = unsafe { &mut *e };
+    let items = if count == 0 || ranges.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(ranges, count) } };
+    let src = e.source().to_string();
+    e.underlays = items
+        .iter()
+        .map(|h| {
+            let a = crate::text::u16_to_u8(&src, h.start as usize);
+            let b = crate::text::u16_to_u8(&src, (h.start + h.len) as usize);
+            (a..b, h.color)
+        })
+        .collect();
+}

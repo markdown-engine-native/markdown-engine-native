@@ -314,6 +314,8 @@ pub struct Engine {
     /// Host theme overrides, applied on top of the light / dark theme.
     theme_colors: Vec<(u32, u32)>,
     theme_values: Vec<(u32, f32)>,
+    /// Host highlights drawn under the text: (source range, colour).
+    pub underlays: Vec<(R, u32)>,
 }
 
 /// Page geometry (points). A negative value means automatic: left / right 6 % of the width
@@ -373,6 +375,7 @@ impl Engine {
             page: Page::default(),
             theme_colors: Vec::new(),
             theme_values: Vec::new(),
+            underlays: Vec::new(),
         };
         e.stats.init_ms = ms(t0);
         e
@@ -590,6 +593,14 @@ impl Engine {
         let t0 = Instant::now();
         self.paint_buf.clear();
         let start = self.placed.partition_point(|p| p.y + p.block.height < y0);
+        // Host highlights under the text (marked passages in a read-only view).
+        if !self.underlays.is_empty() {
+            for (r, color) in self.underlays.clone() {
+                for q in self.range_rects(r.start, r.end, y0, y1) {
+                    self.paint_buf.push(&Item::Rect { x: q.0, y: q.1, w: q.2, h: q.3, color, radius: 3.0 }, 0.0, 0.0);
+                }
+            }
+        }
         for p in &self.placed[start..] {
             if p.y > y1 {
                 break;

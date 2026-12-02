@@ -1388,6 +1388,49 @@ impl Engine {
         u16_to_u8(&self.text, start)..u16_to_u8(&self.text, start + len)
     }
 
+    /// The host replaces `r` (bytes) with `text` as one undo step (a completion written back, a
+    /// find-and-replace of its own); the caret goes after the new text.
+    pub fn replace_range(&mut self, r: Range<usize>, text: &str) {
+        let r = floor_boundary(&self.text, r.start.min(self.text.len()))..floor_boundary(&self.text, r.end.min(self.text.len()));
+        let caret = r.start + text.len();
+        self.replace(r, text, caret, false);
+    }
+
+    /// A custom block's view writes its source back (grapher's "save view"): the block's body is
+    /// replaced by `source` as one undo step, keeping container prefixes (`> `, list indents).
+    pub fn replace_custom_source(&mut self, id: u32, source: &str) -> bool {
+        let Some(frame) = self.custom_frames().into_iter().find(|f| f.id == id) else { return false };
+        fn find(blocks: &[Block], p: usize) -> Option<(Range<usize>, Vec<Range<usize>>)> {
+            for b in blocks {
+                if p < b.range.start || p > b.range.end {
+                    continue;
+                }
+                match &b.kind {
+                    BlockKind::Code { open, body, .. } => return Some((open.clone(), body.clone())),
+                    BlockKind::Quote { children } | BlockKind::Callout { children, .. } => return find(children, p),
+                    BlockKind::List { items, .. } => return items.iter().find_map(|it| find(&it.children, p)),
+                    _ => return None,
+                }
+            }
+            None
+        }
+        let Some((open, body)) = find(&self.doc.blocks, frame.src) else { return false };
+        let line_start = |p: usize| self.text[..p].rfind('\n').map_or(0, |i| i + 1);
+        let (range, prefix, lead) = match (body.first(), body.last()) {
+            (Some(f), Some(l)) => (f.start..l.end, self.text[line_start(f.start)..f.start].to_string(), String::new()),
+            // An empty block: the source goes on a new line after the opening fence.
+            _ => {
+                let ls = line_start(open.start);
+                let pre: String = self.text[ls..open.start].to_string();
+                (open.end..open.end, pre.clone(), format!("\n{pre}"))
+            }
+        };
+        let text = format!("{lead}{}", source.split('\n').collect::<Vec<_>>().join(&format!("\n{prefix}")));
+        let caret = self.ed.focus.min(range.start);
+        self.replace(range, &text, caret, false);
+        true
+    }
+
     /// Inserts typed or committed text. `repl` (UTF-16 start, length) overrides the target.
     pub fn insert_text(&mut self, s: &str, repl: Option<(usize, usize)>) {
         if !self.editable {
@@ -1526,6 +1569,32 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn host_replacements_are_one_undo_step() {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.set_text("see [[No".into());
+        e.layout(600.0);
+        e.replace_range(4..8, "[[Note]]");
+        assert_eq!(e.source(), "see [[Note]]");
+        assert_eq!(e.ed.focus, 12);
+        assert!(e.undo());
+        assert_eq!(e.source(), "see [[No");
+        // A custom block in a quote writes its source back with the quote prefix kept.
+        e.customs.register("anim");
+        e.set_text("> ```anim\n> a\n> ```\n".into());
+        e.layout(600.0);
+        while let Some((id, _)) = e.customs.next_request() {
+            e.customs.set_height(id, 50.0);
+        }
+        e.layout(600.0);
+        let id = e.custom_frames()[0].id;
+        assert!(e.replace_custom_source(id, "x\ny"));
+        assert_eq!(e.source(), "> ```anim\n> x\n> y\n> ```\n");
+        assert!(e.undo());
+        assert_eq!(e.source(), "> ```anim\n> a\n> ```\n");
+    }
 
     #[test]
     fn table_align_reports_the_caret_column() {
