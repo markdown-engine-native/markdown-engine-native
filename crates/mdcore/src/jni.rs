@@ -628,12 +628,19 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_custo
     unsafe { md_custom_replace_source(e(h), id as u32, b.as_ptr(), b.len()) }
 }
 
-/// Starts (or updates) a search and selects the first match from the caret on; returns the number
-/// of matches. An empty query ends it.
+/// Starts (or updates) a search (in the text as shown, or with `in_source` in the source) and
+/// selects the first match from the caret on; returns the number of matches. An empty query ends it.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_find(env: *mut JNIEnv, _: jclass, h: jlong, utf8: jbyteArray, case_sensitive: jboolean) -> jint {
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_find(
+    env: *mut JNIEnv,
+    _: jclass,
+    h: jlong,
+    utf8: jbyteArray,
+    case_sensitive: jboolean,
+    in_source: jboolean,
+) -> jint {
     let b = unsafe { bytes_in(env, utf8) };
-    unsafe { md_find(e(h), b.as_ptr(), b.len(), case_sensitive) as jint }
+    unsafe { md_find_in(e(h), b.as_ptr(), b.len(), case_sensitive, in_source) as jint }
 }
 
 #[unsafe(no_mangle)]

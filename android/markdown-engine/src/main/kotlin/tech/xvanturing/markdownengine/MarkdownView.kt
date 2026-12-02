@@ -783,9 +783,13 @@ open class MarkdownView internal constructor(
     // Find and replace (the highlights are the engine's)
     // ---------------------------------------------------------------------------------------
 
-    /** Highlights every match of [query] and selects the first from the caret on (scrolled into view); returns how many. An empty query ends the search. */
-    fun find(query: String, caseSensitive: Boolean = false): Int {
-        val n = engine.find(query, caseSensitive)
+    /**
+     * Highlights every match of [query] and selects the first from the caret on (scrolled into
+     * view); returns how many. An empty query ends the search. Searches the text as shown (also
+     * across formatting, not in hidden markers or link addresses); [inSource] the Markdown source.
+     */
+    fun find(query: String, caseSensitive: Boolean = false, inSource: Boolean = false): Int {
+        val n = engine.find(query, caseSensitive, inSource)
         afterChange()
         return n
     }

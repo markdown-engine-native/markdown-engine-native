@@ -89,7 +89,11 @@ fn is_closer(c: char) -> bool {
 pub(crate) struct Find {
     pub query: String,
     pub case: bool,
+    /// Searched in the source (markers, link addresses …) instead of the text as shown.
+    pub source: bool,
     pub matches: Vec<Range<usize>>,
+    /// For each match, the pieces of source it shows (several when it runs across hidden markers).
+    pub pieces: Vec<Vec<Range<usize>>>,
 }
 
 /// Non-overlapping matches; case-insensitive compares ASCII letters only (byte offsets stay put).
@@ -1175,18 +1179,37 @@ impl Engine {
     // Find and replace
     // -----------------------------------------------------------------------
 
-    /// Highlights every match and selects the first one at or after the selection.
+    /// Highlights every match of `q` in the text as shown (findtext.rs: also across formatting,
+    /// never in hidden markers or link addresses) and selects the first one at or after the
+    /// selection. Returns the number of matches.
     pub fn find(&mut self, q: &str, case: bool) -> usize {
+        self.find_in(q, case, false)
+    }
+
+    /// The matches of a search, as shown or in the source: (ranges, the pieces each shows).
+    pub(crate) fn find_matches_for(&self, q: &str, case: bool, source: bool) -> (Vec<Range<usize>>, Vec<Vec<Range<usize>>>) {
+        if source {
+            let m = find_matches(&self.text, q, case);
+            let p = m.iter().map(|r| vec![r.clone()]).collect();
+            (m, p)
+        } else {
+            crate::findtext::find_shown(self, q, case).into_iter().map(|f| (f.range, f.pieces)).unzip()
+        }
+    }
+
+    /// [`find`](Self::find), or with `source` in the Markdown source itself (markers, link
+    /// addresses and all).
+    pub fn find_in(&mut self, q: &str, case: bool, source: bool) -> usize {
         if q.is_empty() {
             self.ed.find = None;
             self.relayout();
             return 0;
         }
-        let matches = find_matches(&self.text, q, case);
+        let (matches, pieces) = self.find_matches_for(q, case, source);
         let n = matches.len();
         let lo = self.ed.range().0;
         let first = matches.iter().find(|m| m.start >= lo).or(matches.first()).cloned();
-        self.ed.find = Some(Find { query: q.to_string(), case, matches });
+        self.ed.find = Some(Find { query: q.to_string(), case, source, matches, pieces });
         if let Some(m) = first {
             self.ed.anchor = m.start;
             self.ed.focus = m.end;
@@ -1229,9 +1252,10 @@ impl Engine {
             }
             let mut out = String::with_capacity(self.text.len());
             let mut last = 0;
-            for m in &f.matches {
+            for (m, pieces) in f.matches.iter().zip(&f.pieces) {
                 out.push_str(&self.text[last..m.start]);
-                out.push_str(with);
+                // Across hidden markers: only what is shown is replaced, the markers stay.
+                out.push_str(&crate::findtext::replacement(&self.text, &crate::findtext::Found { range: m.clone(), pieces: pieces.clone() }, with));
                 last = m.end;
             }
             out.push_str(&self.text[last..]);
@@ -1241,11 +1265,12 @@ impl Engine {
             return f.matches.len();
         }
         let (lo, hi) = self.ed.range();
-        if !f.matches.iter().any(|m| m.start == lo && m.end == hi) {
+        let Some(k) = f.matches.iter().position(|m| m.start == lo && m.end == hi) else {
             self.find_next(false);
             return 0;
-        }
-        self.replace(lo..hi, with, lo + with.len(), false);
+        };
+        let rep = crate::findtext::replacement(&self.text, &crate::findtext::Found { range: lo..hi, pieces: f.pieces[k].clone() }, with);
+        self.replace(lo..hi, &rep, lo + with.len(), false);
         self.find_next(false);
         1
     }

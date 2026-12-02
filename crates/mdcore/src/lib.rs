@@ -8,6 +8,7 @@ pub mod custom;
 pub mod edit;
 pub mod embed;
 pub mod ffi;
+pub mod findtext;
 pub mod fold;
 pub mod fonts;
 pub mod highlight;

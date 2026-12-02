@@ -116,7 +116,7 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 自定义块：`customBlocks = MdCustomBlocks().register("anim", provider)`；`MdCustomBlockProvider` 给出高度（点）和视图，视图用 `MdCustomBlockContext` 写回源码（一次撤销）或把光标放进源码。视图是文字视图的子视图（两个视图都是 ViewGroup），跟着文字滚动；它不处理的点按落回编辑器（光标进源码），从它上面开始的竖向拖动由编辑器滚动。源码一改就换新视图。
 
-查找替换：视图的 `find(query, caseSensitive)`（返回匹配数，选中光标后第一个并滚过去，高亮由引擎画）、`findNext(backwards)`、`findStatus`、`replaceFound(with, all)`（各一次撤销）、`endFind()`；外接键盘的 Ctrl+F、Ctrl+G / Shift+Ctrl+G、F3、Ctrl+E 交给 `onFindRequest`。库里带一个现成的查找栏 `MdFindBar`（中英文；`attach(view)` 后快捷键也接好），App 也可以自己做。
+查找替换：视图的 `find(query, caseSensitive, inSource = false)`（按显示出来的文字找：跨格式也能找到，隐藏的标记、链接网址不算，所以每个匹配都能高亮；`inSource` 按原文找。返回匹配数，选中光标后第一个并滚过去，高亮由引擎画）、`findNext(backwards)`、`findStatus`、`replaceFound(with, all)`（各一次撤销）、`endFind()`；外接键盘的 Ctrl+F、Ctrl+G / Shift+Ctrl+G、F3、Ctrl+E 交给 `onFindRequest`。库里带一个现成的查找栏 `MdFindBar`（中英文；`attach(view)` 后快捷键也接好），App 也可以自己做。
 
 按标题折叠：安卓上每个可以折叠的标题都在左页边显示三角（`foldArrows`，默认开，触屏没有悬停；引擎的 `md_set_fold_arrows`），点三角或折叠后的「⋯」折叠 / 展开，光标和键盘不动；`onFoldChange` 给出折叠的标题，`engine.folds` / `engine.setFolds` 存取。
 
@@ -151,6 +151,7 @@ scripts/test.sh
 B=demo/macos/build/Build/Products/Debug/MdDemo.app/Contents/MacOS/MdDemo
 $B --snapshot out.png [--file doc.md] [--width 820] [--from 0] [--height 2400] [--dark] [--find 文字 --around-caret] [--cjk-spacing]
                      [--hscroll 400 --hscroll-at 表格里的文字]   # 把这张宽表格横向滚动 400 点
+                     [--search 文字]                              # 查找：高亮所有匹配
 $B --compare out.png                         # 同一段文字：系统 Core Text 与引擎上下对比
 $B --keytest "find:文字|key:return|type:abc" # 合成按键送进编辑器视图，打印光标附近的源码
 $B --cases tests/editing                     # 只跑真实按键路径的场景

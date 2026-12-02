@@ -171,8 +171,13 @@ bool md_table_op(MdEngine *e, uint32_t op);
 // Alignment of the caret's column as MD_TABLE_ALIGN_LEFT / CENTER / RIGHT / NONE; 0 outside a table.
 uint32_t md_table_align(const MdEngine *e);
 
-// Find and replace. md_find selects the first match at or after the selection; empty query ends.
+// Find and replace. md_find searches the text as shown (also across formatting: **粗体**English is
+// found as 粗体English; not in hidden markers or link addresses, so every match can be highlighted)
+// and selects the first match at or after the selection; empty query ends. md_find_in with in_source
+// searches the Markdown source instead. Replacing a match that runs across hidden markers replaces
+// only what is shown and keeps the markers.
 uint32_t md_find(MdEngine *e, const uint8_t *utf8, size_t len, bool case_sensitive);
+uint32_t md_find_in(MdEngine *e, const uint8_t *utf8, size_t len, bool case_sensitive, bool in_source);
 bool md_find_next(MdEngine *e, bool backwards);
 void md_find_status(const MdEngine *e, uint32_t *count, int32_t *current);
 uint32_t md_replace(MdEngine *e, const uint8_t *utf8, size_t len, bool all);

@@ -484,9 +484,12 @@ public final class MDEngine {
 
     // MARK: Find
 
-    @discardableResult public func find(_ q: String, caseSensitive: Bool) -> Int {
+    /// Highlights every match of `q` and selects the first from the selection on; returns how
+    /// many. Searches the text as shown (also across formatting, not in hidden markers or link
+    /// addresses); `inSource` searches the Markdown source itself.
+    @discardableResult public func find(_ q: String, caseSensitive: Bool, inSource: Bool = false) -> Int {
         var q = q
-        return q.withUTF8 { Int(md_find(raw, $0.baseAddress, $0.count, caseSensitive)) }
+        return q.withUTF8 { Int(md_find_in(raw, $0.baseAddress, $0.count, caseSensitive, inSource)) }
     }
 
     @discardableResult public func findNext(backwards: Bool) -> Bool { md_find_next(raw, backwards) }

@@ -583,16 +583,26 @@ pub unsafe extern "C" fn md_table_op(e: *mut Engine, op: u32) -> bool {
     })
 }
 
-/// Starts (or updates) a search; returns the number of matches. An empty query ends it.
+/// Starts (or updates) a search in the text as shown (also across formatting; not in hidden
+/// markers or link addresses); returns the number of matches. An empty query ends it.
 ///
 /// # Safety
 /// `e` valid; `utf8` points to `len` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_find(e: *mut Engine, utf8: *const u8, len: usize, case_sensitive: bool) -> u32 {
+    unsafe { md_find_in(e, utf8, len, case_sensitive, false) }
+}
+
+/// `md_find`, or with `in_source` in the Markdown source itself (markers, link addresses and all).
+///
+/// # Safety
+/// `e` valid; `utf8` points to `len` readable bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_find_in(e: *mut Engine, utf8: *const u8, len: usize, case_sensitive: bool, in_source: bool) -> u32 {
     guard(move || {
         let e = unsafe { &mut *e };
         let q = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
-        e.find(&q, case_sensitive) as u32
+        e.find_in(&q, case_sensitive, in_source) as u32
     })
 }
 

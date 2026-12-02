@@ -564,9 +564,10 @@ impl Engine {
         let text = &self.text;
         self.doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_document(text)))
             .unwrap_or_else(|_| crate::parse::plain_document(text));
-        let found = self.ed.find.as_ref().map(|f| crate::edit::find_matches(&self.text, &f.query, f.case));
-        if let (Some(m), Some(f)) = (found, self.ed.find.as_mut()) {
+        let found = self.ed.find.as_ref().map(|f| self.find_matches_for(&f.query, f.case, f.source));
+        if let (Some((m, p)), Some(f)) = (found, self.ed.find.as_mut()) {
             f.matches = m;
+            f.pieces = p;
         }
         self.stats.chars = self.text.chars().count() as u32;
         self.stats.parse_ms = ms(t0);

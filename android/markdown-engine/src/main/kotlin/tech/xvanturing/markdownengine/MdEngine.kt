@@ -249,8 +249,14 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** Asks again about every `[[…]]` target. */
     fun wikiReset() = MdNative.wikiReset(h())
 
-    /** Starts (or updates) a search: every match is highlighted, the first from the caret on selected. Returns the number of matches; an empty query ends it. */
-    fun find(query: String, caseSensitive: Boolean = false): Int = MdNative.find(h(), query.toByteArray(), caseSensitive)
+    /**
+     * Starts (or updates) a search: every match is highlighted, the first from the caret on
+     * selected. Returns the number of matches; an empty query ends it. Searches the text as shown
+     * (also across formatting, not in hidden markers or link addresses); [inSource] searches the
+     * Markdown source itself.
+     */
+    fun find(query: String, caseSensitive: Boolean = false, inSource: Boolean = false): Int =
+        MdNative.find(h(), query.toByteArray(), caseSensitive, inSource)
 
     /** Selects the next (or previous) match, wrapping around. */
     fun findNext(backwards: Boolean = false): Boolean = MdNative.findNext(h(), backwards)

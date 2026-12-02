@@ -92,6 +92,11 @@ enum Snapshot {
         if let needle = value(args, "--hover"), let p = utf16(needle) {
             _ = engine.setHover(CGPoint(x: width / 2, y: engine.y(of: p) + 4))
         }
+        // --search <text>: find it (the matches highlighted, the first selected).
+        if let q = value(args, "--search") {
+            engine.find(q, caseSensitive: false)
+            _ = engine.layout(width: width)
+        }
         // --hscroll <points> --hscroll-at <text>: scroll the wide table holding that text sideways.
         if let dx = Double(value(args, "--hscroll") ?? ""), let needle = value(args, "--hscroll-at"), let p = utf16(needle) {
             _ = engine.scrollTable(at: CGPoint(x: width / 2, y: engine.y(of: p) + 4), by: CGFloat(dx))

@@ -232,6 +232,13 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             check(view.text == doc, "each replacement is one undo step")
             view.endFind()
             check(view.findStatus.first == 0, "endFind ends the search")
+            // As shown: across formatting, not in link addresses; inSource finds the markers.
+            view.setText("**粗体**English，[文档](https://e.com/apple)\n")
+            check(view.find("粗体English") == 1 && view.find("apple") == 0 && view.find("**", inSource = true) == 2, "find matches the text as shown (and the source with inSource)")
+            view.find("粗体English")
+            view.replaceFound("X")
+            check(view.text.startsWith("**X**，"), "replacing across formatting keeps the markers (${view.text.lines().first()})")
+            view.setText(doc)
             // The bar: Ctrl+F shows it; typing searches; its buttons go to the next match and replace.
             bar.attach(view)
             view.dispatchKeyEvent(android.view.KeyEvent(0, 0, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_F, 0, android.view.KeyEvent.META_CTRL_ON or android.view.KeyEvent.META_CTRL_LEFT_ON))

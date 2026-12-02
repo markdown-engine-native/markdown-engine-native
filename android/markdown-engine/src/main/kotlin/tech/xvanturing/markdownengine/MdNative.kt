@@ -73,7 +73,7 @@ internal object MdNative {
     @JvmStatic external fun customSetHeight(h: Long, id: Int, height: Float)
     @JvmStatic external fun customFrames(h: Long): IntArray
     @JvmStatic external fun customReplaceSource(h: Long, id: Int, utf8: ByteArray): Boolean
-    @JvmStatic external fun find(h: Long, utf8: ByteArray, caseSensitive: Boolean): Int
+    @JvmStatic external fun find(h: Long, utf8: ByteArray, caseSensitive: Boolean, inSource: Boolean): Int
     @JvmStatic external fun findNext(h: Long, backwards: Boolean): Boolean
     @JvmStatic external fun findStatus(h: Long): IntArray
     @JvmStatic external fun replaceFound(h: Long, utf8: ByteArray, all: Boolean): Int
