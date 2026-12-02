@@ -4,7 +4,12 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
+import android.view.View
 import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import tech.xvanturing.markdownengine.MarkdownStaticView
 import tech.xvanturing.markdownengine.MarkdownView
 import tech.xvanturing.markdownengine.MdLink
 
@@ -15,7 +20,7 @@ import tech.xvanturing.markdownengine.MdLink
  * method's composition, a sideways swipe over a wide table, a link tap in a reader. The steps run
  * one after another on the main thread with pauses (a long press needs time to be one).
  */
-class ApiTest(private val view: MarkdownView, private val done: (String) -> Unit) {
+class ApiTest(private val activity: MainActivity, private val view: MarkdownView, private val done: (String) -> Unit) {
     private val out = StringBuilder()
     private var failures = 0
     private val steps = ArrayList<Pair<Long, () -> Unit>>()
@@ -189,7 +194,115 @@ class ApiTest(private val view: MarkdownView, private val done: (String) -> Unit
         step(400) {
             check(clicked?.target == "https://example.com/a" && clicked?.wiki == false, "a tap on a link in a reader calls onLinkClick ($clicked)")
         }
+        staticViews(table, cells)
         next(0)
+    }
+
+    /** Readers in a list: measured to their content; the list scrolls; tables, links, tags, selection work. */
+    private fun staticViews(table: String, cells: List<String>) {
+        val scroll = ScrollView(activity)
+        val col = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+        val messages = listOf(
+            "短的一条。",
+            "这一条长一些：" + "很长的回复内容，".repeat(120),
+            "看 [这个链接](https://example.com/b) 和标签 #读书 。",
+            table,
+            "最后一条，下面是输入框。",
+        )
+        val readers = messages.map { m ->
+            MarkdownStaticView(activity).apply {
+                markdown = m
+                // As a bubble would: the text inside the padding.
+                val pad = (10 * density).toInt()
+                setPadding(pad, pad, pad, pad)
+            }
+        }
+        val input = EditText(activity)
+        var link: MdLink? = null
+        var tag: String? = null
+        step {
+            readers.forEach { r ->
+                col.addView(r, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = (12 * density).toInt() })
+            }
+            col.addView(input)
+            scroll.addView(col)
+            readers[2].onLinkClick = { link = it; true }
+            readers[2].onTagClick = { tag = it }
+            activity.setContentView(scroll)
+            input.requestFocus()
+        }
+        step(500) {
+            val ok = readers.all { it.height > 0 && kotlin.math.abs(it.height - it.heightForWidth(it.width)) <= 1 }
+            check(ok, "a reader is as tall as its text (${readers.map { it.height }})")
+            check(readers[1].height > readers[0].height * 5, "a long reply is taller than a short one (${readers[0].height} / ${readers[1].height})")
+        }
+        // Where a point of a reader is in the scroll view.
+        // (x, y in document pixels of the reader, inside its padding.)
+        fun inScroll(r: View, x: Float, y: Float): Pair<Float, Float> {
+            val a = IntArray(2).also { r.getLocationInWindow(it) }
+            val b = IntArray(2).also { scroll.getLocationInWindow(it) }
+            return (a[0] - b[0] + r.paddingLeft + x) to (a[1] - b[1] + r.paddingTop + y)
+        }
+        fun send(action: Int, p: Pair<Float, Float>) {
+            if (action == MotionEvent.ACTION_DOWN) downTime = SystemClock.uptimeMillis()
+            val ev = MotionEvent.obtain(downTime, SystemClock.uptimeMillis(), action, p.first, p.second, 0)
+            scroll.dispatchTouchEvent(ev)
+            ev.recycle()
+        }
+        // A vertical drag over a reader scrolls the list.
+        step {
+            val start = inScroll(readers[1], readers[1].width / 2f, readers[1].height * 0.6f)
+            send(MotionEvent.ACTION_DOWN, start)
+            for (k in 1..10) send(MotionEvent.ACTION_MOVE, start.first to start.second - k * 60 * density)
+            send(MotionEvent.ACTION_UP, start.first to start.second - 600 * density)
+        }
+        var scrolled = 0
+        step(600) {
+            scrolled = scroll.scrollY
+            check(scrolled > 0, "a vertical drag over a reader scrolls the list (scrollY $scrolled; content ${col.height}, list ${scroll.height})")
+            scroll.scrollTo(0, readers[3].top - (40 * density).toInt())
+        }
+        // A sideways swipe over its wide table scrolls the table, not the list.
+        val t = readers[3]
+        val last = table.indexOf(cells[7])
+        step(300) {
+            scrolled = scroll.scrollY
+            val r = t.engine.firstRect(table.indexOf(cells[0]), 0)!!
+            val start = inScroll(t, t.width * 0.8f, (r.top + r.bottom) / 2f * density)
+            send(MotionEvent.ACTION_DOWN, start)
+            for (k in 1..40) send(MotionEvent.ACTION_MOVE, start.first - k * t.width * 0.1f to start.second + k * 0.5f)
+            send(MotionEvent.ACTION_UP, start.first - 40 * t.width * 0.1f to start.second + 20)
+        }
+        step(300) {
+            val shown = t.engine.rangeRects(last, cells[7].length).isNotEmpty()
+            check(shown && scroll.scrollY == scrolled, "a sideways swipe in a reader scrolls its table, not the list (last column shown: $shown, list ${scroll.scrollY} vs $scrolled)")
+            scroll.scrollTo(0, 0)
+        }
+        // A tap on a link or a tag in a reader; a long press selects without taking the focus.
+        fun tapAt(r: MarkdownStaticView, pos: Int) {
+            val f = r.engine.firstRect(pos, 0)!!
+            val p = inScroll(r, f.left * density + 4 * density, (f.top + f.bottom) / 2f * density)
+            send(MotionEvent.ACTION_DOWN, p)
+            send(MotionEvent.ACTION_UP, p)
+        }
+        val m = messages[2]
+        step(300) { tapAt(readers[2], m.indexOf("这个")) }
+        step(400) { tapAt(readers[2], m.indexOf("读书")) }
+        step(400) {
+            check(link?.target == "https://example.com/b", "a tap on a link in a reader in a list calls onLinkClick ($link)")
+            check(tag == "读书", "a tap on a tag calls onTagClick ($tag)")
+            val f = readers[0].engine.firstRect(1, 0)!!
+            send(MotionEvent.ACTION_DOWN, inScroll(readers[0], f.left * density + 4 * density, (f.top + f.bottom) / 2f * density))
+        }
+        step(900) {
+            val f = readers[0].engine.firstRect(1, 0)!!
+            send(MotionEvent.ACTION_UP, inScroll(readers[0], f.left * density + 4 * density, (f.top + f.bottom) / 2f * density))
+        }
+        step(300) {
+            check(readers[0].engine.selectedText.isNotEmpty() && readers[0].handles == MarkdownView.Handles.SELECTION, "a long press in a reader selects a word (\"${readers[0].engine.selectedText}\")")
+            check(input.hasFocus(), "the input field keeps the focus")
+            readers.forEach { it.close() }
+        }
     }
 
     private fun next(i: Int) {

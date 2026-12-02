@@ -56,6 +56,9 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     internal var handle: Long = MdNative.create(dark, baseSize)
         private set
 
+    // Freed when no longer reachable, if close() was never called (views in a list).
+    private val ref = Ref(this, handle)
+
     private var cachedSource: String? = null
     private var cachedRevision = -1L
 
@@ -66,7 +69,7 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
 
     override fun close() {
         if (handle != 0L) {
-            MdNative.free(handle)
+            ref.release()
             handle = 0L
         }
     }
@@ -187,6 +190,9 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     val outline: List<Pair<Int, Int>>
         get() = MdNative.outline(h()).let { v -> (v.indices step 2).map { v[it] to v[it + 1] } }
 
+    /** The `#tag` under document point ([x], [y]): its name without `#`, or null. */
+    fun tagAt(x: Float, y: Float): String? = MdNative.tagAt(h(), x, y)?.let { String(it) }
+
     fun linkAt(x: Float, y: Float): MdLink? = MdNative.linkAt(h(), x, y)?.let {
         MdLink(wiki = it[0].toInt() == 2, target = String(it, 1, it.size - 1))
     }
@@ -235,5 +241,29 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     companion object {
         /** The engine's colours are RGBA; Android's are ARGB. */
         fun argb(rgba: Int): Int = (rgba ushr 8) or (rgba shl 24)
+
+        private val queue = java.lang.ref.ReferenceQueue<MdEngine>()
+        private val live: MutableSet<Ref> = java.util.Collections.synchronizedSet(HashSet())
+
+        init {
+            // Frees the native engines nobody closed once they are unreachable (java.lang.ref.Cleaner
+            // is Android 13+).
+            Thread({
+                while (true) {
+                    val r = runCatching { queue.remove() }.getOrNull() as? Ref ?: continue
+                    r.release()
+                }
+            }, "MdEngine cleaner").apply { isDaemon = true }.start()
+        }
+    }
+
+    private class Ref(e: MdEngine, private val handle: Long) : java.lang.ref.PhantomReference<MdEngine>(e, queue) {
+        init {
+            live += this
+        }
+
+        fun release() {
+            if (live.remove(this)) MdNative.free(handle)
+        }
     }
 }

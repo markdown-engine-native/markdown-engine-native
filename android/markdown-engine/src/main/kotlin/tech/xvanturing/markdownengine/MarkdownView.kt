@@ -26,6 +26,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.Magnifier
 import android.widget.OverScroller
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.max
 
 /**
@@ -36,7 +37,14 @@ import kotlin.math.max
  * Text arrives from the input method through [MdInputConnection] (compositions included) and
  * from a hardware keyboard as key events; both end in the engine's editing commands, as on macOS.
  */
-class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : View(context, attrs) {
+open class MarkdownView internal constructor(
+    context: Context,
+    attrs: AttributeSet?,
+    /** As tall as its document, scrolled by its parent ([MarkdownStaticView]). */
+    private val fits: Boolean,
+) : View(context, attrs) {
+    @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : this(context, attrs, false)
+
     val engine = MdEngine(isNight(context), BASE_SIZE * context.resources.configuration.fontScale)
     private val painter = MdPainter(engine)
     private val density = resources.displayMetrics.density
@@ -55,7 +63,7 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
         private set
 
     /** Off: a reader (no caret, a tap opens a link, text can still be selected and copied). */
-    var editable = true
+    var editable = !fits
         set(v) {
             field = v
             engine.setEditable(v, revealMarkers)
@@ -64,7 +72,7 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
         }
 
     /** Show `**`, `#` … where the caret is (Obsidian / Typora); off: markers stay hidden. */
-    var revealMarkers = true
+    var revealMarkers = !fits
         set(v) {
             field = v
             engine.setEditable(editable, v)
@@ -76,6 +84,14 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
     var onSelectionChange: (() -> Unit)? = null
     /** A link was tapped. Return true when handled; otherwise web addresses open in the browser. */
     var onLinkClick: ((MdLink) -> Boolean)? = null
+    /** A `#tag` was tapped: its name without `#`. Without it tags are not tappable. */
+    var onTagClick: ((String) -> Unit)? = null
+    /** Fill the background with the theme's colour (off: transparent, for bubbles with their own). */
+    var drawsBackground = !fits
+        set(v) {
+            field = v
+            invalidate()
+        }
     /** Loads the picture for an image source (relative paths are the host's to resolve), or null. */
     var images: ((String) -> Bitmap?)? = null
 
@@ -98,11 +114,17 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
     }
 
     init {
-        isFocusable = true
-        isFocusableInTouchMode = true
         setWillNotDraw(false)
-        engine.setEditable(true, true)
+        engine.setEditable(editable, revealMarkers)
         painter.image = { bitmaps[it] }
+        if (fits) {
+            // A reader in a list: no margins, and it does not take the focus (a chat's input
+            // field keeps it, and the keyboard stays up).
+            engine.setPage(0f, 0f, 0f, 0f, 0f)
+        } else {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
     }
 
     /** Releases the engine. The view cannot be used afterwards. */
@@ -120,6 +142,7 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
         scrollTop = 0f
         bitmaps.clear()
         relayout(force = true)
+        if (fits) requestLayout()
         imm()?.restartInput(this)
     }
 
@@ -130,7 +153,8 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
     // Layout and drawing
     // ---------------------------------------------------------------------------------------
 
-    private val viewHeight: Float get() = height / density
+    // The document is laid out and drawn inside the padding.
+    private val viewHeight: Float get() = (height - paddingTop - paddingBottom) / density
 
     private fun maxScroll(): Float = max(0f, engine.docHeight - viewHeight)
 
@@ -144,13 +168,33 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
     /** Lays out again (after changing the theme, the page or anything the host answered). */
     fun relayout(force: Boolean = false) {
         if (width == 0) return
-        val w = width / density
+        val w = (width - paddingLeft - paddingRight) / density
         if (!force && abs(w - laidWidth) < 0.5f) return
+        layoutAt(w)
+        scrollTop = scrollTop.coerceIn(0f, maxScroll())
+        // As tall as the document: a new height is the parent's to place.
+        if (fits && pixels(engine.docHeight) + paddingTop + paddingBottom != height) requestLayout()
+        invalidate()
+    }
+
+    private fun layoutAt(w: Float) {
         laidWidth = w
         engine.layout(w)
         if (serveImages()) engine.layout(w)
-        scrollTop = scrollTop.coerceIn(0f, maxScroll())
-        invalidate()
+    }
+
+    private fun pixels(points: Float): Int = ceil(points * density).toInt()
+
+    /** The view's height in pixels at width [widthPx], padding included (lays out now, pictures and embedded notes included). */
+    fun heightForWidth(widthPx: Int): Int {
+        layoutAt((widthPx - paddingLeft - paddingRight).coerceAtLeast(1) / density)
+        return pixels(engine.docHeight) + paddingTop + paddingBottom
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (!fits) return super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+        val w = if (MeasureSpec.getMode(widthMeasureSpec) == MeasureSpec.UNSPECIFIED) resources.displayMetrics.widthPixels else MeasureSpec.getSize(widthMeasureSpec)
+        setMeasuredDimension(w, resolveSize(heightForWidth(w), heightMeasureSpec))
     }
 
     /** Answers the engine's image and embed requests; true when one was answered (lay out again). */
@@ -172,8 +216,9 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
     }
 
     override fun onDraw(canvas: Canvas) {
-        canvas.drawColor(engine.background)
+        if (drawsBackground) canvas.drawColor(engine.background)
         canvas.save()
+        canvas.translate(paddingLeft.toFloat(), paddingTop.toFloat())
         canvas.scale(density, density)
         canvas.translate(0f, -scrollTop)
         painter.draw(engine.paint(scrollTop, scrollTop + viewHeight), canvas)
@@ -230,15 +275,22 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
             // A mostly sideways swipe moves the wide table under its start (if any), never the page.
             if (swipeTable == null) swipeTable = abs(dx) > abs(dy)
             if (swipeTable == true) {
-                if (engine.scrollTable(docX(start.x), docY(start.y), dx / density)) invalidate()
+                if (engine.scrollTable(docX(start.x), docY(start.y), dx / density)) {
+                    // In a list: the table has the swipe, not the list.
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    invalidate()
+                }
                 return true
             }
+            // As tall as the document: the parent scrolls.
+            if (fits) return false
             scrollToY(scrollTop + dy / density)
             return true
         }
 
         override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
             if (swipeTable == true) return true
+            if (fits) return false
             scroller.fling(0, (scrollTop * density).toInt(), 0, -vy.toInt(), 0, 0, 0, (maxScroll() * density).toInt())
             postInvalidateOnAnimation()
             return true
@@ -259,11 +311,12 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
         }
     })
 
-    private fun docX(px: Float) = px / density
-    private fun docY(py: Float) = py / density + scrollTop
+    private fun docX(px: Float) = (px - paddingLeft) / density
+    private fun docY(py: Float) = (py - paddingTop) / density + scrollTop
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (event.actionMasked == MotionEvent.ACTION_DOWN) parent?.requestDisallowInterceptTouchEvent(true)
+        // An editor scrolls itself; a reader in a list leaves vertical moves to the list.
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && !fits) parent?.requestDisallowInterceptTouchEvent(true)
         if (handleTouch(event)) return true
         return gestures.onTouchEvent(event) || super.onTouchEvent(event)
     }
@@ -312,7 +365,7 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
         val s = engine.selection
         val pos = if (which == 1) s[0] + s[1] else s[0]
         val r = engine.firstRect(pos, 0) ?: return null
-        return Triple(r.left * density, (r.bottom - scrollTop) * density, (r.top - scrollTop) * density)
+        return Triple(r.left * density + paddingLeft, (r.bottom - scrollTop) * density + paddingTop, (r.top - scrollTop) * density + paddingTop)
     }
 
     /** Handle `which`'s drawable and its bounds in view pixels. */
@@ -358,6 +411,7 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
                 } ?: return false
                 val (x, bottom, top) = handleAnchor(k) ?: return false
                 dragging = k
+                parent?.requestDisallowInterceptTouchEvent(true)
                 // Aim at the middle of the line above the handle, wherever the finger took it.
                 grabDx = e.x - x
                 grabDy = e.y - (top + bottom) / 2f
@@ -372,7 +426,7 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
                 // Near the top or bottom edge: the page follows.
                 val edge = 32 * density
                 if (py < edge) scrollToY(scrollTop - 8f) else if (py > height - edge) scrollToY(scrollTop + 8f)
-                val at = engine.indexAt(px / density, py / density + scrollTop)
+                val at = engine.indexAt(docX(px), docY(py))
                 val s = engine.selection
                 when (dragging) {
                     2 -> engine.select(at)
@@ -411,6 +465,12 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
         engine.linkAt(x, y)?.let { link ->
             if (onLinkClick?.invoke(link) != true && !link.wiki) openUrl(link.target)
             return
+        }
+        onTagClick?.let { click ->
+            engine.tagAt(x, y)?.let {
+                click(it)
+                return
+            }
         }
         engine.pointer(true, x, y)
         if (editable) {
@@ -468,8 +528,8 @@ class MarkdownView @JvmOverloads constructor(context: Context, attrs: AttributeS
                 val s = engine.selection
                 val r = engine.firstRect(s[0], s[1]) ?: return
                 outRect.set(
-                    (r.left * density).toInt(), ((r.top - scrollTop) * density).toInt(),
-                    (r.right * density).toInt(), ((r.bottom - scrollTop) * density).toInt(),
+                    (r.left * density).toInt() + paddingLeft, ((r.top - scrollTop) * density).toInt() + paddingTop,
+                    (r.right * density).toInt() + paddingLeft, ((r.bottom - scrollTop) * density).toInt() + paddingTop,
                 )
             }
         }, ActionMode.TYPE_FLOATING)

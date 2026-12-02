@@ -496,3 +496,13 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_fontN
         None => ptr::null_mut(),
     }
 }
+
+/// The `#tag` under document point (x, y): its name without `#`, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_tagAt(env: *mut JNIEnv, _: jclass, h: jlong, x: jfloat, y: jfloat) -> jbyteArray {
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    if !unsafe { md_tag_at(e(h), x, y, &mut p, &mut n) } {
+        return ptr::null_mut();
+    }
+    unsafe { returned(env, p, n) }
+}

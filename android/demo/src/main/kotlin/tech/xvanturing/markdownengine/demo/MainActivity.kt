@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.util.Log
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import tech.xvanturing.markdownengine.MarkdownStaticView
 import tech.xvanturing.markdownengine.MarkdownView
 import java.io.File
 
@@ -23,6 +24,7 @@ import java.io.File
  *   input connection) into files/cases.txt.
  * - `apitest`: checks touches (tap, handles, long press, swipes), the input method and the host
  *   interface on the live view ([ApiTest]) into files/apitest.txt.
+ * - `chat`: replies in bubbles (MarkdownStaticView in a list) under an input field, to look at.
  *
  * Every test writes files/done when finished (scripts/test-android.sh waits for it).
  */
@@ -39,8 +41,9 @@ class MainActivity : Activity() {
             "apitest" -> {
                 setContentView(view)
                 view.requestFocus()
-                window.decorView.post { ApiTest(view) { finish(it, "apitest.txt") }.run() }
+                window.decorView.post { ApiTest(this, view) { finish(it, "apitest.txt") }.run() }
             }
+            "chat" -> chat()
             "cases" -> {
                 setContentView(FrameLayout(this))
                 window.decorView.post { finish(CaseRunner(this).runAll(), "cases.txt") }
@@ -95,6 +98,36 @@ class MainActivity : Activity() {
                 finish("snapshot ${view.width}x${view.height}", "snapshot.txt")
             }
         }
+    }
+
+    /** Replies in bubbles in a scrolling list, an input field under them (as a chat would). */
+    private fun chat() {
+        val col = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(dp(12f), dp(12f), dp(12f), dp(12f))
+        }
+        val replies = listOf(
+            "这一页的 **重点**：社会主义初级阶段的基本路线，核心是 ==以经济建设为中心==。",
+            "公式：\$E = mc^2\$，还有\n\n\$\$\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n\$\$\n\n参见 [说明](https://example.com) 和 #读书笔记 。",
+            "| 选项 | 内容 | 对错 |\n|---|---|---|\n| A | 以经济建设为中心 | 对 |\n| B | 坚持四项基本原则 | 错 |\n| C | 坚持改革开放 | 错 |",
+            "1. 第一点\n2. 第二点\n   - 子项\n\n```\nlet x = 1\n```",
+        )
+        replies.forEachIndexed { i, md ->
+            val bubble = MarkdownStaticView(this).apply {
+                markdown = md
+                val pad = dp(12f)
+                setPadding(pad, pad, pad, pad)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = dp(14f).toFloat()
+                    setColor(if (i % 2 == 0) 0xFFF1F3F6.toInt() else 0xFFE7F0FF.toInt())
+                }
+            }
+            col.addView(bubble, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10f) })
+        }
+        val root = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.VERTICAL }
+        root.addView(android.widget.ScrollView(this).apply { addView(col) }, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(android.widget.EditText(this).apply { hint = "…" })
+        setContentView(root)
     }
 
     /** Writes a test's report and the done marker, then closes the activity. */
