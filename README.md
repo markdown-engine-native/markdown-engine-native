@@ -1,30 +1,33 @@
 # markdown-engine-native
 
-从零写的跨平台 Markdown 引擎。方案调研见 [docs/RESEARCH.md](docs/RESEARCH.md)。
+从零写的 Markdown 编辑与显示引擎。写的时候就是排好版的样子，光标移到哪里，哪里才露出 Markdown 标记，
+和 Typora、Obsidian 的实时预览一样。目标是同一个核心用在 macOS、安卓和 Windows 上。
 
-现在是**验证 demo**：Rust 核心负责解析、排版、编辑逻辑、生成绘制命令，macOS 外壳用 Core Text 把命令画出来、
-转发按键和输入法。能所见即所得编辑（Typora / Obsidian 式，光标处显示标记），支持公式（RaTeX）、表格、图片。
-进展和实测结果见 [docs/DEMO-RESULTS.md](docs/DEMO-RESULTS.md)，测试见 [docs/TESTING.md](docs/TESTING.md)。
+![预览](docs/images/preview.png)
 
-## 目录
+## 特点
 
-| 路径 | 内容 |
-|---|---|
-| `crates/mdcore` | Rust 核心：`parse.rs` 解析（演示用的子集）、`layout.rs` 排版与缓存、`math.rs` 接 RaTeX、`paint.rs` 绘制命令、`ffi.rs` + `include/mdcore.h` C 接口 |
-| `crates/mdcore/src/bin/mdbench.rs` | 不开界面的计时程序 |
-| `demo/macos` | macOS 演示 App（xcodegen 生成工程） |
-| `samples/demo.md` | 样张：中英混排、表格、公式、列表、callout、代码块 |
-| `tests/editing/*.cases` | 编辑场景（引擎层和真实按键路径各跑一遍），见 [docs/TESTING.md](docs/TESTING.md) |
-| `scripts/` | `fetch-deps.sh` 下载依赖（只在第一次和依赖变化时运行）；`build-macos.sh` 离线编译；`test.sh` 跑全部测试 |
+- **边写边看**：光标所在的地方显示 `**`、`#` 这些标记，光标离开就恢复成排好版的样子；文件始终是普通的 Markdown 文字。
+- **中英文混排**：中英文之间的间距、标点挤压、避头尾，中文长句在表格里也能正常换行。
+- **公式**：行内公式和块公式，和文字对齐；写错时直接显示哪里错了。
+- **表格**：真正的表格，可以直接在格子里编辑，增删行列、改对齐方式。
+- **列表和任务**：回车自动续号，Tab 缩进，勾选框可以点。
+- **引用、提示框、双链**：支持 Obsidian 风格的提示框（callout）和 `[[笔记]]`。
+- **图片**：本地图片和网络图片，可以指定显示大小。
+- **日常编辑**：查找替换、撤销重做、拼写检查、中文输入法、深色模式。
 
-## 编译（在 Mac 上）
+![编辑时只在光标处显示标记](docs/images/editing.png)
 
-```bash
-scripts/fetch-deps.sh     # 第一次：下载 Rust 依赖，生成 Cargo.lock
-scripts/build-macos.sh    # 单元测试 + Rust 静态库 + macOS App
-open demo/macos/build/Build/Products/Debug/MdDemo.app
-target/aarch64-apple-darwin/release/mdbench samples/demo.md 720 20   # 计时：宽 720，样张 ×20
-```
+![深色模式](docs/images/dark.png)
 
-App 底部一栏显示排版、绘制耗时，以及新排 / 重新断行的段落数；点一下某个块，显示它对应的源码位置。
-工具栏「样张」里可以换成 ×20、×100 的大文档（每份的每一行都做了区分，缓存不能跨份复用，计时才可信）。
+## 现状
+
+早期版本。现在有一个 macOS 演示程序，可以打开、编辑、保存 Markdown 文件；安卓和 Windows 还没有开始。
+
+## 试用
+
+需要 macOS 15 以上、Xcode 和 Rust，从源码编译，步骤见 [DEV.md](DEV.md)。
+
+## 许可证
+
+[MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)，任选其一。

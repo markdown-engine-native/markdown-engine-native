@@ -57,7 +57,7 @@ $B --snapshot /tmp/snap.png --width 820 --height 2400 [--dark]
 target/aarch64-apple-darwin/release/mdbench samples/demo.md 720 20
 ```
 
-在 `mac` 命令里运行 xcodegen 要先 `export USER=xvan LOGNAME=xvan`（那个环境没有 `USER`，xcodegen 报 `Couldn't find current username`）。
+在没有 `USER` 环境变量的环境里（比如远程执行的命令），xcodegen 会报 `Couldn't find current username`，先 `export USER=$(id -un) LOGNAME=$(id -un)`。
 
 ---
 
