@@ -107,6 +107,24 @@ open class MarkdownView internal constructor(
             relayout(force = true)
         }
 
+    /**
+     * Says what a `[[target]]` is (whether the note exists, the text shown, the hover text). Nil:
+     * every target looks like an ordinary link. Call [reloadWiki] when notes were created, renamed
+     * or deleted.
+     */
+    var resolveWiki: ((String) -> MdWikiInfo)? = null
+        set(v) {
+            field = v
+            engine.wikiReset()
+            relayout(force = true)
+        }
+
+    /** Asks [resolveWiki] again about every `[[…]]`. */
+    fun reloadWiki() {
+        engine.wikiReset()
+        relayout(force = true)
+    }
+
     /** Asks [resolveEmbed] again for every `![[note]]`. */
     fun reloadEmbeds() {
         engine.embedReset()
@@ -197,9 +215,16 @@ open class MarkdownView internal constructor(
         setMeasuredDimension(w, resolveSize(heightForWidth(w), heightMeasureSpec))
     }
 
-    /** Answers the engine's image and embed requests; true when one was answered (lay out again). */
+    /** Answers the engine's image, link and embed requests; true when one was answered (lay out again). */
     private fun serveImages(): Boolean {
         var any = false
+        resolveWiki?.let { resolve ->
+            while (true) {
+                val (id, target) = engine.nextWikiRequest() ?: break
+                engine.setWiki(id, resolve(target))
+                any = true
+            }
+        }
         while (true) {
             val (id, target) = engine.nextEmbedRequest() ?: break
             engine.setEmbed(id, resolveEmbed?.invoke(target))
@@ -313,6 +338,26 @@ open class MarkdownView internal constructor(
 
     private fun docX(px: Float) = (px - paddingLeft) / density
     private fun docY(py: Float) = (py - paddingTop) / density + scrollTop
+
+    // A mouse or a stylus over the text: a hand over links, the hover text of a `[[…]]`.
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) {
+            val link = engine.linkAt(docX(event.x), docY(event.y))
+            val tip = link?.takeIf { it.wiki }?.let { engine.wikiTooltip(it.target) }
+            if (tooltipText?.toString() != tip) tooltipText = tip
+        }
+        return super.onHoverEvent(event)
+    }
+
+    override fun onResolvePointerIcon(event: MotionEvent, pointerIndex: Int): android.view.PointerIcon? {
+        val overLink = engine.linkAt(docX(event.getX(pointerIndex)), docY(event.getY(pointerIndex))) != null
+        val type = when {
+            overLink -> android.view.PointerIcon.TYPE_HAND
+            editable -> android.view.PointerIcon.TYPE_TEXT
+            else -> return super.onResolvePointerIcon(event, pointerIndex)
+        }
+        return android.view.PointerIcon.getSystemIcon(context, type)
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         // An editor scrolls itself; a reader in a list leaves vertical moves to the list.

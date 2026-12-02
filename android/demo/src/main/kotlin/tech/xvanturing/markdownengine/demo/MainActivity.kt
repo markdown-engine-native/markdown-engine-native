@@ -10,6 +10,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import tech.xvanturing.markdownengine.MarkdownStaticView
 import tech.xvanturing.markdownengine.MarkdownView
+import tech.xvanturing.markdownengine.MdWikiInfo
 import java.io.File
 
 /**
@@ -36,6 +37,9 @@ class MainActivity : Activity() {
         File(filesDir, "done").delete()
         view = MarkdownView(this)
         view.images = { src -> runCatching { assets.open(src.removePrefix("./")).use { BitmapFactory.decodeStream(it) } }.getOrNull() }
+        // [[note]] and ![[note]]: the sample documents shipped with the app are the notes.
+        view.resolveWiki = { target -> MdWikiInfo(exists = note(target) != null) }
+        view.resolveEmbed = { target -> note(target) }
         when (intent.getStringExtra("mode")) {
             "snapshot" -> snapshot()
             "apitest" -> {
@@ -65,6 +69,12 @@ class MainActivity : Activity() {
     }
 
     internal fun asset(name: String): String = assets.open(name).bufferedReader().use { it.readText() }
+
+    /** The sample document named [target] (`name` or `name.md`, `#heading` ignored), or null. */
+    private fun note(target: String): String? {
+        val name = target.substringBefore('#').trim().removeSuffix(".md")
+        return runCatching { asset("$name.md") }.getOrNull()
+    }
 
     private fun dp(v: Float): Int = (v * resources.displayMetrics.density).toInt()
 

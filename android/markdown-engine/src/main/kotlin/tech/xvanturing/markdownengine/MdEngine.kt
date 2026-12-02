@@ -31,6 +31,13 @@ object MdCommand {
 /** A link under a point: a web address or a `[[note]]` target. */
 data class MdLink(val wiki: Boolean, val target: String)
 
+/**
+ * What the host says about a `[[target]]`: whether the note exists (missing ones are drawn grey),
+ * the text shown when no alias is written (`[[书名#page=152]]` → `p.152`; null: as written), and
+ * the hover text (null: none).
+ */
+data class MdWikiInfo(val exists: Boolean = true, val display: String? = null, val tooltip: String? = null)
+
 /** One paint: the engine's draw commands for some document rows (valid until the next paint). */
 class MdPaintList internal constructor(buffers: Array<ByteBuffer>) {
     val cmds: ByteBuffer = buffers[0].order(ByteOrder.nativeOrder())
@@ -213,6 +220,22 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
         val id = (it[0].toInt() and 0xFF) or ((it[1].toInt() and 0xFF) shl 8) or ((it[2].toInt() and 0xFF) shl 16) or ((it[3].toInt() and 0xFF) shl 24)
         id to String(it, 4, it.size - 4)
     }
+
+    /** The next `[[…]]` target to describe: (id, `name#heading`), or null. Answer with [setWiki]. */
+    fun nextWikiRequest(): Pair<Int, String>? = MdNative.wikiNextRequest(h())?.let {
+        val id = (it[0].toInt() and 0xFF) or ((it[1].toInt() and 0xFF) shl 8) or ((it[2].toInt() and 0xFF) shl 16) or ((it[3].toInt() and 0xFF) shl 24)
+        id to String(it, 4, it.size - 4)
+    }
+
+    /** What `[[…]]` target [id] is; lay out again afterwards. */
+    fun setWiki(id: Int, info: MdWikiInfo) =
+        MdNative.wikiSet(h(), id, info.exists, info.display?.toByteArray(), info.tooltip?.toByteArray())
+
+    /** The hover text given for `[[target]]`, or null. */
+    fun wikiTooltip(target: String): String? = MdNative.wikiTooltip(h(), target.toByteArray())?.let { String(it) }
+
+    /** Asks again about every `[[…]]` target. */
+    fun wikiReset() = MdNative.wikiReset(h())
 
     /** `![[note]]` alone on its line is shown as the note ([nextEmbedRequest] asks for it). Off by default. */
     fun setEmbedsEnabled(on: Boolean) = MdNative.setEmbeds(h(), on)

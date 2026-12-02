@@ -62,4 +62,8 @@ internal object MdNative {
     @JvmStatic external fun embedReset(h: Long)
     @JvmStatic external fun fontName(h: Long, id: Int): ByteArray?
     @JvmStatic external fun tagAt(h: Long, x: Float, y: Float): ByteArray?
+    @JvmStatic external fun wikiNextRequest(h: Long): ByteArray?
+    @JvmStatic external fun wikiSet(h: Long, id: Int, exists: Boolean, display: ByteArray?, tooltip: ByteArray?)
+    @JvmStatic external fun wikiTooltip(h: Long, target: ByteArray): ByteArray?
+    @JvmStatic external fun wikiReset(h: Long)
 }

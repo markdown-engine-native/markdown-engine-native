@@ -506,3 +506,53 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_tagAt
     }
     unsafe { returned(env, p, n) }
 }
+
+/// The next `[[…]]` target the host has not been asked about: its id as four bytes (little-endian),
+/// then the target (`name#heading`, alias removed); null when there is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_wikiNextRequest(env: *mut JNIEnv, _: jclass, h: jlong) -> jbyteArray {
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    let id = unsafe { md_wiki_next_request(e(h), &mut p, &mut n) };
+    if id == 0 {
+        return ptr::null_mut();
+    }
+    let mut v = (id - 1).to_le_bytes().to_vec();
+    if !p.is_null() {
+        v.extend_from_slice(unsafe { std::slice::from_raw_parts(p, n) });
+    }
+    unsafe { bytes_out(env, &v) }
+}
+
+/// The host's answer for `[[…]]` target `id`: whether it exists, the text shown when no alias is
+/// written (null: as written), the hover text (null: none).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_wikiSet(
+    env: *mut JNIEnv,
+    _: jclass,
+    h: jlong,
+    id: jint,
+    exists: jboolean,
+    display: jbyteArray,
+    tooltip: jbyteArray,
+) {
+    let d = unsafe { bytes_in(env, display) };
+    let t = unsafe { bytes_in(env, tooltip) };
+    unsafe { md_wiki_set(e(h), id as u32, exists, d.as_ptr(), d.len(), t.as_ptr(), t.len()) }
+}
+
+/// The hover text the host gave for `[[target]]`, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_wikiTooltip(env: *mut JNIEnv, _: jclass, h: jlong, target: jbyteArray) -> jbyteArray {
+    let t = unsafe { bytes_in(env, target) };
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    if !unsafe { md_wiki_tooltip(e(h), t.as_ptr(), t.len(), &mut p, &mut n) } {
+        return ptr::null_mut();
+    }
+    unsafe { returned(env, p, n) }
+}
+
+/// Asks again about every `[[…]]` target (notes were created, renamed or deleted).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_wikiReset(_: *mut JNIEnv, _: jclass, h: jlong) {
+    unsafe { md_wiki_reset(e(h)) }
+}

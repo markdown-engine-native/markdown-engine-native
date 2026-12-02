@@ -3,6 +3,7 @@ package tech.xvanturing.markdownengine.demo
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -12,6 +13,7 @@ import android.widget.ScrollView
 import tech.xvanturing.markdownengine.MarkdownStaticView
 import tech.xvanturing.markdownengine.MarkdownView
 import tech.xvanturing.markdownengine.MdLink
+import tech.xvanturing.markdownengine.MdWikiInfo
 
 /**
  * Checks the Android view's host interface and touch handling with synthesized touches on the
@@ -194,8 +196,57 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         step(400) {
             check(clicked?.target == "https://example.com/a" && clicked?.wiki == false, "a tap on a link in a reader calls onLinkClick ($clicked)")
         }
+        wikiLinks()
         staticViews(table, cells)
         next(0)
+    }
+
+    /** How wide `[[书名#page=152]]` is drawn (all its pieces, wherever the line breaks). */
+    private fun linkWidth(doc: String): Float {
+        val a = doc.indexOf("[[书名")
+        return view.engine.rangeRects(a, doc.indexOf("]]", a) + 2 - a).sumOf { it.width().toDouble() }.toFloat()
+    }
+
+    /** `[[…]]`: the host says what each target is; a tap opens it; a mouse over it shows its hover text. */
+    private fun wikiLinks() {
+        val asked = ArrayList<String>()
+        val doc = "见 [[读书笔记]] 和 [[没有的笔记]]，还有 [[书名#page=152]]。\n"
+        var opened: MdLink? = null
+        var before = 0f
+        step {
+            view.onLinkClick = { opened = it; true }
+            view.setText(doc)
+            before = linkWidth(doc)
+            view.resolveWiki = { t ->
+                asked += t
+                when (t) {
+                    "读书笔记" -> MdWikiInfo(true, tooltip = "读书笔记：12 条批注")
+                    "书名#page=152" -> MdWikiInfo(true, display = "p.152")
+                    else -> MdWikiInfo(false)
+                }
+            }
+        }
+        step(200) {
+            check(asked == listOf("读书笔记", "没有的笔记", "书名#page=152"), "resolveWiki is asked about each target once ($asked)")
+            val after = linkWidth(doc)
+            check(after < before - 10, "the display text the host gives replaces the target (width of [[书名#page=152]]: $before → $after)")
+            val (x, y) = at(doc.indexOf("读书") + 1)
+            touch(MotionEvent.ACTION_DOWN, x, y)
+            touch(MotionEvent.ACTION_UP, x, y)
+        }
+        step(400) {
+            check(opened == MdLink(true, "读书笔记"), "a tap on a [[link]] opens it as a note ($opened)")
+            val (x, y) = at(doc.indexOf("读书") + 1)
+            val ev = MotionEvent.obtain(SystemClock.uptimeMillis(), SystemClock.uptimeMillis(), MotionEvent.ACTION_HOVER_MOVE, x, y, 0)
+            ev.source = InputDevice.SOURCE_MOUSE
+            view.dispatchGenericMotionEvent(ev)
+            ev.recycle()
+            check(view.tooltipText?.toString() == "读书笔记：12 条批注", "a mouse over a [[link]] shows its hover text (${view.tooltipText})")
+            asked.clear()
+            view.reloadWiki()
+            check(asked.size == 3, "reloadWiki asks again ($asked)")
+            view.resolveWiki = null
+        }
     }
 
     /** Readers in a list: measured to their content; the list scrolls; tables, links, tags, selection work. */
