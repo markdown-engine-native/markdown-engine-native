@@ -118,6 +118,7 @@ fn block(src: &str, doc: &Doc, b: &Block, out: &mut String, tight: bool) {
             out.push_str(if *ordered { "</ol>" } else { "</ul>" });
         }
         BlockKind::Table { aligns, rows } => {
+            let spans = crate::parse::table_spans(rows, aligns.len(), None);
             out.push_str("<table>");
             for (r, row) in rows.iter().enumerate() {
                 if r == 0 {
@@ -128,13 +129,24 @@ fn block(src: &str, doc: &Doc, b: &Block, out: &mut String, tight: bool) {
                 out.push_str("<tr>");
                 let tag = if r == 0 { "th" } else { "td" };
                 for (c, cell) in row.cells.iter().enumerate() {
+                    let (cs, rs) = spans[r].get(c).copied().unwrap_or((1, 1));
+                    if cs == 0 {
+                        continue;
+                    }
+                    let mut span = String::new();
+                    if cs > 1 {
+                        span.push_str(&format!(" colspan=\"{cs}\""));
+                    }
+                    if rs > 1 {
+                        span.push_str(&format!(" rowspan=\"{rs}\""));
+                    }
                     let align = match aligns.get(c) {
                         Some(Align::Left) => " style=\"text-align:left\"",
                         Some(Align::Center) => " style=\"text-align:center\"",
                         Some(Align::Right) => " style=\"text-align:right\"",
                         _ => "",
                     };
-                    out.push_str(&format!("<{tag}{align}>"));
+                    out.push_str(&format!("<{tag}{span}{align}>"));
                     inlines(src, doc, &cell.inlines.nodes, out);
                     out.push_str(&format!("</{tag}>"));
                 }
@@ -246,6 +258,16 @@ mod tests {
             "<meta charset=\"utf-8\"><table><thead><tr><th style=\"text-align:left\">名称</th><th style=\"text-align:right\">值</th></tr></thead>\
              <tbody><tr><td style=\"text-align:left\"><strong>粗</strong> <a href=\"https://e.com\">链</a></td>\
              <td style=\"text-align:right\"><mark>亮</mark> <span class=\"math\">$x&lt;1$</span></td></tr></tbody></table>"
+        );
+    }
+
+    #[test]
+    fn merged_table_cells() {
+        let h = to_html("| a | < |\n|---|---|\n| x | y |\n| ^ | z |\n| \\< | ^ |\n");
+        assert_eq!(
+            h,
+            "<meta charset=\"utf-8\"><table><thead><tr><th colspan=\"2\">a</th></tr></thead><tbody><tr><td rowspan=\"2\">x</td><td>y</td></tr>\
+             <tr><td rowspan=\"2\">z</td></tr><tr><td>&lt;</td></tr></tbody></table>"
         );
     }
 

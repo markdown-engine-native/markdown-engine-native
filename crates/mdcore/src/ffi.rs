@@ -572,6 +572,24 @@ pub unsafe extern "C" fn md_table_state(e: *const Engine, row: *mut u32, col: *m
     })
 }
 
+/// Columns and rows the (merged) cell holding the caret covers.
+///
+/// # Safety
+/// `e` valid, outputs writable. False when the caret is not in a table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_table_span(e: *const Engine, cols: *mut u32, rows: *mut u32) -> bool {
+    guard(move || match unsafe { &*e }.table_span() {
+        Some((c, r)) => {
+            unsafe {
+                *cols = c as u32;
+                *rows = r as u32;
+            }
+            true
+        }
+        None => false,
+    })
+}
+
 /// `MD_TABLE_*` operation on the table holding the caret.
 ///
 /// # Safety

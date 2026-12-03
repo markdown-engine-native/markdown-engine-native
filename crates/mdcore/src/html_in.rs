@@ -939,34 +939,58 @@ fn table(kids: &[Node], cx: Cx, out: &mut Vec<String>) {
     }
     let tcx = Cx { table: true, ..cx };
     let mut aligns = Vec::new();
-    let mut grid: Vec<Vec<String>> = Vec::new();
+    // Cells placed by row and column; `colspan` / `rowspan` fill the cells they cover with `<` /
+    // `^` (merged cells, see parse::table_spans). The header row does not reach into the body.
+    let mut grid: Vec<Vec<Option<String>>> = Vec::new();
     for (ri, tr) in trs.iter().enumerate() {
-        let mut row = Vec::new();
+        if grid.len() <= ri {
+            grid.resize(ri + 1, Vec::new());
+        }
+        let mut col = 0;
         for c in tr.iter() {
             let Node::El { name, attrs, kids, .. } = c else { continue };
             if name != "td" && name != "th" {
                 continue;
             }
-            let cell = render_blocks(kids, tcx).join("<br>").replace('\n', "<br>");
+            while grid[ri].get(col).is_some_and(Option::is_some) {
+                col += 1;
+            }
+            let mut cell = render_blocks(kids, tcx).join("<br>").replace('\n', "<br>");
+            if cell == "<" || cell == "^" {
+                cell.insert(0, '\\');
+            }
+            let num = |k: &str| attr(attrs, k).and_then(|s| s.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 50);
+            let (cs, rs) = (num("colspan"), if ri == 0 { 1 } else { num("rowspan").min(trs.len() - ri) });
             if ri == 0 {
                 let a = attr(attrs, "align").or(style(attrs, "text-align")).unwrap_or("").to_ascii_lowercase();
-                aligns.push(match a.as_str() {
+                let a = match a.as_str() {
                     "center" => ":---:",
                     "right" => "---:",
                     "left" => ":---",
                     _ => "---",
-                });
+                };
+                aligns.extend(std::iter::repeat_n(a, cs));
             }
-            let span = attr(attrs, "colspan").and_then(|s| s.parse::<usize>().ok()).unwrap_or(1).clamp(1, 50);
-            row.push(cell);
-            for _ in 1..span {
-                row.push(String::new());
+            if grid.len() < ri + rs {
+                grid.resize(ri + rs, Vec::new());
             }
-        }
-        if !row.is_empty() {
-            grid.push(row);
+            for (j, row) in grid.iter_mut().enumerate().skip(ri).take(rs) {
+                if row.len() < col + cs {
+                    row.resize(col + cs, None);
+                }
+                for (k, slot) in row.iter_mut().enumerate().skip(col).take(cs) {
+                    *slot = Some(match (j == ri, k == col) {
+                        (true, true) => std::mem::take(&mut cell),
+                        (false, true) => "^".into(),
+                        _ => "<".into(),
+                    });
+                }
+            }
+            col += cs;
         }
     }
+    let grid: Vec<Vec<String>> =
+        grid.into_iter().filter(|r| !r.is_empty()).map(|r| r.into_iter().map(Option::unwrap_or_default).collect()).collect();
     let n = grid.iter().map(Vec::len).max().unwrap_or(0);
     if n == 0 {
         return;
@@ -1041,7 +1065,11 @@ mod tests {
     fn tables_and_tasks() {
         let h = "<table><thead><tr><th align=center>A</th><th>B|C</th></tr></thead><tbody><tr><td>1<br>2</td><td><b>x</b></td></tr><tr><td colspan=2>wide</td></tr></tbody></table>\
                  <ul><li><input type=checkbox checked> done</li><li><input type=checkbox> todo</li></ul>";
-        assert_eq!(md(h), "| A | B\\|C |\n| :---: | --- |\n| 1<br>2 | **x** |\n| wide |  |\n\n- [x] done\n- [ ] todo");
+        assert_eq!(md(h), "| A | B\\|C |\n| :---: | --- |\n| 1<br>2 | **x** |\n| wide | < |\n\n- [x] done\n- [ ] todo");
+        // rowspan: `^` below; a cell holding only `<` is escaped; the header does not reach down.
+        let h = "<table><tr><th colspan=2 rowspan=2>H</th><th>c</th></tr><tr><td>1</td><td>2</td><td>3</td></tr>\
+                 <tr><td rowspan=2>tall</td><td><</td><td>x</td></tr><tr><td>y</td><td>z</td></tr></table>";
+        assert_eq!(md(h), "| H | < | c |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| tall | \\< | x |\n| ^ | y | z |");
     }
 
     #[test]

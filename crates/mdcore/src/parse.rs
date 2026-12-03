@@ -190,6 +190,70 @@ pub struct Cell {
     /// Trimmed content; empty cells get an empty range after the leading space.
     pub content: R,
     pub inlines: Inlines,
+    /// The cell holds only `<` or `^` (Obsidian's Sheets Extended): it may join the cell to its
+    /// left / above. Whether it does depends on its neighbours, see `table_spans`.
+    pub merge: Merge,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Merge {
+    #[default]
+    No,
+    /// `<`: part of the cell to the left.
+    Left,
+    /// `^`: part of the cell above.
+    Up,
+}
+
+/// Merged cells of a table: (columns, rows) each cell covers; (0, 0) for a cell inside another
+/// one's area (not drawn). A cell holding `<` joins the cell to its left, `^` the cell above, and
+/// an area is a rectangle: below its first row every cell holds `^` in its first column and `<` or
+/// `^` in the others. The header row does not join the rows below it. A `<` / `^` that fits no
+/// area is shown as written. `literal`: a cell (row, column) taken as written whatever it holds
+/// (the caret is in it, so the `<` being typed stays visible).
+pub fn table_spans(rows: &[Row], n: usize, literal: Option<(usize, usize)>) -> Vec<Vec<(u16, u16)>> {
+    let mark = |r: usize, c: usize| -> Merge {
+        if literal == Some((r, c)) {
+            return Merge::No;
+        }
+        rows[r].cells.get(c).map_or(Merge::No, |x| x.merge)
+    };
+    let mut out = vec![vec![(1u16, 1u16); n]; rows.len()];
+    let mut covered = vec![vec![false; n]; rows.len()];
+    for r in 0..rows.len() {
+        for c in 0..n {
+            if covered[r][c] {
+                continue;
+            }
+            let mut cs = 1;
+            while c + cs < n && !covered[r][c + cs] && mark(r, c + cs) == Merge::Left {
+                cs += 1;
+            }
+            let mut rs = 1;
+            if r > 0 {
+                while r + rs < rows.len()
+                    && mark(r + rs, c) == Merge::Up
+                    && (c..c + cs).all(|k| !covered[r + rs][k])
+                    && (c + 1..c + cs).all(|k| mark(r + rs, k) != Merge::No)
+                {
+                    rs += 1;
+                }
+            }
+            for (rr, row) in covered.iter_mut().enumerate().skip(r).take(rs) {
+                for (k, cov) in row.iter_mut().enumerate().skip(c).take(cs) {
+                    *cov = true;
+                    out[rr][k] = (0, 0);
+                }
+            }
+            out[r][c] = (cs as u16, rs as u16);
+        }
+    }
+    out
+}
+
+/// Whether any cell of the table joins another.
+pub fn table_has_merges(spans: &[Vec<(u16, u16)>]) -> bool {
+    spans.iter().flatten().any(|&s| s != (1, 1))
 }
 
 pub struct Doc {
@@ -818,6 +882,7 @@ pub fn block_stops(b: &Block, out: &mut Vec<R>) {
                 it.children.iter().for_each(|c| block_stops(c, out));
             }
         }
+        // Cells inside a merged one too: with the caret in it, its `<` / `^` is shown as written.
         BlockKind::Table { rows, .. } => {
             for r in rows {
                 out.extend(r.cells.iter().map(|c| c.content.clone()));
@@ -1249,7 +1314,7 @@ fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
                             row.cells.truncate(n);
                             while row.cells.len() < n {
                                 let p = lt.end();
-                                row.cells.push(Cell { content: p..p, inlines: Inlines::default() });
+                                row.cells.push(Cell { content: p..p, inlines: Inlines::default(), merge: Merge::No });
                             }
                             rows.push(row);
                             j += 1;
@@ -1390,7 +1455,12 @@ fn row_of(line: Line) -> Row {
                 s..s + trimmed.len()
             };
             let view = Line { start: content.start, text: &line.text[content.start - line.start..content.end - line.start] };
-            Cell { content, inlines: inlines_of(&[view]) }
+            let merge = match trimmed {
+                "<" => Merge::Left,
+                "^" => Merge::Up,
+                _ => Merge::No,
+            };
+            Cell { content, inlines: inlines_of(&[view]), merge }
         })
         .collect();
     Row { line: line.range(), cells }
@@ -2361,6 +2431,26 @@ mod tests {
         assert_eq!(aligns, &vec![Align::None, Align::Center]);
         assert_eq!(&src[rows[1].cells[0].content.clone()], "$|A|$");
         assert!(rows[1].cells[1].content.is_empty());
+    }
+
+    #[test]
+    fn merged_table_cells() {
+        let src = "| a | b | c |\n|---|---|---|\n| x | < | y |\n| ^ | ^ | z |\n| ^ | w | < |\n| < | ^ | \\< |\n";
+        let doc = parse_document(src);
+        let BlockKind::Table { rows, .. } = &doc.blocks[0].kind else { panic!() };
+        let sp = table_spans(rows, 3, None);
+        assert_eq!(sp[1], [(2, 2), (0, 0), (1, 1)]);
+        assert_eq!(sp[2], [(0, 0), (0, 0), (1, 1)]);
+        // `^` under a two-column area that is not a rectangle: shown as written; `w <` joins.
+        assert_eq!(sp[3], [(1, 1), (2, 1), (0, 0)]);
+        // `<` in the first column, a `^` that would not keep `w <` a rectangle, `\<`: as written.
+        assert_eq!(sp[4], [(1, 1), (1, 1), (1, 1)]);
+        // The header does not join the body; the caret in a `<` shows it as written.
+        let src = "| a | < |\n|---|---|\n| ^ | b |\n";
+        let doc = parse_document(src);
+        let BlockKind::Table { rows, .. } = &doc.blocks[0].kind else { panic!() };
+        assert_eq!(table_spans(rows, 2, None), [[(2, 1), (0, 0)], [(1, 1), (1, 1)]]);
+        assert_eq!(table_spans(rows, 2, Some((0, 1))), [[(1, 1), (1, 1)], [(1, 1), (1, 1)]]);
     }
 
     #[test]

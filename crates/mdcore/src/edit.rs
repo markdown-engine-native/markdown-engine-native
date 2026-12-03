@@ -54,6 +54,11 @@ pub mod table_op {
     pub const MOVE_ROW_DOWN: u32 = 12;
     pub const MOVE_COL_LEFT: u32 = 13;
     pub const MOVE_COL_RIGHT: u32 = 14;
+    /// Merge the cell holding the caret with the one to its right / below (`<` / `^` cells).
+    pub const MERGE_RIGHT: u32 = 15;
+    pub const MERGE_DOWN: u32 = 16;
+    /// Split a merged cell back into single cells (the others become empty).
+    pub const UNMERGE: u32 = 17;
 }
 
 /// Brackets and quotes that close themselves.
@@ -186,11 +191,68 @@ impl EditState {
     }
 }
 
-/// A table cell position: cell content ranges per row (row line, cells), row, column.
+/// A table cell position: cell content ranges per row (row line, cells), row, column, and the
+/// merged cells (`parse::table_spans`).
 struct TablePos {
     rows: Vec<(Range<usize>, Vec<Range<usize>>)>,
     ri: usize,
     ci: usize,
+    spans: Vec<Vec<(u16, u16)>>,
+}
+
+impl TablePos {
+    /// The cell whose area holds (r, c): its row, column, columns and rows.
+    fn owner(&self, r: usize, c: usize) -> (usize, usize, usize, usize) {
+        for (or, sp) in self.spans.iter().enumerate().take(r + 1) {
+            for (oc, &(cs, rs)) in sp.iter().enumerate().take(c + 1) {
+                if cs > 0 && r < or + rs as usize && c < oc + cs as usize {
+                    return (or, oc, cs as usize, rs as usize);
+                }
+            }
+        }
+        (r, c, 1, 1)
+    }
+}
+
+/// A table as its visible cells, for rewriting it: each has a row, a column, how many columns
+/// and rows it covers, and its text.
+struct TableModel {
+    cells: Vec<(usize, usize, usize, usize, String)>,
+    rows: usize,
+    cols: usize,
+}
+
+impl TableModel {
+    fn cell_at(&self, r: usize, c: usize) -> Option<usize> {
+        self.cells.iter().position(|x| r >= x.0 && r < x.0 + x.3 && c >= x.1 && c < x.1 + x.2)
+    }
+
+    /// Whether a cell over several rows (`rows`) or columns touches `a` or `b`.
+    fn spans_touch(&self, rows: bool, a: usize, b: usize) -> bool {
+        self.cells.iter().any(|x| {
+            let (start, len) = if rows { (x.0, x.3) } else { (x.1, x.2) };
+            len > 1 && [a, b].iter().any(|&k| k >= start && k < start + len)
+        })
+    }
+
+    /// The rows of cell texts: `<` / `^` in the covered cells, empty cells where nothing is.
+    fn grid(&self) -> Vec<Vec<String>> {
+        let mut g = vec![vec![String::new(); self.cols]; self.rows];
+        for (r, c, cs, rs, text) in &self.cells {
+            for (j, row) in g.iter_mut().enumerate().skip(*r).take(*rs) {
+                for (k, cell) in row.iter_mut().enumerate().skip(*c).take(*cs) {
+                    *cell = match (j == *r, k == *c) {
+                        // Text that is only `<` or `^` would join its neighbour now: escape it.
+                        (true, true) if text == "<" || text == "^" => format!("\\{text}"),
+                        (true, true) => text.clone(),
+                        (false, true) => "^".into(),
+                        _ => "<".into(),
+                    };
+                }
+            }
+        }
+        g
+    }
 }
 
 /// The marker of a list level: a bullet character, or an ordered number and delimiter.
@@ -1069,6 +1131,15 @@ impl Engine {
         Some((t.ri, t.ci, t.rows.len(), t.rows[0].1.len()))
     }
 
+    /// (columns, rows) the merged cell holding the caret covers ((1, 1): not merged); None
+    /// outside a table.
+    pub fn table_span(&self) -> Option<(usize, usize)> {
+        let t = self.table_at(self.ed.focus)?;
+        let n = t.rows[0].1.len().max(1);
+        let (_, _, cs, rs) = t.owner(t.ri, t.ci.min(n - 1));
+        Some((cs, rs))
+    }
+
     /// Alignment of the caret's column as the matching `table_op::ALIGN_*` code; None outside a table.
     pub fn table_align(&self) -> Option<u32> {
         let p = self.ed.focus;
@@ -1083,8 +1154,11 @@ impl Engine {
         })
     }
 
-    /// Inserts / deletes a row or column or sets a column's alignment. The table's source is
-    /// written out again (cell contents kept verbatim) as one undo step.
+    /// Inserts / deletes a row or column, moves one, sets a column's alignment, or merges /
+    /// splits cells. The table's source is written out again (cell contents kept verbatim) as one
+    /// undo step. Rows / columns go before or after the whole merged cell holding the caret; a
+    /// merged cell grows when a row / column is inserted inside it and keeps its text when its
+    /// first row / column is deleted. A row / column under a merged cell does not move.
     pub fn table_op(&mut self, op: u32) -> bool {
         self.ed.open_line = None;
         use table_op::*;
@@ -1097,76 +1171,167 @@ impl Engine {
         let BlockKind::Table { aligns, rows } = &b.kind else { return false };
         let range = b.range.clone();
         let mut aligns = aligns.clone();
-        let mut grid: Vec<Vec<String>> = rows.iter().map(|r| r.cells.iter().map(|c| self.text[c.content.clone()].to_string()).collect()).collect();
         let n = aligns.len();
-        let (mut ri, mut ci) = (t.ri, t.ci.min(n.saturating_sub(1)));
+        let mut m = TableModel { cells: Vec::new(), rows: rows.len(), cols: n };
+        for (r, row) in rows.iter().enumerate() {
+            for (c, &(cs, rs)) in t.spans[r].iter().enumerate() {
+                if cs > 0 {
+                    let text = row.cells.get(c).map_or(String::new(), |x| self.text[x.content.clone()].to_string());
+                    m.cells.push((r, c, cs as usize, rs as usize, text));
+                }
+            }
+        }
+        let (or, oc, ocs, ors) = t.owner(t.ri, t.ci.min(n.saturating_sub(1)));
+        // The caret's cell after the change (row, column).
+        let (mut ri, mut ci) = (or, oc);
+        let me = m.cell_at(or, oc).unwrap_or(0);
         match op {
             ROW_ABOVE | ROW_BELOW => {
-                let at = if op == ROW_ABOVE { ri.max(1) } else { ri + 1 };
-                grid.insert(at, vec![String::new(); n]);
+                let at = if op == ROW_ABOVE { or.max(1) } else { or + ors };
+                for x in &mut m.cells {
+                    if x.0 >= at {
+                        x.0 += 1;
+                    } else if x.0 + x.3 > at {
+                        x.3 += 1;
+                    }
+                }
+                m.rows += 1;
                 ri = at;
             }
             COL_LEFT | COL_RIGHT => {
-                let at = if op == COL_LEFT { ci } else { ci + 1 };
-                for row in &mut grid {
-                    let k = at.min(row.len());
-                    row.insert(k, String::new());
+                let at = if op == COL_LEFT { oc } else { oc + ocs };
+                for x in &mut m.cells {
+                    if x.1 >= at {
+                        x.1 += 1;
+                    } else if x.1 + x.2 > at {
+                        x.2 += 1;
+                    }
                 }
+                m.cols += 1;
                 aligns.insert(at.min(aligns.len()), Align::None);
                 ci = at;
             }
             DELETE_ROW => {
-                if ri == 0 || grid.len() < 2 {
+                let d = t.ri;
+                if d == 0 || m.rows < 2 {
                     return false;
                 }
-                grid.remove(ri);
-                ri = ri.min(grid.len() - 1);
+                m.cells.retain(|x| !(x.0 == d && x.3 == 1));
+                for x in &mut m.cells {
+                    if x.0 > d {
+                        x.0 -= 1;
+                    } else if x.0 + x.3 > d {
+                        x.3 -= 1;
+                    }
+                }
+                m.rows -= 1;
+                ri = d.min(m.rows - 1);
             }
             DELETE_COL => {
+                let d = t.ci.min(n.saturating_sub(1));
                 if n < 2 {
                     return false;
                 }
-                for row in &mut grid {
-                    if ci < row.len() {
-                        row.remove(ci);
+                m.cells.retain(|x| !(x.1 == d && x.2 == 1));
+                for x in &mut m.cells {
+                    if x.1 > d {
+                        x.1 -= 1;
+                    } else if x.1 + x.2 > d {
+                        x.2 -= 1;
                     }
                 }
-                aligns.remove(ci);
-                ci = ci.min(n - 2);
+                m.cols -= 1;
+                aligns.remove(d);
+                ci = d.min(n - 2);
             }
             // The header row stays first: it cannot move, and no row moves above it.
-            MOVE_ROW_UP => {
-                if ri < 2 {
+            MOVE_ROW_UP | MOVE_ROW_DOWN => {
+                let to = if op == MOVE_ROW_UP { or.checked_sub(1).filter(|&r| r >= 1 && or >= 2) } else { (or >= 1 && or + 1 < m.rows).then_some(or + 1) };
+                let Some(to) = to else { return false };
+                if m.spans_touch(true, or, to) {
                     return false;
                 }
-                grid.swap(ri, ri - 1);
-                ri -= 1;
-            }
-            MOVE_ROW_DOWN => {
-                if ri == 0 || ri + 1 >= grid.len() {
-                    return false;
+                for x in &mut m.cells {
+                    if x.0 == or {
+                        x.0 = to;
+                    } else if x.0 == to {
+                        x.0 = or;
+                    }
                 }
-                grid.swap(ri, ri + 1);
-                ri += 1;
+                ri = to;
             }
             MOVE_COL_LEFT | MOVE_COL_RIGHT => {
-                let to = if op == MOVE_COL_LEFT { ci.checked_sub(1) } else { (ci + 1 < n).then_some(ci + 1) };
+                let to = if op == MOVE_COL_LEFT { oc.checked_sub(1) } else { (oc + 1 < n).then_some(oc + 1) };
                 let Some(to) = to else { return false };
-                for row in &mut grid {
-                    while row.len() < n {
-                        row.push(String::new());
-                    }
-                    row.swap(ci, to);
+                if m.spans_touch(false, oc, to) {
+                    return false;
                 }
-                aligns.swap(ci, to);
+                for x in &mut m.cells {
+                    if x.1 == oc {
+                        x.1 = to;
+                    } else if x.1 == to {
+                        x.1 = oc;
+                    }
+                }
+                aligns.swap(oc, to);
                 ci = to;
             }
-            ALIGN_LEFT => aligns[ci] = Align::Left,
-            ALIGN_CENTER => aligns[ci] = Align::Center,
-            ALIGN_RIGHT => aligns[ci] = Align::Right,
-            ALIGN_NONE => aligns[ci] = Align::None,
+            ALIGN_LEFT => aligns[oc] = Align::Left,
+            ALIGN_CENTER => aligns[oc] = Align::Center,
+            ALIGN_RIGHT => aligns[oc] = Align::Right,
+            ALIGN_NONE => aligns[oc] = Align::None,
+            // Merging takes in the cells along the merged cell's right / bottom edge; it fails
+            // when one of them reaches past that edge. Their text is kept, after a line break.
+            MERGE_RIGHT | MERGE_DOWN => {
+                let right = op == MERGE_RIGHT;
+                let (c2, r2) = (oc + ocs, or + ors);
+                // Cells reaching into the column right of / the row below the merged cell.
+                let inside = |x: &(usize, usize, usize, usize, String)| {
+                    if right {
+                        x.1 <= c2 && c2 < x.1 + x.2 && x.0 < r2 && or < x.0 + x.3
+                    } else {
+                        x.0 <= r2 && r2 < x.0 + x.3 && x.1 < c2 && oc < x.1 + x.2
+                    }
+                };
+                let edge_ok = if right { c2 < n } else { or >= 1 && r2 < m.rows };
+                if !edge_ok {
+                    return false;
+                }
+                let fits = |x: &(usize, usize, usize, usize, String)| {
+                    if right { x.2 == 1 && x.0 >= or && x.0 + x.3 <= r2 } else { x.3 == 1 && x.1 >= oc && x.1 + x.2 <= c2 }
+                };
+                if m.cells.iter().any(|x| inside(x) && !fits(x)) {
+                    return false;
+                }
+                let mut taken: Vec<_> = m.cells.iter().filter(|x| inside(x)).cloned().collect();
+                taken.sort_by_key(|x| (x.0, x.1));
+                m.cells.retain(|x| !inside(x));
+                let me = m.cell_at(or, oc).unwrap_or(0);
+                for x in taken.into_iter().filter(|x| !x.4.is_empty()) {
+                    let text = &mut m.cells[me].4;
+                    if !text.is_empty() {
+                        text.push_str("<br>");
+                    }
+                    text.push_str(&x.4);
+                }
+                if right {
+                    m.cells[me].2 += 1;
+                } else {
+                    m.cells[me].3 += 1;
+                }
+            }
+            UNMERGE => {
+                if ocs == 1 && ors == 1 {
+                    return false;
+                }
+                m.cells[me].2 = 1;
+                m.cells[me].3 = 1;
+            }
             _ => return false,
         }
+        let grid = m.grid();
+        // The caret goes to the cell holding (ri, ci).
+        let (ri, ci) = m.cell_at(ri, ci).map_or((ri, ci), |k| (m.cells[k].0, m.cells[k].1));
         let mut out = String::new();
         let mut caret = range.start;
         for (r, row) in grid.iter().enumerate() {
@@ -1398,31 +1563,40 @@ impl Engine {
             let BlockKind::Table { rows, .. } = &b.kind else { return None };
             let rows: Vec<(Range<usize>, Vec<Range<usize>>)> =
                 rows.iter().map(|r| (r.line.clone(), r.cells.iter().map(|c| c.content.clone()).collect())).collect();
+            let BlockKind::Table { aligns, rows: parsed } = &b.kind else { return None };
             let ri = rows.iter().position(|(line, _)| line.start <= p && p <= line.end)?;
             let cells = &rows[ri].1;
             let ci = cells.iter().position(|c| c.start <= p && p <= c.end).unwrap_or_else(|| {
                 cells.iter().rposition(|c| c.end < p).unwrap_or(0)
             });
-            return Some(TablePos { rows, ri, ci });
+            let spans = crate::parse::table_spans(parsed, aligns.len(), None);
+            return Some(TablePos { rows, ri, ci, spans });
         }
         None
     }
 
     /// Tab / Shift-Tab (`step` ±1, selects the target cell) or Enter (`down`, caret at the end of
-    /// the cell below). Past the last row a new empty row is appended.
+    /// the cell below). Past the last row a new empty row is appended. Cells inside a merged one
+    /// are skipped.
     fn table_move(&mut self, t: TablePos, step: i32, down: bool) {
         let n = t.rows[0].1.len().max(1);
-        let (mut ri, mut ci) = (t.ri as i64, t.ci as i64);
+        let (or, oc, _, rs) = t.owner(t.ri, t.ci.min(n - 1));
+        let (mut ri, mut ci) = (or as i64, oc as i64);
         if down {
-            ri += 1;
+            ri += rs as i64;
         } else {
-            ci += step as i64;
-            if ci >= n as i64 {
-                ci = 0;
-                ri += 1;
-            } else if ci < 0 {
-                ci = n as i64 - 1;
-                ri -= 1;
+            loop {
+                ci += step as i64;
+                if ci >= n as i64 {
+                    ci = 0;
+                    ri += 1;
+                } else if ci < 0 {
+                    ci = n as i64 - 1;
+                    ri -= 1;
+                }
+                if ri < 0 || ri as usize >= t.rows.len() || t.spans[ri as usize][ci as usize].0 > 0 {
+                    break;
+                }
             }
         }
         if ri < 0 {
@@ -1435,6 +1609,7 @@ impl Engine {
             let caret = at + 3 + 4 * ci;
             return self.replace(at..at, &row, caret, false);
         }
+        let (ri, ci, _, _) = t.owner(ri, ci);
         let cell = t.rows[ri].1.get(ci).cloned().unwrap_or(t.rows[ri].0.end..t.rows[ri].0.end);
         if down {
             self.move_to(cell.end, false, Affinity::Downstream);

@@ -52,4 +52,7 @@
 "Move Row Down" = "下移行";
 "Move Column Left" = "左移列";
 "Move Column Right" = "右移列";
+"Merge Right" = "向右合并";
+"Merge Down" = "向下合并";
+"Unmerge Cells" = "拆分单元格";
 "Start writing…" = "开始写作…";

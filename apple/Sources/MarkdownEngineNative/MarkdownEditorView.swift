@@ -989,6 +989,11 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             add(MDL("Move Row Down"), #selector(tableAction(_:)), enabled: t.row > 0 && t.row + 1 < t.rows, tag: Int(MD_TABLE_MOVE_ROW_DOWN))
             add(MDL("Move Column Left"), #selector(tableAction(_:)), enabled: t.col > 0, tag: Int(MD_TABLE_MOVE_COL_LEFT))
             add(MDL("Move Column Right"), #selector(tableAction(_:)), enabled: t.col + 1 < t.cols, tag: Int(MD_TABLE_MOVE_COL_RIGHT))
+            let span = engine.tableSpan ?? (1, 1)
+            menu.addItem(.separator())
+            add(MDL("Merge Right"), #selector(tableAction(_:)), enabled: t.col + span.cols < t.cols, tag: Int(MD_TABLE_MERGE_RIGHT))
+            add(MDL("Merge Down"), #selector(tableAction(_:)), enabled: t.row > 0 && t.row + span.rows < t.rows, tag: Int(MD_TABLE_MERGE_DOWN))
+            add(MDL("Unmerge Cells"), #selector(tableAction(_:)), enabled: span.cols > 1 || span.rows > 1, tag: Int(MD_TABLE_UNMERGE))
             let alignItem = NSMenuItem(title: MDL("Align Column"), action: nil, keyEquivalent: "")
             let sub = NSMenu()
             sub.autoenablesItems = false

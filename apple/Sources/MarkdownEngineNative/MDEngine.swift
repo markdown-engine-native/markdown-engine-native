@@ -477,6 +477,13 @@ public final class MDEngine {
         return TableState(row: Int(r), col: Int(c), rows: Int(nr), cols: Int(nc))
     }
 
+    /// Columns and rows the (merged) cell holding the caret covers; nil outside a table.
+    public var tableSpan: (cols: Int, rows: Int)? {
+        var c: UInt32 = 0, r: UInt32 = 0
+        guard md_table_span(raw, &c, &r) else { return nil }
+        return (Int(c), Int(r))
+    }
+
     @discardableResult public func tableOp(_ op: Int) -> Bool { md_table_op(raw, UInt32(op)) }
 
     /// The caret column's alignment as an MD_TABLE_ALIGN_* code; 0 outside a table.

@@ -122,9 +122,11 @@ impl Builder<'_> {
                         self.blocks(&it.children);
                     }
                 }
-                BlockKind::Table { rows, .. } => {
-                    for row in rows {
-                        for c in &row.cells {
+                BlockKind::Table { aligns, rows } => {
+                    // Cells inside a merged one are not shown.
+                    let spans = crate::parse::table_spans(rows, aligns.len(), None);
+                    for (row, sp) in rows.iter().zip(&spans) {
+                        for (c, _) in row.cells.iter().zip(sp).filter(|(_, s)| s.0 > 0) {
                             self.inlines(&c.inlines.nodes);
                             self.end();
                         }

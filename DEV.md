@@ -66,6 +66,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 按标题折叠（`onFoldChange` 给出折叠的标题；要记住就存起来，下次 `setText` 之后设回 `engine.folds`；`engine.foldAll(_:)`、`engine.foldAtCaret(_:)`、`engine.unfold(at:)`）。
 折叠的三角画在左页边里，页边太窄（小于字号的 1.2 倍）时不画；`setText` 会清空折叠。
 
+合并单元格（写法同 Obsidian 插件 Sheets Extended）：只写 `<` 的格子并入左边，只写 `^` 的并入上面；合并区域必须是矩形，表头不和正文合并，对不上的 `<` / `^` 照原样显示，`\<` 显示成 `<`。规则在 `parse::table_spans`，排版、转 HTML（`colspan` / `rowspan`）、读屏、查找都按它。光标在被合并的格子里时这一格照原样显示（刚打下的 `<` 看得见，可以删）；Tab、回车跳过被合并的格子。表格操作 `MD_TABLE_MERGE_RIGHT` / `MERGE_DOWN` / `UNMERGE`（合并时被并进来的文字接在后面，中间用 `<br>`），`md_table_span`（Swift `engine.tableSpan`）给出光标所在格子占几列几行；在合并区域里插入行列，区域跟着变大，跨行 / 跨列的格子所在的行 / 列不能移动。从网页粘贴的表格，`colspan` / `rowspan` 转成 `<` / `^`。
 比页面宽的表格横向滚动，两个视图自己处理：横向的触控板 / 鼠标滚动（`scrollWheel` 里交给 `engine.scrollTable(with:in:)`，竖向的照常交给外面的滚动视图）、拖动表格下面的滚动条、光标移进看不见的格子时自动滚过去。
 自己画的宿主要处理两条新的绘制命令：`MD_CMD_CLIP`（保存绘制状态并裁剪到矩形）和 `MD_CMD_UNCLIP`（恢复），`MDPainter` 已经处理。滚动位置按表格在文中的位置记住，跟着编辑移动；`setText` 换了前面的文字时清掉（流式输出只在后面追加，不受影响）。
 

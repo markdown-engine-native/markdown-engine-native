@@ -31,7 +31,7 @@ use crate::fonts::{FontRegistry, MathFonts};
 use crate::image::{ImageState, ImageStore, display_size, placeholder_label};
 use crate::math::{MathBox, typeset};
 use crate::paint::{GlyphPos, Item, PaintBuffer, PathOp};
-use crate::parse::{Align, Block, BlockKind, Cell, DelimKind, Doc, HtmlTag, Inline, InlineKind, Inlines, ListItem, R, Row, parse_document};
+use crate::parse::{Align, Block, BlockKind, Cell, DelimKind, Merge, table_spans, Doc, HtmlTag, Inline, InlineKind, Inlines, ListItem, R, Row, parse_document};
 use crate::theme::{Theme, with_alpha};
 
 /// Brush carried through parley: text colour + background (inline code, highlight).
@@ -1640,26 +1640,66 @@ impl Engine {
             align: aligns.get(col).copied().unwrap_or(Align::None),
             ..me.body(ctx)
         };
-        let empty = Cell { content: 0..0, inlines: Inlines::default() };
+        let empty = Cell { content: 0..0, inlines: Inlines::default(), merge: Merge::No };
         let cell_flat = |me: &mut Self, cell: &Cell, st: &ParaStyle| {
             let mut f = Flat::new(w);
             me.flatten(src, &cell.inlines.nodes, st, SpanState::default(), rv, &mut f);
             f.placeholder(cell.content.start);
             f
         };
+        // Merged cells; a `<` / `^` holding the caret is shown as written (it is being typed).
+        let caret_cell = rv.caret.and_then(|p| {
+            rows.iter().enumerate().find_map(|(r, row)| {
+                row.cells.iter().take(n).position(|c| c.merge != Merge::No && c.content.start <= p && p <= c.content.end).map(|c| (r, c))
+            })
+        });
+        let spans = table_spans(rows, n, caret_cell);
+        // The cell (row, column) whose area holds each cell.
+        let mut owner = vec![vec![(0usize, 0usize); n]; rows.len()];
+        for (r, sp) in spans.iter().enumerate() {
+            for (c, &(cs, rs)) in sp.iter().enumerate() {
+                for row in owner.iter_mut().skip(r).take(rs as usize) {
+                    for o in row.iter_mut().skip(c).take(cs as usize) {
+                        *o = (r, c);
+                    }
+                }
+            }
+        }
 
-        // 1. Column min / max content widths (CSS auto table layout).
+        // 1. Column min / max content widths (CSS auto table layout); a merged cell widens the
+        // columns it covers evenly when they are too narrow for it.
         let mut col_min = vec![base * 2.0; n];
         let mut col_max = vec![base * 2.0; n];
+        let mut wide_cells = Vec::new();
         for (ri, row) in rows.iter().enumerate() {
             for ci in 0..n {
+                let cs = spans[ri][ci].0 as usize;
+                if cs == 0 {
+                    continue;
+                }
                 let cell = row.cells.get(ci).unwrap_or(&empty);
                 let st = cell_style(ri, ci, &*self);
                 let f = cell_flat(&mut *self, cell, &st);
                 let cw = self.flat_widths(f, &st, lx);
-                col_min[ci] = col_min[ci].max(cw.min + 2.0 * pad_x);
-                col_max[ci] = col_max[ci].max(cw.max + 2.0 * pad_x);
+                let (lo, hi) = (cw.min + 2.0 * pad_x, cw.max + 2.0 * pad_x);
+                if cs == 1 {
+                    col_min[ci] = col_min[ci].max(lo);
+                    col_max[ci] = col_max[ci].max(hi);
+                } else {
+                    wide_cells.push((ci, cs, lo, hi));
+                }
             }
+        }
+        for &(ci, cs, lo, hi) in &wide_cells {
+            for (cols, need) in [(&mut col_min, lo), (&mut col_max, hi)] {
+                let have: f32 = cols[ci..ci + cs].iter().sum();
+                if need > have {
+                    cols[ci..ci + cs].iter_mut().for_each(|c| *c += (need - have) / cs as f32);
+                }
+            }
+        }
+        for i in 0..n {
+            col_max[i] = col_max[i].max(col_min[i]);
         }
         // 2. Distribute the available width. A column is not squeezed below its content or about
         // seven characters (Chinese text could otherwise break after every character); a table
@@ -1690,48 +1730,100 @@ impl Engine {
         };
         let table_w: f32 = col_w.iter().sum();
         let wide = scrolls && table_w > w + 0.5;
+        // Left edge of each column, and the table's right edge.
+        let mut col_x = Vec::with_capacity(n + 1);
+        col_x.push(x);
+        for cw in &col_w {
+            col_x.push(col_x[col_x.len() - 1] + cw);
+        }
 
-        // 3. Lay out each row; row height = tallest cell.
+        // 3. Lay out each row; row height = tallest cell. A cell over several rows makes its
+        // last row taller when the rows are too short for it.
         let mark = lx.items.len();
         let mut backgrounds = Vec::new();
         let mut row_y = Vec::with_capacity(rows.len() + 1);
         let mut cy = y;
         let mut first = None;
+        let mut tall: Vec<(usize, f32)> = Vec::new();
         for (ri, row) in rows.iter().enumerate() {
             row_y.push(cy);
             let mut row_h: f32 = base * 1.5;
-            let mut cx = x;
             for ci in 0..n {
+                let (cs, rs) = spans[ri][ci];
+                if cs == 0 {
+                    continue;
+                }
                 let cell = row.cells.get(ci).unwrap_or(&empty);
                 let st = cell_style(ri, ci, &*self);
                 let f = cell_flat(&mut *self, cell, &st);
-                let r = self.place(f, &st, col_w[ci] - 2.0 * pad_x, cx + pad_x, cy + pad_y, lx, ci < row.cells.len());
+                let cw = col_x[ci + cs as usize] - col_x[ci];
+                let r = self.place(f, &st, cw - 2.0 * pad_x, col_x[ci] + pad_x, cy + pad_y, lx, ci < row.cells.len());
                 if first.is_none() {
                     first = Some(cy + pad_y + r.first_baseline);
                 }
-                row_h = row_h.max(r.height);
-                cx += col_w[ci];
+                if rs == 1 {
+                    row_h = row_h.max(r.height);
+                } else {
+                    tall.push((ri + rs as usize - 1, cy + r.height + 2.0 * pad_y));
+                }
             }
-            let row_h = row_h + 2.0 * pad_y;
-            if ri == 0 {
-                backgrounds.push(top_rounded_rect(x, cy, table_w, row_h, 6.0, self.theme.table_header_bg));
-            } else if ri % 2 == 0 {
-                backgrounds.push(Item::Rect { x, y: cy, w: table_w, h: row_h, color: self.theme.table_stripe, radius: 0.0 });
+            let mut bottom = cy + row_h + 2.0 * pad_y;
+            for &(_, b) in tall.iter().filter(|t| t.0 == ri) {
+                bottom = bottom.max(b);
             }
-            cy += row_h;
+            cy = bottom;
         }
         row_y.push(cy);
         let h = cy - y;
 
-        // 4. Grid lines and the outer rounded border.
-        let line = self.theme.table_border;
-        for ry in &row_y[1..row_y.len() - 1] {
-            backgrounds.push(Item::Rect { x, y: *ry - 0.5, w: table_w, h: 1.0, color: line, radius: 0.0 });
+        // Header and stripe backgrounds: a merged cell takes its first row's colour.
+        backgrounds.push(top_rounded_rect(x, y, table_w, row_y[1] - y, 6.0, self.theme.table_header_bg));
+        let mut stripes: Vec<(f32, f32, f32, f32)> = Vec::new();
+        for (ri, sp) in spans.iter().enumerate().skip(2).step_by(2) {
+            for (ci, &(cs, rs)) in sp.iter().enumerate() {
+                if cs == 0 {
+                    continue;
+                }
+                let (x0, x1, y0, y1) = (col_x[ci], col_x[ci + cs as usize], row_y[ri], row_y[ri + rs as usize]);
+                match stripes.last_mut() {
+                    Some(l) if l.1 == x0 && l.2 == y0 && l.3 == y1 => l.1 = x1,
+                    _ => stripes.push((x0, x1, y0, y1)),
+                }
+            }
         }
-        let mut cx = x;
-        for cw in &col_w[..n - 1] {
-            cx += cw;
-            backgrounds.push(Item::Rect { x: cx - 0.5, y, w: 1.0, h, color: line, radius: 0.0 });
+        for (x0, x1, y0, y1) in stripes {
+            backgrounds.push(Item::Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0, color: self.theme.table_stripe, radius: 0.0 });
+        }
+
+        // 4. Grid lines (not through merged cells) and the outer rounded border.
+        let line = self.theme.table_border;
+        for (ri, ry) in row_y.iter().enumerate().take(rows.len()).skip(1) {
+            let mut c = 0;
+            while c < n {
+                if owner[ri][c].0 != ri {
+                    c += 1;
+                    continue;
+                }
+                let c0 = c;
+                while c < n && owner[ri][c].0 == ri {
+                    c += 1;
+                }
+                backgrounds.push(Item::Rect { x: col_x[c0], y: *ry - 0.5, w: col_x[c] - col_x[c0], h: 1.0, color: line, radius: 0.0 });
+            }
+        }
+        for ci in 1..n {
+            let mut r = 0;
+            while r < rows.len() {
+                if owner[r][ci].1 != ci {
+                    r += 1;
+                    continue;
+                }
+                let r0 = r;
+                while r < rows.len() && owner[r][ci].1 == ci {
+                    r += 1;
+                }
+                backgrounds.push(Item::Rect { x: col_x[ci] - 0.5, y: row_y[r0], w: 1.0, h: row_y[r] - row_y[r0], color: line, radius: 0.0 });
+            }
         }
         lx.items.splice(mark..mark, backgrounds);
         lx.items.push(Item::StrokeRect { x: x + 0.5, y: y + 0.5, w: table_w - 1.0, h: h - 1.0, color: line, radius: 6.0, width: 1.0 });
@@ -3027,6 +3119,11 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool, embeds_on: bool
             BlockKind::Table { rows, .. } => {
                 for r in rows {
                     for cell in &r.cells {
+                        // A `<` / `^` holding the caret is shown as written, not merged.
+                        if cell.merge != Merge::No && rv.at(&cell.content) {
+                            (6u8, cell.content.start - base).hash(h);
+                            *any = true;
+                        }
                         inl(&cell.inlines.nodes, rv, base, h, any);
                     }
                 }
@@ -3271,6 +3368,87 @@ mod tests {
             }
         }
         assert!(bad.is_empty(), "punctuation starts a line after a formula at widths {bad:?}");
+    }
+
+    #[test]
+    fn merged_table_cells_never_break_layout_or_table_ops() {
+        // Random grids of text, `<`, `^` and empty cells: laid out at every caret position, and
+        // every table operation from every cell keeps a table with whole rows.
+        let mut seed = 0x9E37_79B9_7F4A_7C15u64;
+        let mut rnd = |k: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % k
+        };
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        for _ in 0..60 {
+            let (rows, cols) = (2 + rnd(4) as usize, 1 + rnd(4) as usize);
+            let mut src = String::new();
+            for r in 0..rows {
+                src.push('|');
+                for c in 0..cols {
+                    let cell = match rnd(5) {
+                        0 | 1 => format!("t{r}{c}"),
+                        2 => "<".into(),
+                        3 => "^".into(),
+                        _ => String::new(),
+                    };
+                    src.push_str(&format!(" {cell} |"));
+                }
+                src.push('\n');
+                if r == 0 {
+                    src.push_str(&format!("|{}\n", "---|".repeat(cols)));
+                }
+            }
+            for op in 1..=17u32 {
+                e.set_text(src.clone());
+                e.layout(300.0);
+                let stops: Vec<usize> = e.doc.stops.iter().map(|r| r.start).collect();
+                let p = stops[rnd(stops.len() as u64) as usize];
+                e.set_selection(p, p);
+                e.paint(0.0, 1e6);
+                e.table_op(op);
+                e.layout(300.0);
+                e.paint(0.0, 1e6);
+                let BlockKind::Table { aligns, rows: out } = &e.doc.blocks[0].kind else { panic!("op {op} on {src:?}: {:?}", e.source()) };
+                assert!(out.iter().all(|r| r.cells.len() == aligns.len()), "op {op} on {src:?}: {:?}", e.source());
+                for k in 0..e.source().len() {
+                    if e.source().is_char_boundary(k) && e.doc.stops.iter().any(|r| r.start <= k && k <= r.end) {
+                        e.set_selection(k, k);
+                        e.paint(0.0, 1e6);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn merged_table_cell_spans_its_columns_and_rows() {
+        let mut e = Engine::new(false, 15.0);
+        let src = "| a | b | c |\n|---|---|---|\n| WIDE | < | x |\n| TALL | y | z |\n| ^ | w | v |\n";
+        e.set_text(src.into());
+        e.layout(600.0);
+        let x_of = |e: &mut Engine, s: &str| {
+            let p = src.find(s).unwrap() + 1;
+            e.range_rects(p, p + 1, 0.0, 1e6)[0].0
+        };
+        // WIDE starts like `a`; `x` is in the third column, like `c`; `w` under `y`.
+        assert!((x_of(&mut e, " WIDE") - x_of(&mut e, " a ")).abs() < 1.0);
+        assert!((x_of(&mut e, " x ") - x_of(&mut e, " c ")).abs() < 1.0);
+        assert!((x_of(&mut e, " w ") - x_of(&mut e, " y ")).abs() < 1.0);
+        assert!(x_of(&mut e, " y ") > x_of(&mut e, " WIDE") + 30.0);
+        // No grid line runs through the merged cells: fewer line pieces than a plain table.
+        let lines = |e: &mut Engine| {
+            e.paint(0.0, 1e6);
+            e.paint_buf.cmds.iter().filter(|c| c.kind == crate::paint::CMD_FILL_RECT && c.color == e.theme.table_border).count()
+        };
+        let merged = lines(&mut e);
+        e.set_text(src.replace(" < ", " q ").replace(" ^ ", " r "));
+        e.layout(600.0);
+        let plain = lines(&mut e);
+        assert!(merged > plain, "split lines: {merged} pieces vs {plain}");
     }
 
     #[test]

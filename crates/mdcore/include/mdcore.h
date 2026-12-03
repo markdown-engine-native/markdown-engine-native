@@ -174,8 +174,14 @@ enum {
     MD_TABLE_ALIGN_LEFT = 7, MD_TABLE_ALIGN_CENTER = 8, MD_TABLE_ALIGN_RIGHT = 9, MD_TABLE_ALIGN_NONE = 10,
     // Move the caret's row / column (the header row cannot move, nothing moves above it).
     MD_TABLE_MOVE_ROW_UP = 11, MD_TABLE_MOVE_ROW_DOWN = 12, MD_TABLE_MOVE_COL_LEFT = 13, MD_TABLE_MOVE_COL_RIGHT = 14,
+    // Merged cells (a cell holding only `<` joins the cell to its left, `^` the cell above): merge
+    // the caret's cell with the cell(s) to its right / below (their text is kept after a <br>),
+    // or split it back into single cells. A merged row / column cannot move.
+    MD_TABLE_MERGE_RIGHT = 15, MD_TABLE_MERGE_DOWN = 16, MD_TABLE_UNMERGE = 17,
 };
 bool md_table_state(const MdEngine *e, uint32_t *row, uint32_t *col, uint32_t *rows, uint32_t *cols);
+// Columns and rows the (merged) cell holding the caret covers; 1 × 1 when not merged. False outside a table.
+bool md_table_span(const MdEngine *e, uint32_t *cols, uint32_t *rows);
 bool md_table_op(MdEngine *e, uint32_t op);
 // Alignment of the caret's column as MD_TABLE_ALIGN_LEFT / CENTER / RIGHT / NONE; 0 outside a table.
 uint32_t md_table_align(const MdEngine *e);
