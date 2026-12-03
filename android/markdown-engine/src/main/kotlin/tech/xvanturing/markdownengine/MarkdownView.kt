@@ -38,7 +38,7 @@ import kotlin.math.max
 /**
  * A Markdown editor (or, with [editable] off, a reader): the document laid out by the engine,
  * markers shown where the caret is. It scrolls by itself (do not put it in a ScrollView); a
- * table wider than the view scrolls sideways under a horizontal swipe.
+ * table or block formula wider than the view scrolls sideways under a horizontal swipe.
  *
  * Text arrives from the input method through [MdInputConnection] (compositions included) and
  * from a hardware keyboard as key events; both end in the engine's editing commands, as on macOS.

@@ -125,7 +125,7 @@ public enum MDPainter {
             case .custom:
                 continue // drawn by the custom block's own view or snapshot (MDCustomBlocks)
             case .clip:
-                // A table wider than the text column: only its part inside the column.
+                // A table or block formula wider than the text column: only its part inside the column.
                 ctx.saveGState()
                 ctx.clip(to: CGRect(x: CGFloat(c.x), y: CGFloat(c.y), width: CGFloat(c.w), height: CGFloat(c.h)))
             case .unclip:

@@ -857,7 +857,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         engineDidChange(scroll: engine.selectedRange != sel)
     }
 
-    /// Sideways movement over a table wider than the column scrolls that table.
+    /// Sideways movement over a table or block formula wider than the column scrolls it.
     public override func scrollWheel(with event: NSEvent) {
         if engine.scrollTable(with: event, in: self) {
             needsDisplay = true

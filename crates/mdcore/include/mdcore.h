@@ -285,10 +285,10 @@ const uint8_t *md_readable_text(MdEngine *e, size_t *out_len);
 // (touch screens have no hover). Off by default.
 void md_set_fold_arrows(MdEngine *e, bool on);
 
-// Tables wider than the text column are drawn clipped to it (MD_CMD_CLIP ... MD_CMD_UNCLIP) with a
+// Tables and block formulas wider than the text column are drawn clipped to it (MD_CMD_CLIP ... MD_CMD_UNCLIP) with a
 // thin scroll bar under them, and scroll sideways each on its own. Send horizontal wheel / trackpad
 // movement over one here: dx points (positive shows more of its right side; the opposite of
-// AppKit's scrollingDeltaX). False when there is no wide table under (x, y) (document points, its
+// AppKit's scrollingDeltaX). False when there is no wide table or formula under (x, y) (document points, its
 // bar included) or it is already at that end: pass the movement on. Dragging the bar goes through
 // md_mouse; moving the caret into a hidden part scrolls the table to show it.
 bool md_scroll_table(MdEngine *e, float x, float y, float dx);

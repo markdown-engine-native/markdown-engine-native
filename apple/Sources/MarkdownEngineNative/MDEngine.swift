@@ -267,15 +267,15 @@ public final class MDEngine {
     /// there is none. The editor view does it on `setText` with `formatsListIndentation`.
     @discardableResult public func formatLists() -> Bool { md_format_lists(raw) }
 
-    /// Scrolls the table wider than the text column under `point` sideways by `dx` points
+    /// Scrolls the table or block formula wider than the text column under `point` sideways by `dx` points
     /// (positive shows more of its right side). False when there is none there or it is already
     /// at that end. The views call it for horizontal wheel / trackpad movement.
     @discardableResult public func scrollTable(at point: CGPoint, by dx: CGFloat) -> Bool {
         md_scroll_table(raw, Float(point.x), Float(point.y), Float(dx))
     }
 
-    /// Horizontal wheel / trackpad movement of `event` over a wide table in `view`: scrolls the
-    /// table. False when the movement is mostly vertical or nothing scrolled (pass it on).
+    /// Horizontal wheel / trackpad movement of `event` over a wide table or block formula in `view`:
+    /// scrolls it. False when the movement is mostly vertical or nothing scrolled (pass it on).
     public func scrollTable(with event: NSEvent, in view: NSView) -> Bool {
         let (dx, dy) = (event.scrollingDeltaX, event.scrollingDeltaY)
         guard dx != 0, abs(dx) > abs(dy) else { return false }

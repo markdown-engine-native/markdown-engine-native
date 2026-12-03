@@ -219,7 +219,7 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
         MdLink(wiki = it[0].toInt() == 2, target = String(it, 1, it.size - 1))
     }
 
-    /** Scrolls the wide table at ([x], [y]) sideways by [dx] points; false when there is none or it is at that end. */
+    /** Scrolls the wide table or block formula at ([x], [y]) sideways by [dx] points; false when there is none or it is at that end. */
     fun scrollTable(x: Float, y: Float, dx: Float): Boolean = MdNative.scrollTable(h(), x, y, dx)
 
     /** A quarter-em gap between Chinese and Latin letters or digits next to each other (display only). */
