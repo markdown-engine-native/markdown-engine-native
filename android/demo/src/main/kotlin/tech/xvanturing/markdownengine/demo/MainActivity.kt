@@ -55,7 +55,9 @@ class MainActivity : Activity() {
         }
         // GIF / WebP from the assets: decoded as drawables, so animated ones play.
         view.imageDrawable = { src ->
-            if (src.endsWith(".gif", true) || src.endsWith(".webp", true)) {
+            if (tech.xvanturing.markdownengine.MdSvg.isSvg(src)) {
+                runCatching { assets.open(src.removePrefix("./")).use { tech.xvanturing.markdownengine.MdSvg.decode(it) } }.getOrNull()
+            } else if (src.endsWith(".gif", true) || src.endsWith(".webp", true)) {
                 runCatching { android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(assets, src.removePrefix("./"))) }.getOrNull()
             } else {
                 null

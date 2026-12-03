@@ -14,3 +14,8 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 }
+
+dependencies {
+    // SVG pictures (Android has no SVG decoder of its own): MdSvg.
+    implementation("com.caverock:androidsvg-aar:1.4")
+}

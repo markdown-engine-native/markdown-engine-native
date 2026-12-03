@@ -698,3 +698,5 @@ macOS 有、安卓没有的三样补上了。
 - **按文件名找图片**：Obsidian 的附件一般只写文件名（`![[cat.png]]`），文件可能在库里任何地方。新的 `MDVault`（macOS）/ `MdVault`（安卓）读一遍笔记库，按文件名找；写了部分路径（`img/cat.png`）的按路径结尾匹配；重名时文档所在文件夹优先，再挑路径最短的；跳过 `.obsidian`、`.git` 这类隐藏文件夹；文件变了调 `reload()`。macOS 的 `MDImageLoader.vault` 设上后，文档旁边找不到的图片自动到库里找（嵌入笔记里按那篇笔记写的相对路径找不到时也靠它）；安卓的库不读文件，宿主在 `images` 里调 `MdVault.find`。演示 App（macOS）把文档所在的文件夹当作库。
 
 **测试**：macOS 宿主接口 7 项（按名字找、部分路径、重名取同文件夹、隐藏文件夹 / 不存在 / `..` 不算、库里的图片显示出来、SVG 用自己的尺寸、SVG 真的画出来了：取像素看颜色）。安卓 `apitest` 4 项（同样的查找规则）。
+
+**v0.30.0（安卓的 SVG）**：用户选了 AndroidSVG 库（Apache 2.0，约 300 KB，只影响安卓）。安卓库加了这个依赖和 `MdSvg`：`decode` 把 SVG 变成 `PictureDrawable`（按 SVG 自己的宽高，没写时用 viewBox，都没有时 300 × 150；没有 viewBox 的补上一个，这样画多大都按矢量缩放），宿主在 `imageDrawable` 里遇到 `.svg` 时调它，正文和大图查看器里都清晰。演示 App 的 SVG 走这条路。编译仍然离线：依赖由用户运行一次 `scripts/fetch-android-deps.sh` 下载到 Gradle 缓存。安卓 `apitest` 6 项（自己的尺寸、只有 viewBox、不是 SVG 的不解码、`isSvg`、放大画出来颜色对、放进文档后的尺寸）。

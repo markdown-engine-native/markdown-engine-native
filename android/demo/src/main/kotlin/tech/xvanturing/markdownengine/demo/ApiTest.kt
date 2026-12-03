@@ -225,6 +225,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         pictures()
         embedSelection()
         vault()
+        svg()
         staticViews(table, cells)
         next(0)
     }
@@ -702,6 +703,42 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             view.images = null
             view.setText("尾\n")
             check(!anim.isRunning, "a new document stops the animation")
+        }
+    }
+
+    /** MdSvg: an SVG decoded to a drawable of its own size, drawn in the view. */
+    private fun svg() {
+        val src = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\"><rect width=\"120\" height=\"60\" fill=\"#1971C2\"/></svg>"
+        val noSize = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 40 20\"><rect width=\"40\" height=\"20\" fill=\"red\"/></svg>"
+        step {
+            val d = tech.xvanturing.markdownengine.MdSvg.decode(src.byteInputStream())
+            check(d != null && d.intrinsicWidth == 120 && d.intrinsicHeight == 60, "MdSvg decodes an SVG at its own size (${d?.intrinsicWidth} × ${d?.intrinsicHeight})")
+            val v = tech.xvanturing.markdownengine.MdSvg.decode(noSize.byteInputStream())
+            check(v?.intrinsicWidth == 40 && v.intrinsicHeight == 20, "without width and height: its viewBox (${v?.intrinsicWidth} × ${v?.intrinsicHeight})")
+            check(tech.xvanturing.markdownengine.MdSvg.decode("not svg".byteInputStream()) == null, "something else is not decoded")
+            check(tech.xvanturing.markdownengine.MdSvg.isSvg("a/logo.svg?v=2") && !tech.xvanturing.markdownengine.MdSvg.isSvg("logo.png"), "isSvg")
+            // In the view: drawn where the engine put it, scaled as vectors.
+            if (d != null) {
+                val bmp = Bitmap.createBitmap(240, 120, Bitmap.Config.ARGB_8888)
+                val c = android.graphics.Canvas(bmp)
+                c.scale(2f, 2f)
+                d.setBounds(0, 0, 120, 60)
+                d.draw(c)
+                val px = bmp.getPixel(200, 100)
+                check(android.graphics.Color.blue(px) > 150 && android.graphics.Color.red(px) < 80, "it draws scaled (${Integer.toHexString(px)})")
+            }
+            view.editable = false
+            view.imageDrawable = { s -> if (tech.xvanturing.markdownengine.MdSvg.isSvg(s)) tech.xvanturing.markdownengine.MdSvg.decode(src.byteInputStream()) else null }
+            view.setText("前\n\n![标志](logo.svg)\n\n后\n")
+            var found: android.graphics.RectF? = null
+            for (y in 0..view.engine.docHeight.toInt() step 3) {
+                val hit = view.engine.imageAt(view.engine.contentX + 10f, y.toFloat()) ?: continue
+                found = hit.second
+                break
+            }
+            check(found != null && kotlin.math.abs(found.width() - 120f) < 0.5f, "an SVG in a document has its own size ($found)")
+            view.imageDrawable = null
+            view.editable = true
         }
     }
 

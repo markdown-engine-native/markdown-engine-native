@@ -96,6 +96,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 需要安卓 SDK + NDK、`rustup target add aarch64-linux-android`、`cargo-ndk`、JDK；Gradle 用 `android/gradlew`（固定 9.8.0），安卓 Gradle 插件 9.4.1，`--offline` 用本机已缓存的，不联网。最低安卓 12（API 31，画字用的 `Canvas.drawGlyphs` 从这一版起才有），现在只编 arm64-v8a。
 
 ```bash
+bash scripts/fetch-android-deps.sh  # 只在第三方依赖变了时跑一次（联网下载到 Gradle 缓存；现在只有 AndroidSVG）
 bash scripts/build-android.sh     # Rust 核心 → jniLibs/arm64-v8a/libmdcore.so，再编出 android/demo/build/outputs/apk/debug/demo-debug.apk
 bash scripts/test-android.sh      # 没有设备时后台启动模拟器 mdengine_test；引擎测试在设备上跑一遍；App 里跑按键场景；截图
 ```
@@ -121,7 +122,7 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 `MarkdownStaticView`（聊天回复、气泡、习题）：`markdown` 设文字；高度等于内容的高度（`onMeasure` 按给的宽度当场排版，图片、嵌入的笔记都算在内），`heightForWidth(px)` 不经过布局直接给出高度；不自己滚动，竖向滑动交给外面的列表，只有横扫宽表格、宽公式时接手（这时不让列表拦截）；默认没有页边、背景透明（`drawsBackground`），尊重内边距（气泡的留白）；不抢焦点，聊天输入框的键盘不会收起；长按选词、拖把手、复制；`onLinkClick`、`onTagClick`。两个视图的引擎在没人调 `close()` 时，等视图被回收后自动释放（列表里的视图）。
 
-`MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`MdVault`（和 macOS 的 `MDVault` 同一套规则：笔记库里按文件名找图片，在 `images` / `imageDrawable` 里文档旁边找不到时用）、`imageDrawable`（按地址给 `Drawable`，比 `images` 先问；`ImageDecoder.decodeDrawable` 解出的 GIF / WebP 动图在屏幕上时播放，系统关了动画时不动）、嵌入笔记和整段 HTML 里的文字长按选词，菜单里复制（没有把手；`engine.asideSelection`）、`onImageClick`（`MdImageClick`：图片编号、地址、在视图里的位置；只读时单击、编辑时双击；返回 false 或不设时用内置的全屏查看器 `MdImageViewer`：双指缩放、拖动、双击放大、单击或返回键关闭）、`resolveWiki` + `reloadWiki()`（`[[目标]]` 在不在、显示什么、悬停提示：`MdWikiInfo`；不在的画成灰色；接鼠标或手写笔时悬停显示提示、链接上是手形指针）、`resolveEmbed` + `reloadEmbeds()`、`onTagClick`、`drawsBackground`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、粘贴为纯文本、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
+`MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`MdSvg`（安卓系统没有 SVG 解码器，用 AndroidSVG 库：`MdSvg.decode(输入流)` 给出按矢量画的 `Drawable`，尺寸是 SVG 写的宽高，没写时用 viewBox，都没有时 300 × 150；在 `imageDrawable` 里遇到 `MdSvg.isSvg(地址)` 时用它）、`MdVault`（和 macOS 的 `MDVault` 同一套规则：笔记库里按文件名找图片，在 `images` / `imageDrawable` 里文档旁边找不到时用）、`imageDrawable`（按地址给 `Drawable`，比 `images` 先问；`ImageDecoder.decodeDrawable` 解出的 GIF / WebP 动图在屏幕上时播放，系统关了动画时不动）、嵌入笔记和整段 HTML 里的文字长按选词，菜单里复制（没有把手；`engine.asideSelection`）、`onImageClick`（`MdImageClick`：图片编号、地址、在视图里的位置；只读时单击、编辑时双击；返回 false 或不设时用内置的全屏查看器 `MdImageViewer`：双指缩放、拖动、双击放大、单击或返回键关闭）、`resolveWiki` + `reloadWiki()`（`[[目标]]` 在不在、显示什么、悬停提示：`MdWikiInfo`；不在的画成灰色；接鼠标或手写笔时悬停显示提示、链接上是手形指针）、`resolveEmbed` + `reloadEmbeds()`、`onTagClick`、`drawsBackground`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、粘贴为纯文本、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
 视图自己滚动（不要放进 ScrollView），横扫宽表格、宽公式时滚动它们；单击放光标并弹出键盘（只读时打开链接），光标下有把手可以拖动（4 秒后或打字时隐藏）；长按或双击选中一个词，选区两端有把手可以拖（拖的时候显示放大镜），松手弹出剪切、复制、粘贴、全选。把手用系统主题的图标；`handles` 给出现在显示的是哪种。
 
 自定义块：`customBlocks = MdCustomBlocks().register("anim", provider)`；`MdCustomBlockProvider` 给出高度（点）和视图，视图用 `MdCustomBlockContext` 写回源码（一次撤销）或把光标放进源码。视图是文字视图的子视图（两个视图都是 ViewGroup），跟着文字滚动；它不处理的点按落回编辑器（光标进源码），从它上面开始的竖向拖动由编辑器滚动。源码一改就换新视图。
