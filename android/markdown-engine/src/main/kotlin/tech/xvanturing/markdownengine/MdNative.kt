@@ -83,4 +83,13 @@ internal object MdNative {
     @JvmStatic external fun foldRevision(h: Long): Long
     @JvmStatic external fun folds(h: Long): IntArray
     @JvmStatic external fun readableText(h: Long): ByteArray
+    @JvmStatic external fun propertiesSetCollapsed(h: Long, collapsed: Boolean)
+    @JvmStatic external fun propertiesCollapsed(h: Long): Boolean
+    @JvmStatic external fun propertiesSetLabel(h: Long, utf8: ByteArray)
+    @JvmStatic external fun propertiesSetBar(h: Long, show: Boolean)
+    @JvmStatic external fun propertiesAdd(h: Long): Boolean
+    @JvmStatic external fun toHtml(utf8: ByteArray): ByteArray
+    @JvmStatic external fun htmlToMarkdown(utf8: ByteArray): ByteArray?
+    @JvmStatic external fun proseRanges(h: Long, y0: Float, y1: Float): IntArray
+    @JvmStatic external fun caretInCode(h: Long): Boolean
 }

@@ -1,5 +1,10 @@
 package tech.xvanturing.markdownengine.demo
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -7,7 +12,13 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
+import android.view.ContentInfo
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.InputContentInfo
+import android.view.textservice.SentenceSuggestionsInfo
+import android.view.textservice.SpellCheckerSession
+import android.view.textservice.SuggestionsInfo
+import android.view.textservice.TextServicesManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -19,6 +30,7 @@ import tech.xvanturing.markdownengine.MdCustomBlocks
 import tech.xvanturing.markdownengine.MdFindBar
 import tech.xvanturing.markdownengine.MarkdownView
 import tech.xvanturing.markdownengine.MdLink
+import tech.xvanturing.markdownengine.MdPastedImage
 import tech.xvanturing.markdownengine.MdWikiInfo
 
 /**
@@ -207,6 +219,9 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         folding()
         customBlocks()
         wikiLinks()
+        properties()
+        pasting()
+        spelling()
         staticViews(table, cells)
         next(0)
     }
@@ -426,6 +441,182 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             view.reloadWiki()
             check(asked.size == 3, "reloadWiki asks again ($asked)")
             view.resolveWiki = null
+        }
+    }
+
+    /** The properties panel: a tap on its header collapses it (and tells the host); setting it; the empty bar. */
+    private fun properties() {
+        val doc = "---\ntitle: 笔记\ntags: 读书\n---\n\n正文\n"
+        val seen = ArrayList<Boolean>()
+        var openH = 0f
+        step {
+            // In a reader (as in a note card): a tap elsewhere in the panel does not open its YAML.
+            view.editable = false
+            view.setText(doc)
+            view.onPropertiesCollapsedChange = { seen += it }
+            openH = view.engine.docHeight
+            // The triangle and label at the left of the panel's header: tap along it until it collapses.
+            run probe@{
+                for (dy in 0..80 step 4) for (dx in 0..40 step 6) {
+                    view.tap(view.engine.contentX + dx, dy.toFloat())
+                    if (view.propertiesCollapsed) return@probe
+                }
+            }
+        }
+        step(200) {
+            check(view.propertiesCollapsed && seen == listOf(true) && view.engine.docHeight < openH - 10, "a tap on the properties header collapses the panel and calls onPropertiesCollapsedChange ($seen, height $openH → ${view.engine.docHeight})")
+            view.propertiesCollapsed = false
+            check(seen == listOf(true) && kotlin.math.abs(view.engine.docHeight - openH) < 1, "propertiesCollapsed = false opens it without calling back (${view.engine.docHeight})")
+            view.onPropertiesCollapsedChange = null
+            view.editable = true
+            view.setText("正文\n")
+            val h0 = view.engine.docHeight
+            view.showsEmptyPropertiesBar = true
+            check(view.engine.docHeight > h0 + 10, "showsEmptyPropertiesBar shows the empty bar ($h0 → ${view.engine.docHeight})")
+            check(view.engine.addProperty() && view.text.startsWith("---\n"), "addProperty starts the front matter (${view.text.lines().take(2)})")
+            view.showsEmptyPropertiesBar = false
+        }
+    }
+
+    /** Copy and paste, HTML from other apps, pictures (pasted and from the keyboard). */
+    private fun pasting() {
+        val cm = activity.getSystemService(ClipboardManager::class.java)
+        val first = "**粗体** 和 [链接](https://e.com)"
+        val doc = "$first\n\n尾\n"
+        val stored = ArrayList<MdPastedImage>()
+        val png = java.io.File(activity.cacheDir, "pasted.png")
+        fun receive(clip: ClipData, plain: Boolean = false): ContentInfo? =
+            view.performReceiveContent(ContentInfo.Builder(clip, ContentInfo.SOURCE_CLIPBOARD).setFlags(if (plain) ContentInfo.FLAG_CONVERT_TO_PLAIN_TEXT else 0).build())
+        step {
+            view.setText(doc)
+            view.engine.select(0, first.length)
+            view.contextAction(android.R.id.copy)
+            val c = cm.primaryClip
+            val item = c?.getItemAt(0)
+            check(item?.text == first && item.htmlText?.contains("href=\"https://e.com\"") == true && c.description.extras?.getBoolean(MarkdownView.MARKDOWN_FLAVOUR) == true,
+                "copy puts the Markdown on the clipboard with HTML next to it (${item?.htmlText?.take(90)})")
+            view.engine.select(view.text.length)
+            view.contextAction(android.R.id.paste)
+            check(view.text == doc + first, "what these views copied pastes back as its Markdown (${view.text.lines().last()})")
+            // HTML from another app (a web page): converted; as plain text: the words.
+            cm.setPrimaryClip(ClipData.newHtmlText("web", "Bold and link", "<p><b>Bold</b> and <a href=\"https://e.com\">link</a></p>"))
+            view.setText("尾\n")
+            view.contextAction(android.R.id.paste)
+            check(view.text.startsWith("**Bold** and [link](https://e.com)"), "HTML from another app pastes as Markdown (${view.text.lines().first()})")
+            view.setText("尾\n")
+            view.contextAction(android.R.id.pasteAsPlainText)
+            check(view.text.startsWith("Bold and link"), "paste as plain text takes the words (${view.text.lines().first()})")
+            view.setText("```\n\n```\n")
+            view.engine.select(4)
+            view.contextAction(android.R.id.paste)
+            check(view.text == "```\nBold and link\n```\n", "in a code block the plain text is pasted (${view.text.replace("\n", "⏎")})")
+            // Pictures: the host stores them and says what to write.
+            java.io.FileOutputStream(png).use { Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+            view.onPasteImage = { stored += it; "assets/my pic.png" }
+            view.setText("尾\n")
+            val picture = ClipData(ClipDescription("picture", arrayOf("image/png")), ClipData.Item(Uri.fromFile(png)))
+            check(receive(picture) == null && view.text.startsWith("![](<assets/my pic.png>)") && stored.singleOrNull()?.fileExtension == "png",
+                "a pasted picture goes to onPasteImage and is written as ![](…) (${view.text.lines().first()}, ${stored.map { it.mimeType }})")
+            view.setText("尾\n")
+            val both = ClipData(ClipDescription("mixed", arrayOf("text/plain", "image/png")), ClipData.Item("文字")).apply { addItem(ClipData.Item(Uri.fromFile(png))) }
+            receive(both)
+            check(view.text == "文字尾\n" && stored.size == 1, "text next to a picture: the text is pasted (${view.text.replace("\n", "⏎")})")
+            view.onPasteImageMarkdown = { "![[${it.uri.lastPathSegment}]]" }
+            view.setText("尾\n")
+            receive(picture)
+            check(view.text.startsWith("![[pasted.png]]"), "onPasteImageMarkdown is written as given (${view.text.lines().first()})")
+            view.onPasteImageMarkdown = null
+            view.onPasteImage = null
+            view.setText("尾\n")
+            check(receive(picture) != null && view.text == "尾\n", "without onPasteImage a picture is not taken")
+            // Pictures from the keyboard (stickers, GIFs): the input method is told they are taken.
+            view.onPasteImage = { stored += it; "kb.gif" }
+            val ei = EditorInfo()
+            val ic = view.onCreateInputConnection(ei)!!
+            check(ei.contentMimeTypes?.contains("image/*") == true, "the input method is told pictures are taken (${ei.contentMimeTypes?.toList()})")
+            val info = InputContentInfo(Uri.parse("content://tech.xvanturing.markdownengine.demo.none/sticker.gif"), ClipDescription("sticker", arrayOf("image/gif")))
+            check(ic.commitContent(info, 0, null) && view.text.startsWith("![](kb.gif)") && stored.last().fileExtension == "gif",
+                "a picture from the keyboard goes to onPasteImage (${view.text.lines().first()})")
+            view.onPasteImage = null
+            val plainEi = EditorInfo()
+            view.onCreateInputConnection(plainEi)
+            check(plainEi.contentMimeTypes == null, "without onPasteImage the input method is not offered pictures")
+        }
+    }
+
+    /** Spell checking with the system's checker: underlined words, the suggestions menu, the word being typed. */
+    private fun spelling() {
+        val doc = "This sentense has one mistake.\n\n中文段落里的 English words 不标。\n\n`codde` 不查。\n"
+        val tsm = activity.getSystemService(TextServicesManager::class.java)
+        var available = false
+        step {
+            // Is there a spell checker at all (none on some devices, or turned off)?
+            val probe = tsm?.newSpellCheckerSession(null, null, object : SpellCheckerSession.SpellCheckerSessionListener {
+                override fun onGetSuggestions(results: Array<out SuggestionsInfo>?) {}
+                override fun onGetSentenceSuggestions(results: Array<out SentenceSuggestionsInfo>?) {}
+            }, true)
+            available = probe != null
+            probe?.close()
+            view.setText(doc)
+            view.requestFocus()
+        }
+        step(2000) {
+            if (!available) {
+                out.append("- skipped: no spell checker on this device (spell checking)\n")
+                return@step
+            }
+            val words = view.misspelledWords.map { doc.substring(it.first, it.last + 1) }
+            check(words == listOf("sentense"), "the system's spell checker underlines the misspelled word, not Chinese or code ($words)")
+            // A word being typed is left alone until the caret leaves it.
+            view.engine.select(doc.indexOf("mistake.") + "mistake".length)
+            view.onCreateInputConnection(EditorInfo())!!.commitText(" wrng", 1)
+        }
+        step(1500) {
+            if (!available) return@step
+            val words = view.misspelledWords.map { view.text.substring(it.first, it.last + 1) }
+            check("wrng" !in words, "the word being typed is not underlined ($words)")
+            view.onCreateInputConnection(EditorInfo())!!.commitText(" ", 1)
+        }
+        fun tapWord(w: String) {
+            val r = view.engine.firstRect(view.text.indexOf(w) + 2, 0)!!
+            val (x, y) = r.left * density to ((r.top + r.bottom) / 2f - view.scrollTop) * density
+            touch(MotionEvent.ACTION_DOWN, x, y)
+            touch(MotionEvent.ACTION_UP, x, y)
+        }
+        fun menuTitles(): List<String> = view.spellingMenu?.menu?.let { m -> (0 until m.size()).map { m.getItem(it).title.toString() } }.orEmpty()
+        val ignore = activity.getString(tech.xvanturing.markdownengine.R.string.md_spell_ignore)
+        var suggestion = ""
+        step(1500) {
+            if (!available) return@step
+            val words = view.misspelledWords.map { view.text.substring(it.first, it.last + 1) }
+            check("wrng" in words, "it is once the caret leaves it ($words)")
+            tapWord("wrng")
+        }
+        step(500) {
+            if (!available) return@step
+            val titles = menuTitles()
+            // The checker's suggestions come first (items 0 …), then Ignore.
+            suggestion = view.spellingMenu?.menu?.findItem(0)?.title?.toString().orEmpty()
+            check(suggestion.isNotEmpty() && ignore in titles, "a tap on it shows the checker's suggestions and Ignore ($titles)")
+            if (suggestion.isNotEmpty()) view.spellingMenu!!.menu.performIdentifierAction(0, 0)
+            view.spellingMenu?.dismiss()
+            check(suggestion.isNotEmpty() && "wrng" !in view.text && " $suggestion " in view.text, "choosing a suggestion replaces the word (${view.text.lines().first()})")
+        }
+        step(1200) {
+            if (!available) return@step
+            tapWord("sentense")
+        }
+        step(500) {
+            if (!available) return@step
+            val menu = view.spellingMenu?.menu
+            val item = menu?.let { m -> (0 until m.size()).map { m.getItem(it) }.firstOrNull { it.title == ignore } }
+            if (item != null) menu.performIdentifierAction(item.itemId, 0)
+            view.spellingMenu?.dismiss()
+            val words = view.misspelledWords.map { view.text.substring(it.first, it.last + 1) }
+            check(item != null && "sentense" !in words, "Ignore takes the underline away ($words)")
+            view.spellCheck = false
+            check(view.misspelledWords.isEmpty(), "spellCheck = false removes the underlines")
+            view.spellCheck = true
         }
     }
 

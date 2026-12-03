@@ -94,7 +94,7 @@ bash scripts/test-android.sh      # 没有设备时后台启动模拟器 mdengin
 - 引擎自己的测试（单元测试、编辑场景、随机文本、样张回放）编成安卓程序，连同 `tests/`、`samples/`、`docs/` 推到设备上，用安卓的系统字体跑（`MD_ROOT` 指向推过去的目录）。
 - 演示 App 的 `cases` 模式：同一批 `tests/editing/*.cases`，命名键走按键事件（外接键盘），打字、`<Commit:…>` 走输入法接口的 `commitText`，`<Marked:…>` 走 `setComposingText`，`<Paste:…>` 走剪贴板；宽 700 dp、15 号字，和 macOS 的按键场景一样；`custom=anim:80` 注册一个固定高度的自定义块。
 - 测试要在前台跑（后台的界面不排版、读不到剪贴板）：脚本启动前唤醒屏幕，测试模式保持亮屏；设备有锁屏密码时要先解锁（HyperOS 不让测试界面显示在锁屏上方）。
-- `apitest` 模式：在真实视图上合成触摸（也直接调用读屏服务会用的接口），检查点按放光标、拖光标把手、长按选词、拖选区把手、横扫宽表格、输入法组字和上屏、只读时点链接、`[[…]]` 的解析（只问一次、显示文字、点击、鼠标悬停提示、重新询问）；再把几个 `MarkdownStaticView` 放进 `ScrollView`（下面一个输入框），检查高度、竖着拖滚动列表、横扫表格不滚列表、点链接和标签、长按选词且输入框保住焦点。
+- `apitest` 模式：在真实视图上合成触摸（也直接调用读屏服务会用的接口），检查点按放光标、拖光标把手、长按选词、拖选区把手、横扫宽表格、输入法组字和上屏、只读时点链接、`[[…]]` 的解析（只问一次、显示文字、点击、鼠标悬停提示、重新询问）、属性面板（点标题收起并回调、设置、空栏）、剪贴板（复制带 HTML、贴回原文、网页 HTML 转 Markdown、纯文本粘贴、代码块里贴纯文本）、图片（粘贴、文字和图片同时有、输入法发图片）、拼写检查（标红、正在打的词、建议菜单、忽略；设备没有拼写检查服务时这几项跳过）；再把几个 `MarkdownStaticView` 放进 `ScrollView`（下面一个输入框），检查高度、竖着拖滚动列表、横扫表格不滚列表、点链接和标签、长按选词且输入框保住焦点。
 - `chat` 模式：气泡里的回复，用来看效果（`--es mode chat`）。
 - `snapshot` 模式：把编辑视图画成 PNG 拉回来（`demo/macos/build/android-snapshot.png`）。
 
@@ -111,7 +111,7 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 `MarkdownStaticView`（聊天回复、气泡、习题）：`markdown` 设文字；高度等于内容的高度（`onMeasure` 按给的宽度当场排版，图片、嵌入的笔记都算在内），`heightForWidth(px)` 不经过布局直接给出高度；不自己滚动，竖向滑动交给外面的列表，只有横扫宽表格、宽公式时接手（这时不让列表拦截）；默认没有页边、背景透明（`drawsBackground`），尊重内边距（气泡的留白）；不抢焦点，聊天输入框的键盘不会收起；长按选词、拖把手、复制；`onLinkClick`、`onTagClick`。两个视图的引擎在没人调 `close()` 时，等视图被回收后自动释放（列表里的视图）。
 
-`MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`resolveWiki` + `reloadWiki()`（`[[目标]]` 在不在、显示什么、悬停提示：`MdWikiInfo`；不在的画成灰色；接鼠标或手写笔时悬停显示提示、链接上是手形指针）、`resolveEmbed` + `reloadEmbeds()`、`onTagClick`、`drawsBackground`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
+`MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`resolveWiki` + `reloadWiki()`（`[[目标]]` 在不在、显示什么、悬停提示：`MdWikiInfo`；不在的画成灰色；接鼠标或手写笔时悬停显示提示、链接上是手形指针）、`resolveEmbed` + `reloadEmbeds()`、`onTagClick`、`drawsBackground`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、粘贴为纯文本、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
 视图自己滚动（不要放进 ScrollView），横扫宽表格、宽公式时滚动它们；单击放光标并弹出键盘（只读时打开链接），光标下有把手可以拖动（4 秒后或打字时隐藏）；长按或双击选中一个词，选区两端有把手可以拖（拖的时候显示放大镜），松手弹出剪切、复制、粘贴、全选。把手用系统主题的图标；`handles` 给出现在显示的是哪种。
 
 自定义块：`customBlocks = MdCustomBlocks().register("anim", provider)`；`MdCustomBlockProvider` 给出高度（点）和视图，视图用 `MdCustomBlockContext` 写回源码（一次撤销）或把光标放进源码。视图是文字视图的子视图（两个视图都是 ViewGroup），跟着文字滚动；它不处理的点按落回编辑器（光标进源码），从它上面开始的竖向拖动由编辑器滚动。源码一改就换新视图。
@@ -119,6 +119,14 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 查找替换：视图的 `find(query, caseSensitive, inSource = false)`（按显示出来的文字找：跨格式也能找到，隐藏的标记、链接网址不算，所以每个匹配都能高亮；`inSource` 按原文找。返回匹配数，选中光标后第一个并滚过去，高亮由引擎画）、`findNext(backwards)`、`findStatus`、`replaceFound(with, all)`（各一次撤销）、`endFind()`；外接键盘的 Ctrl+F、Ctrl+G / Shift+Ctrl+G、F3、Ctrl+E 交给 `onFindRequest`；Ctrl+E「用选中文字查找」要取 `engine.selectedShownText`（显示出来的选中文字，`selectedText` 是原文，带着隐藏的标记就找不到了）。库里带一个现成的查找栏 `MdFindBar`（中英文；`attach(view)` 后快捷键也接好），App 也可以自己做。
 
 按标题折叠：安卓上每个可以折叠的标题都在左页边显示三角（`foldArrows`，默认开，触屏没有悬停；引擎的 `md_set_fold_arrows`），点三角或折叠后的「⋯」折叠 / 展开，光标和键盘不动；`onFoldChange` 给出折叠的标题，`engine.folds` / `engine.setFolds` 存取。
+
+剪贴板和外来内容：复制把 Markdown 放上剪贴板，旁边带一份 HTML（贴进别的 App 是排好版的表格、粗体），并在剪贴板说明里做记号（`MarkdownView.MARKDOWN_FLAVOUR`），贴回这些视图时用 Markdown 原文。粘贴、拖入（从别的 App 拖文字、图片进来）、输入法发来的图片（贴纸、GIF）都走安卓 12 的 `performReceiveContent`，由视图的 `onReceiveContent` 处理：网页、文档软件复制来的 HTML 转成 Markdown（`MdEngine.markdownFromHtml`），选单和 Ctrl+Shift+V 有「粘贴为纯文本」；光标在代码块、公式、属性、表格格子里时一律贴纯文本。图片交给宿主：`onPasteImage`（`MdPastedImage`：`uri`、`mimeType`、`fileExtension`；要马上用 `contentResolver.openInputStream` 读，拖入和输入法给的读取权限不长久）返回写进文档的路径，写成 `![](…)`；`onPasteImageMarkdown` 返回的原样写入（`![[a.png]]` 这种）。没设时图片不收，输入法也不会被告知能发图片。宿主自己的 `setOnReceiveContentListener` 优先，剩下的交给视图。长按空白处也有「粘贴」。
+
+属性面板：`propertiesCollapsed`（读写，宿主记住后设到别的文档）、`onPropertiesCollapsedChange`（用户点了三角）、`showsEmptyPropertiesBar`（没有属性的文档顶上显示带「+」的空栏），`engine.addProperty()`；面板标题按 App 语言是「属性」/ Properties。改值、加一项、删一项都在面板里点，和 macOS 一样。
+
+拼写检查（`spellCheck`，编辑视图默认开）：用系统设置里的拼写检查服务（和安卓文本框用的一样，比如 Gboard 的），停止打字或滚动后检查屏幕上的正文（代码、公式、链接地址不查），拼错的词下面画红线；点一下弹出建议、「忽略」（这个视图里不再标）、「添加到字典」（系统有这个设置页时）。中文不标；正在打的词等光标离开再标。`misspelledWords` 给出现在标红的位置，`spellingMenu` 是正在显示的建议菜单。没有拼写检查服务时（比如小米平板默认的搜狗输入法不带）什么都不做。
+
+窗口边缘：从安卓 15 起，App 默认画到状态栏、标题栏和键盘底下，要宿主自己留出位置（演示 App 用 `setOnApplyWindowInsetsListener` 按 `systemBars | displayCutout | ime` 设内边距，视图尊重内边距）。不留的话，文档开头会被标题栏挡住，键盘弹起时光标可能在键盘后面。
 
 读屏（TalkBack）：编辑视图报成可编辑的多行文本框，内容是 Markdown 原文，光标位置就是原文的位置；只读视图报成文本，内容是去掉标记的正文（`engine.readableText`，C 接口 `md_readable_text`：一段、一个标题、一个列表项（带「•」或编号、任务 ☐ / ☑）、一行表格（格子用「, 」隔开）各占一行，代码和公式照原文）。都支持按字 / 词 / 行 / 段移动并报出走过的文字（词按 ICU 分词）、设选区、复制，编辑视图还有剪切、粘贴、整段替换，长文档有翻页；编辑时把文字和选区的变化告诉读屏。
 

@@ -208,6 +208,27 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** Folds exactly the headings starting at these positions. */
     fun setFolds(positions: IntArray) = MdNative.setFolds(h(), positions)
 
+    /** The properties panel (YAML front matter) shows only its header. A tap on its triangle changes it. */
+    var propertiesCollapsed: Boolean
+        get() = MdNative.propertiesCollapsed(h())
+        set(v) = MdNative.propertiesSetCollapsed(h(), v)
+
+    /** The properties panel header's label (the views set 属性 / Properties from the app's language). */
+    fun setPropertiesLabel(label: String) = MdNative.propertiesSetLabel(h(), label.toByteArray())
+
+    /** An empty properties bar with an add button on editable documents without front matter. */
+    fun setShowsEmptyPropertiesBar(show: Boolean) = MdNative.propertiesSetBar(h(), show)
+
+    /** Adds a property and puts the caret there (as the add button does). */
+    fun addProperty(): Boolean = MdNative.propertiesAdd(h())
+
+    /** The selection starts in a code block, formula block, the properties, HTML source or a table cell: paste plain text there. */
+    val caretInCode: Boolean get() = MdNative.caretInCode(h())
+
+    /** Plain-prose ranges (start, length) in document rows [y0]..[y1], for spell checking (code, formulas, link targets left out). */
+    fun proseRanges(y0: Float, y1: Float): List<Pair<Int, Int>> =
+        MdNative.proseRanges(h(), y0, y1).let { v -> (v.indices step 2).map { v[it] to v[it + 1] } }
+
     /** The headings: (level, start position) per heading. */
     val outline: List<Pair<Int, Int>>
         get() = MdNative.outline(h()).let { v -> (v.indices step 2).map { v[it] to v[it + 1] } }
@@ -335,6 +356,12 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     companion object {
         /** The engine's colours are RGBA; Android's are ARGB. */
         fun argb(rgba: Int): Int = (rgba ushr 8) or (rgba shl 24)
+
+        /** Markdown → HTML (the clipboard's second flavour: a copied table pastes as a table elsewhere). */
+        fun html(markdown: String): String = String(MdNative.toHtml(markdown.toByteArray()))
+
+        /** HTML (from the clipboard: a web page, a word processor) as Markdown; null when plain text is the better paste. */
+        fun markdownFromHtml(html: String): String? = MdNative.htmlToMarkdown(html.toByteArray())?.let { String(it) }
 
         private val queue = java.lang.ref.ReferenceQueue<MdEngine>()
         private val live: MutableSet<Ref> = java.util.Collections.synchronizedSet(HashSet())

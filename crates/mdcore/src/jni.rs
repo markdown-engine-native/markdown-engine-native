@@ -703,3 +703,71 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_reada
     let p = unsafe { md_readable_text(e(h), &mut n) };
     unsafe { returned(env, p, n) }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Properties panel, clipboard HTML, spell checking
+// ---------------------------------------------------------------------------------------------
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_propertiesSetCollapsed(_: *mut JNIEnv, _: jclass, h: jlong, collapsed: jboolean) {
+    unsafe { md_properties_set_collapsed(e(h), collapsed) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_propertiesCollapsed(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
+    unsafe { md_properties_collapsed(e(h)) }
+}
+
+/// The panel header's label (the host's language: 属性 / Properties).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_propertiesSetLabel(env: *mut JNIEnv, _: jclass, h: jlong, utf8: jbyteArray) {
+    let b = unsafe { bytes_in(env, utf8) };
+    unsafe { md_properties_set_label(e(h), b.as_ptr(), b.len()) }
+}
+
+/// An empty properties bar with an add button on editable documents without front matter.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_propertiesSetBar(_: *mut JNIEnv, _: jclass, h: jlong, show: jboolean) {
+    unsafe { md_properties_set_bar(e(h), show) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_propertiesAdd(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
+    unsafe { md_properties_add(e(h)) }
+}
+
+/// Markdown → HTML (the clipboard's second flavour).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_toHtml(env: *mut JNIEnv, _: jclass, utf8: jbyteArray) -> jbyteArray {
+    let b = unsafe { bytes_in(env, utf8) };
+    let (mut p, mut n) = (ptr::null(), 0);
+    unsafe { md_to_html(b.as_ptr(), b.len(), &mut p, &mut n) };
+    unsafe { returned(env, p, n) }
+}
+
+/// HTML from the clipboard as Markdown; null when plain text is the better paste.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_htmlToMarkdown(env: *mut JNIEnv, _: jclass, utf8: jbyteArray) -> jbyteArray {
+    let b = unsafe { bytes_in(env, utf8) };
+    let (mut p, mut n) = (ptr::null(), 0);
+    if !unsafe { md_html_to_markdown(b.as_ptr(), b.len(), &mut p, &mut n) } {
+        return ptr::null_mut();
+    }
+    unsafe { returned(env, p, n) }
+}
+
+/// Plain-prose ranges (UTF-16 start, length pairs) in the rows y0..y1, for spell checking.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_proseRanges(env: *mut JNIEnv, _: jclass, h: jlong, y0: jfloat, y1: jfloat) -> jintArray {
+    let mut buf = vec![0u32; 2 * 2048];
+    let n = unsafe { md_prose_ranges(e(h), y0, y1, buf.as_mut_ptr(), 2048) }.min(2048);
+    let v: Vec<i32> = buf[..2 * n].iter().map(|&p| p as i32).collect();
+    unsafe { ints_out(env, &v) }
+}
+
+/// The selection starts in a code block, formula block, the properties, HTML source or a table
+/// cell: paste plain text there.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_caretInCode(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
+    unsafe { md_caret_in_code(e(h)) }
+}

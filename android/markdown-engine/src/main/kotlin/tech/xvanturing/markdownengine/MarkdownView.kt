@@ -1,7 +1,10 @@
 package tech.xvanturing.markdownengine
 
+import android.app.Activity
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
+import android.content.ContextWrapper
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -23,6 +26,12 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.os.Bundle
+import android.os.PersistableBundle
+import android.text.Html
+import android.view.ContentInfo
+import android.view.DragEvent
+import android.webkit.MimeTypeMap
+import android.widget.PopupMenu
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityManager
 import android.view.accessibility.AccessibilityNodeInfo
@@ -75,6 +84,7 @@ open class MarkdownView internal constructor(
             engine.setEditable(v, revealMarkers)
             relayout(force = true)
             imm()?.restartInput(this)
+            if (v) spell.schedule() else spell.close()
         }
 
     /** Show `**`, `#` … where the caret is (Obsidian / Typora); off: markers stay hidden. */
@@ -150,6 +160,56 @@ open class MarkdownView internal constructor(
         relayout(force = true)
     }
 
+    /** The user collapsed / expanded the properties panel (keep it; set [propertiesCollapsed] on other documents). */
+    var onPropertiesCollapsedChange: ((Boolean) -> Unit)? = null
+    private var lastPropertiesCollapsed = false
+
+    /** The properties panel (YAML front matter) shows only its header. */
+    var propertiesCollapsed: Boolean
+        get() = engine.propertiesCollapsed
+        set(v) {
+            engine.propertiesCollapsed = v
+            lastPropertiesCollapsed = v
+            relayout(force = true)
+        }
+
+    /** On editable documents without front matter: an empty properties bar with an add button. */
+    var showsEmptyPropertiesBar = false
+        set(v) {
+            field = v
+            engine.setShowsEmptyPropertiesBar(v)
+            relayout(force = true)
+        }
+
+    /**
+     * An image was pasted, dropped or sent by the keyboard (a screenshot, a picture from the
+     * gallery or a browser): store it where the document can reach it and return the path or
+     * address to write (`![](…)`), or null to leave it out. Without it (and [onPasteImageMarkdown])
+     * images are not taken.
+     */
+    var onPasteImage: ((MdPastedImage) -> String?)? = null
+        set(v) {
+            field = v
+            imm()?.restartInput(this)
+        }
+
+    /** Like [onPasteImage], but what it returns is inserted as written (`![[name.png]]`, a sized image …). Used instead of [onPasteImage] when both are set. */
+    var onPasteImageMarkdown: ((MdPastedImage) -> String?)? = null
+        set(v) {
+            field = v
+            imm()?.restartInput(this)
+        }
+
+    /** Underline misspelled words with the system's spell checker; a tap on one offers its suggestions (editors only). */
+    var spellCheck = true
+        set(v) {
+            field = v
+            if (v) spell.schedule() else spell.close()
+            invalidate()
+        }
+    internal val spell = MdSpellChecker(this)
+    private val popupAnchor = View(context).apply { importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO }
+
     /**
      * Fenced block languages the host draws (```anim …): each block gets the provider's view,
      * placed over the rectangle the engine reserves and scrolling with the text.
@@ -173,6 +233,8 @@ open class MarkdownView internal constructor(
         engine.setEditable(editable, revealMarkers)
         engine.setFoldArrows(true)
         painter.image = { bitmaps[it] }
+        engine.setPropertiesLabel(context.getString(R.string.md_properties))
+        lastPropertiesCollapsed = engine.propertiesCollapsed
         if (fits) {
             // A reader in a list: no margins, and it does not take the focus (a chat's input
             // field keeps it, and the keyboard stays up).
@@ -186,6 +248,7 @@ open class MarkdownView internal constructor(
     /** Releases the engine. The view cannot be used afterwards. */
     fun close() {
         removeCallbacks(blink)
+        spell.close()
         removeBlockViews()
         painter.clear()
         engine.close()
@@ -194,6 +257,8 @@ open class MarkdownView internal constructor(
     /** Replaces the document (not an edit: the history is cleared; [onTextChange] is not called). */
     fun setText(text: String) {
         engine.setText(text)
+        spell.reset()
+        spellingMenu?.dismiss()
         lastAnnounced = text
         readPosition = 0
         lastRevision = engine.revision
@@ -236,7 +301,13 @@ open class MarkdownView internal constructor(
         if (fits && pixels(engine.docHeight) + paddingTop + paddingBottom != height) requestLayout()
         syncBlockViews()
         invalidate()
+        if (spellChecking) spell.schedule()
     }
+
+    private val spellChecking: Boolean get() = spellCheck && editable
+
+    /** Prose ranges around the visible part (spell checking). */
+    internal fun visibleProse(): List<Pair<Int, Int>> = engine.proseRanges(scrollTop - 300f, scrollTop + viewHeight + 300f)
 
     private fun layoutAt(w: Float) {
         laidWidth = w
@@ -400,6 +471,7 @@ open class MarkdownView internal constructor(
         canvas.scale(density, density)
         canvas.translate(0f, -scrollTop)
         painter.draw(engine.paint(scrollTop, scrollTop + viewHeight), canvas)
+        if (spellChecking) spell.draw(canvas, scrollTop, scrollTop + viewHeight)
         // The caret blinks; a selection has none (its handles show its ends).
         if (editable && hasFocus() && caretOn && engine.selection[1] == 0) {
             engine.caretRect?.let { canvas.drawRect(it, caretPaint) }
@@ -423,6 +495,7 @@ open class MarkdownView internal constructor(
         scrollTop = y.coerceIn(0f, maxScroll())
         syncBlockViews()
         invalidate()
+        if (spellChecking) spell.schedule()
     }
 
     private fun scrollToCaret() {
@@ -437,6 +510,7 @@ open class MarkdownView internal constructor(
             scrollTop = (scroller.currY / density).coerceIn(0f, maxScroll())
             syncBlockViews()
             postInvalidateOnAnimation()
+            if (spellChecking) spell.schedule()
         }
     }
 
@@ -687,6 +761,61 @@ open class MarkdownView internal constructor(
         }
         afterChange(scroll = false)
         showHandles(if (editable) Handles.CARET else Handles.NONE)
+        // A tap on a misspelled word: its suggestions.
+        if (spellChecking) spell.at(engine.selection[0])?.let { showSpellingSuggestions(it) }
+    }
+
+    /** The spelling suggestions menu now shown under a misspelled word (null when none), e.g. to dismiss it. */
+    var spellingMenu: PopupMenu? = null
+        private set
+
+    /** The words now underlined as misspelled (empty without a spell checker, or with [spellCheck] off). */
+    val misspelledWords: List<IntRange> get() = if (spellChecking) spell.found.map { it.start until it.start + it.length } else emptyList()
+
+    /** The checker's suggestions for a misspelled word, then Ignore and Add to dictionary, in a menu under the word. */
+    internal fun showSpellingSuggestions(m: MdSpellChecker.Misspelling) {
+        val r = engine.firstRect(m.start, m.length) ?: return
+        val left = (r.left * density).toInt() + paddingLeft
+        val top = ((r.top - scrollTop) * density).toInt() + paddingTop
+        // A child only while the menu is shown: where the menu hangs from.
+        if (popupAnchor.parent == null) addViewInLayout(popupAnchor, -1, LayoutParams(1, 1), true)
+        popupAnchor.layout(left, top, left + max(1, (r.width() * density).toInt()), top + max(1, (r.height() * density).toInt()))
+        val word = engine.substring(m.start, m.length)
+        val add = Intent(USER_DICTIONARY_INSERT).putExtra("word", word).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val canAdd = add.resolveActivity(context.packageManager) != null
+        spellingMenu?.dismiss()
+        spellingMenu = PopupMenu(context, popupAnchor).apply {
+            if (m.suggestions.isEmpty()) menu.add(0, -1, 0, R.string.md_spell_no_suggestions).isEnabled = false
+            m.suggestions.forEachIndexed { i, g -> menu.add(0, i, i, g) }
+            menu.add(0, SPELL_IGNORE, 100, R.string.md_spell_ignore)
+            if (canAdd) menu.add(0, SPELL_ADD, 101, R.string.md_spell_add)
+            setOnMenuItemClickListener { item ->
+                when (val id = item.itemId) {
+                    SPELL_IGNORE -> spell.ignore(word)
+                    SPELL_ADD -> {
+                        runCatching { context.startActivity(add) }
+                        spell.ignore(word)
+                    }
+                    else -> m.suggestions.getOrNull(id)?.let { replaceWord(m, it) }
+                }
+                true
+            }
+            setOnDismissListener {
+                if (spellingMenu === it) {
+                    spellingMenu = null
+                    removeViewInLayout(popupAnchor)
+                }
+            }
+            show()
+        }
+    }
+
+    /** Replaces a misspelled word by a suggestion (one undo step). */
+    internal fun replaceWord(m: MdSpellChecker.Misspelling, with: String) {
+        if (!editable) return
+        engine.select(m.start, m.length)
+        engine.insertText(with)
+        afterChange()
     }
 
     private fun selectWord(x: Float, y: Float) {
@@ -695,6 +824,10 @@ open class MarkdownView internal constructor(
         afterChange(scroll = false)
         if (engine.selection[1] > 0) {
             showHandles(Handles.SELECTION)
+            startSelectionMenu()
+        } else if (editable) {
+            // No word there (an empty line): the caret, and a menu to paste.
+            showHandles(Handles.CARET)
             startSelectionMenu()
         }
     }
@@ -713,10 +846,18 @@ open class MarkdownView internal constructor(
         actionMode?.finish()
         actionMode = startActionMode(object : ActionMode.Callback2() {
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
-                if (editable) menu.add(0, android.R.id.cut, 0, android.R.string.cut)
-                menu.add(0, android.R.id.copy, 1, android.R.string.copy)
-                if (editable) menu.add(0, android.R.id.paste, 2, android.R.string.paste)
-                menu.add(0, android.R.id.selectAll, 3, android.R.string.selectAll)
+                val selected = engine.selection[1] > 0
+                val clip = context.getSystemService(ClipboardManager::class.java)
+                if (editable && selected) menu.add(0, android.R.id.cut, 0, android.R.string.cut)
+                if (selected) menu.add(0, android.R.id.copy, 1, android.R.string.copy)
+                if (editable && clip?.hasPrimaryClip() == true) {
+                    menu.add(0, android.R.id.paste, 2, android.R.string.paste)
+                    // Formatted text (a web page): also as plain text.
+                    if (clip.primaryClipDescription?.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML) == true) {
+                        menu.add(0, android.R.id.pasteAsPlainText, 3, android.R.string.paste_as_plain_text)
+                    }
+                }
+                menu.add(0, android.R.id.selectAll, 4, android.R.string.selectAll)
                 return true
             }
 
@@ -734,7 +875,7 @@ open class MarkdownView internal constructor(
 
             override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
                 val s = engine.selection
-                val r = engine.firstRect(s[0], s[1]) ?: return
+                val r = (if (s[1] > 0) engine.firstRect(s[0], s[1]) else engine.caretRect) ?: return
                 outRect.set(
                     (r.left * density).toInt() + paddingLeft, ((r.top - scrollTop) * density).toInt() + paddingTop,
                     (r.right * density).toInt() + paddingLeft, ((r.bottom - scrollTop) * density).toInt() + paddingTop,
@@ -743,24 +884,126 @@ open class MarkdownView internal constructor(
         }, ActionMode.TYPE_FLOATING)
     }
 
-    /** Cut, copy, paste or select all (`android.R.id.*`). */
+    /**
+     * Cut, copy, paste, paste as plain text or select all (`android.R.id.*`). Copying puts the
+     * Markdown on the clipboard with an HTML version next to it (other apps paste a formatted
+     * table); pasting goes through [performReceiveContent] (see [onReceiveContent]).
+     */
     fun contextAction(id: Int): Boolean {
         val clip = context.getSystemService(ClipboardManager::class.java)
         when (id) {
-            android.R.id.copy -> clip?.setPrimaryClip(ClipData.newPlainText("Markdown", engine.selectedText))
+            android.R.id.copy -> copyToClipboard(engine.selectedText)
             android.R.id.cut -> if (editable) {
-                clip?.setPrimaryClip(ClipData.newPlainText("Markdown", engine.selectedText))
+                copyToClipboard(engine.selectedText)
                 engine.insertText("")
             }
-            android.R.id.paste -> if (editable) {
-                val t = clip?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString() ?: return false
-                engine.insertText(t)
+            android.R.id.paste, android.R.id.pasteAsPlainText -> {
+                if (!editable) return false
+                val c = clip?.primaryClip ?: return false
+                val flags = if (id == android.R.id.pasteAsPlainText) ContentInfo.FLAG_CONVERT_TO_PLAIN_TEXT else 0
+                return performReceiveContent(ContentInfo.Builder(c, ContentInfo.SOURCE_CLIPBOARD).setFlags(flags).build()) == null
             }
             android.R.id.selectAll -> engine.command(MdCommand.SELECT_ALL)
             else -> return false
         }
         afterChange()
         return true
+    }
+
+    private fun copyToClipboard(s: String) {
+        if (s.isEmpty()) return
+        val c = ClipData.newHtmlText("Markdown", s, MdEngine.html(s))
+        // Pasting it back into these views takes the Markdown, not the HTML.
+        c.description.extras = PersistableBundle().apply { putBoolean(MARKDOWN_FLAVOUR, true) }
+        context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(c)
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Content coming in: paste, drop, pictures from the keyboard
+    // ---------------------------------------------------------------------------------------
+
+    /** Images are taken when the host stores them ([onPasteImage]); a host listener ([setOnReceiveContentListener]) comes first. */
+    override fun getReceiveContentMimeTypes(): Array<String>? =
+        super.getReceiveContentMimeTypes() ?: if (editable && (onPasteImage != null || onPasteImageMarkdown != null)) IMAGE_TYPES else null
+
+    /**
+     * Inserts what was pasted, dropped or sent by the keyboard at the selection: what these views
+     * copied as its Markdown; images through [onPasteImage]; HTML from other apps (a web page, a
+     * word processor) converted to Markdown; otherwise the plain text. In a code block, formula,
+     * the properties or a table cell, and when pasting as plain text, always the plain text.
+     */
+    override fun onReceiveContent(payload: ContentInfo): ContentInfo? {
+        if (!editable) return payload
+        val plain = payload.flags and ContentInfo.FLAG_CONVERT_TO_PLAIN_TEXT != 0
+        val s = insertion(payload.clip, plain)
+        if (s.isNullOrEmpty()) return payload
+        engine.insertText(s)
+        afterChange()
+        return null
+    }
+
+    private fun insertion(clip: ClipData, plain: Boolean): String? {
+        val ours = clip.description.extras?.getBoolean(MARKDOWN_FLAVOUR) == true
+        val items = (0 until clip.itemCount).map { clip.getItemAt(it) }
+        if (!plain && !ours && !engine.caretInCode) {
+            pastedImages(clip, items)?.let { return it }
+            items.firstNotNullOfOrNull { it.htmlText }?.let { html -> MdEngine.markdownFromHtml(html)?.let { return it } }
+        }
+        return items.mapNotNull { item ->
+            when {
+                item.text != null -> item.text.toString()
+                item.htmlText != null -> Html.fromHtml(item.htmlText, Html.FROM_HTML_MODE_LEGACY).toString().trimEnd()
+                // A picture nobody stores: left out (not its address).
+                item.uri != null && imageType(item.uri, clip) != null -> null
+                else -> item.coerceToText(context)?.toString()
+            }
+        }.filter { it.isNotEmpty() }.joinToString("\n").ifEmpty { null }
+    }
+
+    /** `![](…)` for the pictures in [clip], as the host stored them; null when there are none (or no [onPasteImage]). */
+    private fun pastedImages(clip: ClipData, items: List<ClipData.Item>): String? {
+        val wrapped = onPasteImage?.let { handler ->
+            { img: MdPastedImage -> handler(img)?.let { p -> "![](${if (p.any { it in " ()" }) "<$p>" else p})" } }
+        }
+        val store = onPasteImageMarkdown ?: wrapped ?: return null
+        // A picture next to text (some apps copy both): the text wins.
+        if (items.any { !it.text.isNullOrEmpty() || !it.htmlText.isNullOrEmpty() }) return null
+        val parts = items.mapNotNull { item ->
+            val uri = item.uri ?: return@mapNotNull null
+            val type = imageType(uri, clip) ?: return@mapNotNull null
+            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(type) ?: type.substringAfter('/')
+            store(MdPastedImage(uri, type, ext))
+        }
+        return parts.joinToString("\n").ifEmpty { null }
+    }
+
+    private fun imageType(uri: Uri, clip: ClipData): String? {
+        val t = runCatching { context.contentResolver.getType(uri) }.getOrNull()
+            ?: (0 until clip.description.mimeTypeCount).map { clip.description.getMimeType(it) }.firstOrNull { it.startsWith("image/") }
+        return t?.takeIf { it.startsWith("image/") }
+    }
+
+    /** Text, a web page's selection or pictures dragged in from another app: inserted where they are dropped. */
+    override fun onDragEvent(event: DragEvent): Boolean {
+        if (!editable) return false
+        if (event.action == DragEvent.ACTION_DROP) {
+            val clip = event.clipData ?: return false
+            // Reading a picture another app offers needs its permission.
+            activity()?.requestDragAndDropPermissions(event)
+            engine.select(engine.indexAt(docX(event.x), docY(event.y)))
+            requestFocus()
+            if (performReceiveContent(ContentInfo.Builder(clip, ContentInfo.SOURCE_DRAG_AND_DROP).build()) != null) afterChange(scroll = false)
+        }
+        return true
+    }
+
+    private fun activity(): Activity? {
+        var c: Context? = context
+        while (c is ContextWrapper) {
+            if (c is Activity) return c
+            c = c.baseContext
+        }
+        return null
     }
 
     // ---------------------------------------------------------------------------------------
@@ -776,6 +1019,8 @@ open class MarkdownView internal constructor(
         val s = engine.selection
         outAttrs.initialSelStart = s[0]
         outAttrs.initialSelEnd = s[0] + s[1]
+        // Pictures from the keyboard (stickers, GIFs, the clipboard) when the host stores images.
+        outAttrs.contentMimeTypes = receiveContentMimeTypes
         return MdInputConnection(this)
     }
 
@@ -874,7 +1119,7 @@ open class MarkdownView internal constructor(
                 KeyEvent.KEYCODE_A -> return contextAction(android.R.id.selectAll)
                 KeyEvent.KEYCODE_C -> return contextAction(android.R.id.copy)
                 KeyEvent.KEYCODE_X -> return contextAction(android.R.id.cut)
-                KeyEvent.KEYCODE_V -> return contextAction(android.R.id.paste)
+                KeyEvent.KEYCODE_V -> return contextAction(if (shift) android.R.id.pasteAsPlainText else android.R.id.paste)
                 KeyEvent.KEYCODE_Z -> {
                     if (shift) engine.redo() else engine.undo()
                     afterChange()
@@ -919,7 +1164,16 @@ open class MarkdownView internal constructor(
             lastFoldRevision = fr
             onFoldChange?.invoke(engine.folds)
         }
+        val pc = engine.propertiesCollapsed
+        if (pc != lastPropertiesCollapsed) {
+            lastPropertiesCollapsed = pc
+            onPropertiesCollapsedChange?.invoke(pc)
+        }
+        // As tall as the document: a panel collapsed, a line added …
+        if (fits && pixels(engine.docHeight) + paddingTop + paddingBottom != height) requestLayout()
         val sel = engine.selection.toList()
+        if (textChanged) spell.textChanged()
+        if (spellChecking && (textChanged || sel != lastSelection)) spell.schedule()
         if (sel != lastSelection || textChanged) announceChange(textChanged)
         if (sel != lastSelection) {
             lastSelection = sel
@@ -1129,11 +1383,27 @@ open class MarkdownView internal constructor(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         removeCallbacks(blink)
+        spell.close()
+        spellingMenu?.dismiss()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (spellChecking) spell.schedule()
     }
 
     companion object {
         /** Body text size in dp (scaled by the system font size). */
         const val BASE_SIZE = 16f
+
+        /** Marks what these views copied (an extra of the clip's description): pasting it back takes the Markdown, not the HTML. */
+        const val MARKDOWN_FLAVOUR = "tech.xvanturing.markdownengine.markdown"
+
+        private val IMAGE_TYPES = arrayOf("image/*")
+        private const val SPELL_IGNORE = 1000
+        private const val SPELL_ADD = 1001
+        // Settings' "add a word to the user dictionary" screen (what Android's text fields open).
+        private const val USER_DICTIONARY_INSERT = "com.android.settings.USER_DICTIONARY_INSERT"
 
         fun isNight(context: Context): Boolean =
             context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES

@@ -11,4 +11,8 @@
     <string name="md_replace_all">全部替换</string>
     <string name="md_find_none">没有找到</string>
     <string name="md_find_count">第 %1$d 个，共 %2$d 个</string>
+    <string name="md_properties">属性</string>
+    <string name="md_spell_no_suggestions">没有建议</string>
+    <string name="md_spell_ignore">忽略</string>
+    <string name="md_spell_add">添加到字典</string>
 </resources>

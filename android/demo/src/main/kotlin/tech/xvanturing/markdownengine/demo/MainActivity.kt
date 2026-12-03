@@ -6,7 +6,9 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.os.Bundle
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.FrameLayout
 import tech.xvanturing.markdownengine.MarkdownStaticView
 import tech.xvanturing.markdownengine.MarkdownView
@@ -45,7 +47,14 @@ class MainActivity : Activity() {
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
         view = MarkdownView(this)
-        view.images = { src -> runCatching { assets.open(src.removePrefix("./")).use { BitmapFactory.decodeStream(it) } }.getOrNull() }
+        view.images = { src ->
+            runCatching {
+                if (src.startsWith("pasted/")) BitmapFactory.decodeFile(File(filesDir, src).path)
+                else assets.open(src.removePrefix("./")).use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()
+        }
+        // Pasted, dropped or keyboard pictures: kept in the app's files (pasted/…).
+        view.onPasteImage = { img -> savePasted(img) }
         // [[note]] and ![[note]]: the sample documents shipped with the app are the notes.
         view.resolveWiki = { target -> MdWikiInfo(exists = note(target) != null) }
         view.resolveEmbed = { target -> note(target) }
@@ -68,6 +77,7 @@ class MainActivity : Activity() {
                 findBar = bar
                 setContentView(android.widget.LinearLayout(this).apply {
                     orientation = android.widget.LinearLayout.VERTICAL
+                    fitInsets(this)
                     addView(bar, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT))
                     addView(view, android.widget.LinearLayout.LayoutParams(android.widget.LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
                 })
@@ -97,6 +107,26 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         super.onDestroy()
         view.close()
+    }
+
+    /** Copies a pasted picture into files/pasted/ and returns the path the document refers to it by. */
+    internal fun savePasted(img: tech.xvanturing.markdownengine.MdPastedImage): String? = runCatching {
+        val dir = File(filesDir, "pasted").apply { mkdirs() }
+        val name = "image-${System.currentTimeMillis()}.${img.fileExtension}"
+        contentResolver.openInputStream(img.uri)!!.use { input -> File(dir, name).outputStream().use { input.copyTo(it) } }
+        "pasted/$name"
+    }.getOrNull()
+
+    /**
+     * Keeps [v]'s content clear of the status bar, the title bar and the keyboard: from Android 15
+     * an app is drawn under them (edge to edge) and must leave the room itself.
+     */
+    private fun fitInsets(v: View) {
+        v.setOnApplyWindowInsetsListener { view, insets ->
+            val b = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
+            view.setPadding(b.left, b.top, b.right, b.bottom)
+            WindowInsets.CONSUMED
+        }
     }
 
     internal fun asset(name: String): String = assets.open(name).bufferedReader().use { it.readText() }

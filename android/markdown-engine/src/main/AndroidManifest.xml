@@ -1,2 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Spelling suggestions offer "Add to dictionary" when Settings has that screen. -->
+    <queries>
+        <intent>
+            <action android:name="com.android.settings.USER_DICTIONARY_INSERT" />
+        </intent>
+    </queries>
+</manifest>

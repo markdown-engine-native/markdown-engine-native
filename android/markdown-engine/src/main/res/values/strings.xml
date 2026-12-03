@@ -11,4 +11,8 @@
     <string name="md_replace_all">Replace all</string>
     <string name="md_find_none">No results</string>
     <string name="md_find_count">%1$d of %2$d</string>
+    <string name="md_properties">Properties</string>
+    <string name="md_spell_no_suggestions">No suggestions</string>
+    <string name="md_spell_ignore">Ignore</string>
+    <string name="md_spell_add">Add to dictionary</string>
 </resources>
