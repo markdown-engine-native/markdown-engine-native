@@ -76,6 +76,10 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 `setHighlights`（文字底下的底色）、`clearSelection()`、`purgeCaches()`（滚出屏幕时）、`drawsBackground`、`onAppearanceChange`、
 `acceptsMouse`（关掉后不接鼠标、不设指针，外面的卡片接管点击和拖动）。页边默认 0。`MDCustomBlockProvider` 和 `MDCustomBlocks` 在主线程上（`@MainActor`）。
 
+嵌入的笔记（`![[笔记]]`）和整段 HTML 里的链接也会交给 `onLinkClick`（`engine.link(at:)` 先查这些链接，再查嵌入框本身）；嵌入笔记里的相对链接是相对那篇笔记的，宿主自己换算。
+`<details>`：默认收起（写了 `open` 的展开），点摘要行前的三角（只读时整行）展开 / 收起，状态不归宿主管，每次打开文档都从原文开始；收起的内容光标会跳过，查找、撤销把选区移进去时自动展开。
+脚注按第一次被引用的顺序显示成 1、2、3…（定义处也一样，不挪位置），没被引用的显示原来的名字；读屏正文、查找按显示的数字。
+
 脚注由两个视图自己处理，不经过 `onLinkClick`：点引用（编辑视图里 ⌘ 点击）滚到定义，点定义开头的编号滚回第一处引用，鼠标停在引用上显示脚注内容。
 要自己处理时用 `engine.footnote(at:)`。`#标签` 的点击交给 `onTagClick`（编辑视图 ⌘ 点击，只读时普通点击；不设就不能点），`engine.tags` 是文档的全部标签（属性里的 `tags` 在前）。`MDEngine.markdown(fromHTML:)` 把剪贴板里的 HTML（网页、Word、Pages、Google 文档）转成 Markdown；代码编辑器复制的内容返回 nil，应按纯文字粘贴。
 

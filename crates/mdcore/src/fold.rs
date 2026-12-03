@@ -53,7 +53,12 @@ impl Engine {
     /// After a reparse or a change of `folds`: drops folds that are no longer foldable headings
     /// and takes the caret stops of folded sections away (the caret skips them).
     pub(crate) fn apply_folds(&mut self) {
-        if self.folds.is_empty() && !self.stops_filtered {
+        // `<details>` fold the same way (details.rs).
+        let det = self.details();
+        self.details_toggled.retain(|s| det.iter().any(|d| d.start == *s));
+        self.details_state = det.iter().map(|d| (d.start, self.details_folded(d))).collect();
+        let det_hidden: Vec<Range<usize>> = det.iter().filter(|d| self.details_folded(d)).filter_map(|d| d.hidden.clone()).collect();
+        if self.folds.is_empty() && det_hidden.is_empty() && !self.stops_filtered {
             self.hidden.clear();
             return;
         }
@@ -61,7 +66,8 @@ impl Engine {
         self.folds.retain(|f| secs.iter().any(|s| s.start == *f));
         self.folds.sort_unstable();
         self.folds.dedup();
-        let hidden: Vec<Range<usize>> = secs.iter().filter(|s| self.folds.contains(&s.start)).map(|s| s.hidden.clone()).collect();
+        let mut hidden: Vec<Range<usize>> = secs.iter().filter(|s| self.folds.contains(&s.start)).map(|s| s.hidden.clone()).collect();
+        hidden.extend(det_hidden);
         if self.stops_filtered || !hidden.is_empty() {
             let mut stops = Vec::new();
             for b in &self.doc.blocks {
@@ -78,8 +84,9 @@ impl Engine {
     /// Keeps the folds on their headings when the text changes at `at` (`removed` bytes replaced
     /// by `inserted`); a fold whose heading was deleted goes.
     pub(crate) fn shift_folds(&mut self, at: usize, removed: usize, inserted: &str) {
-        // Wide tables' offsets are kept by position too.
+        // Wide tables' offsets and clicked `<details>` are kept by position too.
         self.shift_table_scroll(at, removed, inserted);
+        self.shift_details(at, removed, inserted);
         if self.folds.is_empty() {
             return;
         }
@@ -113,7 +120,8 @@ impl Engine {
         let secs = self.sections();
         let n = self.folds.len();
         self.folds.retain(|f| !secs.iter().any(|s| s.start == *f && (inside(lo, &s.hidden) || inside(hi, &s.hidden))));
-        if self.folds.len() != n {
+        let details = self.open_details_holding(lo, hi);
+        if self.folds.len() != n || details {
             self.fold_revision += 1;
             self.apply_folds();
         }
@@ -127,7 +135,8 @@ impl Engine {
         let secs = self.sections();
         let n = self.folds.len();
         self.folds.retain(|f| !secs.iter().any(|s| s.start == *f && s.hidden.start <= p && p <= s.hidden.end));
-        if self.folds.len() == n {
+        let details = self.open_details_holding(p, p);
+        if self.folds.len() == n && !details {
             return false;
         }
         self.fold_revision += 1;

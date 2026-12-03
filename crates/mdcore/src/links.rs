@@ -23,6 +23,19 @@ pub struct LinkHit {
     pub range: R,
 }
 
+/// A link drawn from text that is not the document's own (an embedded note, an HTML block shown
+/// from its Markdown): where it is (block-relative) and where it goes. A click there opens it
+/// (`Engine::link_at`), not the box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HotLink {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub kind: LinkKind,
+    pub target: String,
+}
+
 /// Where a link node `[t](dest)`, `[t][label]`, `[t][]` or `[label]` points: the destination's
 /// range in the source (in the definition for a reference). `r` is the node, `t` its text.
 pub fn link_dest(src: &str, doc: &Doc, r: &R, t: &R) -> Option<R> {
@@ -39,47 +52,69 @@ pub fn link_dest(src: &str, doc: &Doc, r: &R, t: &R) -> Option<R> {
     }
 }
 
+/// The link node `n` is, if it is one: `[text](dest)`, `<a href>`, a bare address, `[[…]]`.
+fn link_node(text: &str, doc: &Doc, n: &Inline) -> Option<Option<LinkHit>> {
+    let r = n.range.clone();
+    Some(match &n.kind {
+        InlineKind::Link { text: t, .. } => link_dest(text, doc, &r, t).map(|dest| LinkHit { kind: LinkKind::Url, target: text[dest].to_string(), range: r }),
+        InlineKind::Html { tag: HtmlTag::Link, open, .. } => crate::html_in::scan_tag(text, open.start).and_then(|t| t.attr(text, "href")).and_then(|href| {
+            let target = crate::html_in::decode_entities(text[href].trim());
+            (!target.is_empty()).then_some(LinkHit { kind: LinkKind::Url, target, range: r })
+        }),
+        InlineKind::AutoLink { url } => {
+            let u = &text[url.clone()];
+            let target = if u.len() > 4 && u[..4].eq_ignore_ascii_case("www.") {
+                format!("http://{u}")
+            } else if url.start > r.start && !u.contains(':') && u.contains('@') {
+                format!("mailto:{u}")
+            } else {
+                u.to_string()
+            };
+            Some(LinkHit { kind: LinkKind::Url, target, range: r })
+        }
+        InlineKind::Wiki { .. } => {
+            let target = crate::wiki::wiki_target(&text[r.clone()]);
+            Some(LinkHit { kind: LinkKind::Wiki, target: target.to_string(), range: r })
+        }
+        _ => return None,
+    })
+}
+
 /// The outermost link containing source offset `p` (inclusive ends).
 pub fn link_at_offset(text: &str, doc: &Doc, nodes: &[Inline], p: usize) -> Option<LinkHit> {
     for n in nodes {
         if p < n.range.start || p > n.range.end {
             continue;
         }
-        let r = n.range.clone();
-        match &n.kind {
-            InlineKind::Link { text: t, .. } => {
-                let dest = link_dest(text, doc, &r, t)?;
-                return Some(LinkHit { kind: LinkKind::Url, target: text[dest].to_string(), range: r });
-            }
-            InlineKind::Html { tag: HtmlTag::Link, open, .. } => {
-                let href = crate::html_in::scan_tag(text, open.start).and_then(|t| t.attr(text, "href"))?;
-                let target = crate::html_in::decode_entities(text[href].trim());
-                return (!target.is_empty()).then_some(LinkHit { kind: LinkKind::Url, target, range: r });
-            }
-            InlineKind::AutoLink { url } => {
-                let u = &text[url.clone()];
-                let target = if u.len() > 4 && u[..4].eq_ignore_ascii_case("www.") {
-                    format!("http://{u}")
-                } else if url.start > r.start && !u.contains(':') && u.contains('@') {
-                    format!("mailto:{u}")
-                } else {
-                    u.to_string()
-                };
-                return Some(LinkHit { kind: LinkKind::Url, target, range: r });
-            }
-            InlineKind::Wiki { .. } => {
-                let target = crate::wiki::wiki_target(&text[r.clone()]);
-                return Some(LinkHit { kind: LinkKind::Wiki, target: target.to_string(), range: r });
-            }
-            InlineKind::Delim { children, .. } | InlineKind::Html { children, .. } => {
-                if let Some(h) = link_at_offset(text, doc, children, p) {
-                    return Some(h);
-                }
-            }
-            _ => {}
+        if let Some(hit) = link_node(text, doc, n) {
+            return hit;
+        }
+        if let InlineKind::Delim { children, .. } | InlineKind::Html { children, .. } = &n.kind
+            && let Some(h) = link_at_offset(text, doc, children, p)
+        {
+            return Some(h);
         }
     }
     None
+}
+
+/// Every link of `doc` (source `text`), outermost ones, in document order.
+pub(crate) fn all_links(text: &str, doc: &Doc) -> Vec<LinkHit> {
+    fn walk(text: &str, doc: &Doc, nodes: &[Inline], out: &mut Vec<LinkHit>) {
+        for n in nodes {
+            match link_node(text, doc, n) {
+                Some(hit) => out.extend(hit),
+                None => {
+                    if let InlineKind::Delim { children, .. } | InlineKind::Html { children, .. } = &n.kind {
+                        walk(text, doc, children, out);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit_inlines(&doc.blocks, &mut |nodes| walk(text, doc, nodes, &mut out));
+    out
 }
 
 /// The tag (`#tag`) containing `p`: its range.
@@ -213,6 +248,14 @@ impl Engine {
     /// The link drawn under document point (x, y), if any: the point must be on the link's own
     /// text, not just on its line.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<LinkHit> {
+        // A link in an embedded note or an HTML block.
+        let i = self.placed.partition_point(|p| p.y + p.block.height < y);
+        if let Some(p) = self.placed.get(i) {
+            let (bx, by) = (x - self.content_x, y - p.y);
+            if let Some(l) = p.block.links.iter().find(|l| bx >= l.x && bx <= l.x + l.w && by >= l.y && by <= l.y + l.h) {
+                return Some(LinkHit { kind: l.kind, target: l.target.clone(), range: p.src.clone() });
+            }
+        }
         // An embedded note's box opens the note.
         if let Some((target, range)) = self.embed_at(x, y) {
             return Some(LinkHit { kind: LinkKind::Wiki, target, range });

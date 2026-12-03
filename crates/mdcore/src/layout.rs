@@ -94,6 +94,8 @@ pub enum TargetKind {
     Checkbox,
     /// A properties panel button (`properties::button`).
     Button(u32),
+    /// The ▸ / ▾ of a `<details>` (details.rs); `src` is the block's start.
+    Details,
 }
 
 #[derive(Clone)]
@@ -128,6 +130,8 @@ pub struct LaidBlock {
     pub embed_boxes: Vec<crate::embed::EmbedBox>,
     /// Tables wider than the column (see hscroll.rs), in the order of their `Item::Clip`s.
     pub scrolls: Vec<HScroll>,
+    /// Links in embedded notes and HTML blocks (text that is not the document's own).
+    pub links: Vec<crate::links::HotLink>,
 }
 
 /// A table wider than the text column: drawn clipped to the column, scrolled sideways by
@@ -200,6 +204,8 @@ struct ParaOut {
 struct Ctx {
     color: u32,
     depth: u32,
+    /// Paragraphs and headings inside centred HTML (aligned.rs).
+    align: Align,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -297,6 +303,7 @@ struct Lx {
     paras: Vec<u64>,
     embeds: Vec<crate::embed::EmbedBox>,
     scrolls: Vec<HScroll>,
+    links: Vec<crate::links::HotLink>,
     base: usize,
     rv: Reveal,
     /// Laying out the document's own text (not an embedded note or HTML turned into Markdown):
@@ -314,6 +321,7 @@ impl Lx {
             paras: Vec::new(),
             embeds: Vec::new(),
             scrolls: Vec::new(),
+            links: Vec::new(),
             base,
             rv,
             own: false,
@@ -392,6 +400,15 @@ pub struct Engine {
     pub(crate) bar_y: f32,
     /// Folded headings (line starts of top-level headings; see fold.rs).
     pub(crate) folds: Vec<usize>,
+    /// `<details>` clicked open (or shut, for `open` ones), by block start; and every top-level
+    /// `<details>` with whether it is folded now (details.rs).
+    pub(crate) details_toggled: Vec<usize>,
+    /// Top-level blocks inside an open aligned HTML element (aligned.rs).
+    pub(crate) aligned: Vec<(R, Align)>,
+    /// Where the document's text is while it is laid out (`self.text` is moved out then): tells
+    /// its own text from an embedded note's or an HTML block's.
+    own_src: usize,
+    pub(crate) details_state: Vec<(usize, bool)>,
     /// What the folds hide (source ranges), and whether the caret stops were cut to match.
     pub(crate) hidden: Vec<R>,
     pub(crate) stops_filtered: bool,
@@ -478,6 +495,10 @@ impl Engine {
             bar: None,
             bar_y: 0.0,
             folds: Vec::new(),
+            details_toggled: Vec::new(),
+            aligned: Vec::new(),
+            own_src: 0,
+            details_state: Vec::new(),
             hidden: Vec::new(),
             stops_filtered: false,
             fold_hover: None,
@@ -542,6 +563,7 @@ impl Engine {
         // Tables before which the text is the same (a reply streaming in) stay scrolled.
         let new = self.text.as_bytes();
         self.table_scroll.retain(|&(p, _)| p <= old.len() && p <= new.len() && old.as_bytes()[..p] == new[..p]);
+        self.details_toggled.retain(|&p| p <= old.len() && p <= new.len() && old.as_bytes()[..p] == new[..p]);
         // Another document: nothing folded (the host may set its folds again).
         self.folds.clear();
         self.fold_hover = None;
@@ -569,6 +591,7 @@ impl Engine {
             f.matches = m;
             f.pieces = p;
         }
+        self.aligned = self.aligned_spans();
         self.stats.chars = self.text.chars().count() as u32;
         self.stats.parse_ms = ms(t0);
         self.stats.blocks = self.doc.blocks.len() as u32;
@@ -635,6 +658,7 @@ impl Engine {
         let line_h = base * 1.65;
         let rv = Reveal { caret: self.editable.then_some(self.ed.focus), markers: self.reveal_markers };
         let text = std::mem::take(&mut self.text);
+        self.own_src = text.as_ptr() as usize;
         let blocks = std::mem::take(&mut self.doc.blocks);
         let n = blocks.len();
         let mut y = if pg.top >= 0.0 { pg.top } else { base * 1.6 };
@@ -643,7 +667,7 @@ impl Engine {
         // (`blocks` holds the document's blocks here: `self.doc.blocks` was moved out above.)
         if self.properties_bar && self.editable && !matches!(blocks.first().map(|b| &b.kind), Some(BlockKind::FrontMatter { .. })) {
             let mut lx = Lx::new(0, Reveal { caret: None, markers: false });
-            let ctx = Ctx { color: self.theme.text, depth: 0 };
+            let ctx = Ctx { color: self.theme.text, depth: 0, align: Align::None };
             let h = self.properties_header(0.0, 0.0, content_w, ctx, true, true, false, &mut lx);
             let h = h + base * 0.7 * 2.0;
             lx.items.insert(0, Item::Rect { x: 0.0, y: 0.0, w: content_w, h, color: self.theme.code_block_bg, radius: 6.0 });
@@ -687,9 +711,17 @@ impl Engine {
                     if text[b.range.clone()].contains('[') {
                         self.doc.refs_sig.hash(&mut h);
                     }
+                    // Footnote numbers follow the order of reference in the whole document.
+                    if text[b.range.clone()].contains("[^") {
+                        self.doc.notes_sig.hash(&mut h);
+                    }
                     if matches!(b.kind, BlockKind::FrontMatter { .. }) {
                         (self.properties_collapsed, self.editable, &self.properties_label).hash(&mut h);
                     }
+                    if matches!(b.kind, BlockKind::Html { .. }) {
+                        self.details_state_at(b.range.start).hash(&mut h);
+                    }
+                    self.span_align(&b.range).hash(&mut h);
                     h.finish()
                 };
                 live.insert(key);
@@ -712,7 +744,7 @@ impl Engine {
                     None => {
                         let mut lx = Lx::new(b.range.start, rv);
                         lx.own = true;
-                        let ctx = Ctx { color: self.theme.text, depth: 0 };
+                        let ctx = Ctx { color: self.theme.text, depth: 0, align: self.span_align(&b.range) };
                         self.block_images.clear();
                         self.block_customs.clear();
                         self.block_wikis.clear();
@@ -759,6 +791,7 @@ impl Engine {
                             embed_sig,
                             embed_boxes: lx.embeds,
                             scrolls: lx.scrolls,
+                            links: lx.links,
                         });
                         self.block_cache.insert(key, lb.clone());
                         lb
@@ -902,7 +935,9 @@ impl Engine {
     /// (or open the container): then they add none, so hiding leaves one gap, not two.
     fn gap_taken(&self, src: &str, blocks: &[Block], k: usize) -> bool {
         let mut j = k;
-        while j > 0 && self.hidden(src, &blocks[j - 1]) {
+        // Folded blocks (a folded `<details>` before its hidden `</details>`) gave no gap either.
+        let folded = |b: &Block| self.hidden.iter().any(|h| h.start <= b.range.start && b.range.end <= h.end);
+        while j > 0 && (self.hidden(src, &blocks[j - 1]) || folded(&blocks[j - 1])) {
             j -= 1;
         }
         j < k && (j == 0 || matches!(blocks[j - 1].kind, BlockKind::Blank { .. }))
@@ -928,7 +963,7 @@ impl Engine {
     }
 
     fn body(&self, ctx: Ctx) -> ParaStyle {
-        ParaStyle { size: self.theme.base_size, color: ctx.color, bold: false, mono: false, line_height: 1.65, align: Align::None }
+        ParaStyle { size: self.theme.base_size, color: ctx.color, bold: false, mono: false, line_height: 1.65, align: ctx.align }
     }
 
     fn marker_span(&self) -> SpanState {
@@ -1001,7 +1036,7 @@ impl Engine {
             BlockKind::Heading { level, marker, content, setext } => {
                 let scale = self.theme.heading_scale[(*level as usize).clamp(1, 6) - 1];
                 let color = if *level == 6 { self.theme.muted } else { ctx.color };
-                let st = ParaStyle { size: base * scale, color, bold: true, mono: false, line_height: 1.3, align: Align::None };
+                let st = ParaStyle { size: base * scale, color, bold: true, mono: false, line_height: 1.3, align: ctx.align };
                 let mut f = Flat::new(w);
                 if rv.marks(&b.range) && !setext {
                     f.src(src, marker.clone(), self.marker_span());
@@ -1111,7 +1146,7 @@ impl Engine {
             }
             BlockKind::Quote { children } => {
                 let indent = base * 1.0;
-                let inner = Ctx { color: self.theme.muted, depth: ctx.depth };
+                let inner = Ctx { color: self.theme.muted, depth: ctx.depth, align: Align::None };
                 let (h, fb) = self.layout_blocks(src, children, x + indent, y, w - indent, inner, lx);
                 lx.items.push(Item::Rect { x, y, w: 3.0, h, color: self.theme.quote_bar, radius: 1.5 });
                 (h, fb)
@@ -1161,14 +1196,16 @@ impl Engine {
     fn footnote(&mut self, src: &str, b: &Block, label: &R, marker: &R, children: &[Block], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
         let base = self.theme.base_size;
         let rv = lx.rv;
-        let inner = Ctx { color: self.theme.muted, depth: ctx.depth };
+        let inner = Ctx { color: self.theme.muted, depth: ctx.depth, align: Align::None };
         let st = self.body(inner);
         let mut f = Flat::new(w);
         if rv.marks(&b.range) {
             f.src(src, marker.clone(), self.marker_span());
         } else {
             let tag = SpanState { color: self.theme.link, sup: 1, ..SpanState::default() };
-            f.atomic(&format!("{} ", &src[label.clone()]), marker.clone(), tag);
+            let l = &src[label.clone()];
+            let shown = self.doc_note_number(src, l).map_or_else(|| l.to_string(), |k| k.to_string());
+            f.atomic(&format!("{shown} "), marker.clone(), tag);
         }
         let rest = match children.first() {
             Some(Block { kind: BlockKind::Paragraph(inl), .. }) => {
@@ -1216,6 +1253,8 @@ impl Engine {
             self.embed_depth += 1;
             let (ch, _) = self.layout_blocks(&part, &doc.blocks, inner_x, y + h, inner_w, ctx, &mut sub);
             self.embed_depth -= 1;
+            self.hot_links(&part, &doc, &sub.places, lx);
+            lx.links.extend(sub.links);
             lx.items.extend(sub.items);
             lx.paras.extend(sub.paras);
             h += ch;
@@ -1241,7 +1280,16 @@ impl Engine {
             let ls: Vec<(R, bool)> = lines.iter().map(|l| (l.clone(), false)).collect();
             return self.source_box(src, &ls, "html", lines[0].start, &st, base * 0.9, x, y, w, lx);
         }
-        let md = crate::html_in::html_block_markdown(&joined_lines(src, lines));
+        // A `<details>`: folded, only its summary, with ▸ (details.rs).
+        let details = if lx.own { self.details_state_at(b.range.start) } else { None };
+        let mut html = joined_lines(src, lines);
+        if details == Some(true) {
+            html = crate::details::fold_html(&html);
+        }
+        let mut md = crate::html_in::html_block_markdown(&html);
+        if details == Some(true) {
+            md = md.replacen("▾ ", "▸ ", 1);
+        }
         if md.trim().is_empty() {
             if !self.editable {
                 return (0.0, None);
@@ -1260,13 +1308,62 @@ impl Engine {
         }
         let doc = parse_document(&md);
         let mut sub = Lx::new(0, Reveal { caret: None, markers: lx.rv.markers });
+        // `<p align="center">` …: centred (aligned.rs).
+        let ctx = match crate::html_in::html_block_align(&html).0 {
+            Align::None => ctx,
+            a => Ctx { align: a, ..ctx },
+        };
         let (h, fb) = self.layout_blocks(&md, &doc.blocks, x, y, w, ctx, &mut sub);
         let h = h.max(base);
+        self.hot_links(&md, &doc, &sub.places, lx);
+        lx.links.extend(sub.links);
         lx.items.extend(sub.items);
         lx.paras.extend(sub.paras);
         let at = lx.rel(&(b.range.start..b.range.start));
+        // The ▸ / ▾ opens and folds it (in a reader the whole summary line does; in an editor a
+        // click on the rest of it shows the source).
+        if details.is_some() {
+            let first = sub.places.iter().min_by(|a, b| a.y.total_cmp(&b.y));
+            let (ty, th) = first.map_or((y, base * 1.5), |p| (p.y, p.text_h.max(base)));
+            let tw = if self.editable { base * 1.6 } else { w };
+            lx.targets.push(Target { src: at.clone(), x: x - 4.0, y: ty - 2.0, w: tw + 4.0, h: th + 4.0, kind: TargetKind::Details });
+        }
         lx.targets.push(Target { src: at, x, y, w, h, kind: TargetKind::Line });
         (h, fb)
+    }
+
+    /// The links of `text` (another document: an embedded note, an HTML block's Markdown), laid
+    /// out into `places`, as hot links of the block: a click on one opens it.
+    fn hot_links(&mut self, text: &str, doc: &Doc, places: &[ParaPlace], lx: &mut Lx) {
+        for l in crate::links::all_links(text, doc) {
+            for place in places {
+                let (s, e) = (l.range.start.max(place.src.start), l.range.end.min(place.src.end));
+                if s >= e {
+                    continue;
+                }
+                let (d0, d1) = (src_to_disp_clamped(&place.runs, s), src_to_disp_clamped(&place.runs, e));
+                let rects = self
+                    .with_layout(place, |lay| {
+                        let a = Cursor::from_byte_index(lay, d0, Affinity::Downstream);
+                        let b = Cursor::from_byte_index(lay, d1, Affinity::Upstream);
+                        Selection::new(a, b).geometry(lay)
+                    })
+                    .unwrap_or_default();
+                for (bb, _) in rects {
+                    let (x, y, w, h) = (place.x + bb.x0 as f32, place.y + bb.y0 as f32, (bb.x1 - bb.x0) as f32, (bb.y1 - bb.y0) as f32);
+                    lx.links.push(crate::links::HotLink { x, y, w, h, kind: l.kind, target: l.target.clone() });
+                }
+            }
+        }
+    }
+
+    /// The number footnote `label` is shown with, when laying out the document's own text (an
+    /// embedded note or HTML block keeps its labels).
+    fn doc_note_number(&self, src: &str, label: &str) -> Option<usize> {
+        if src.as_ptr() as usize != self.own_src {
+            return None;
+        }
+        self.doc.note_number(label)
     }
 
     fn error_box(&mut self, tex: &str, msg: &str, x: f32, y: f32, w: f32, lx: &mut Lx) -> (f32, Option<f32>) {
@@ -1349,7 +1446,7 @@ impl Engine {
         } else {
             base * 1.4
         };
-        let inner = Ctx { color: ctx.color, depth: ctx.depth + 1 };
+        let inner = Ctx { color: ctx.color, depth: ctx.depth + 1, align: Align::None };
         let mut cy = y;
         let mut first = None;
         for (k, item) in items.iter().enumerate() {
@@ -1820,7 +1917,11 @@ impl Engine {
                         f.src(src, label.clone(), note);
                         f.src(src, label.end..r.end, marker);
                     } else {
-                        f.src(src, label.clone(), SpanState { sup: 1, ..note });
+                        // Numbered in the order of reference (not as labelled: `[^note]` → 2).
+                        match self.doc_note_number(src, &src[label.clone()]) {
+                            Some(k) => f.atomic(&k.to_string(), label.clone(), SpanState { sup: 1, ..note }),
+                            None => f.src(src, label.clone(), SpanState { sup: 1, ..note }),
+                        }
                     }
                 }
                 InlineKind::Comment => {
@@ -2685,6 +2786,7 @@ fn shift_tables(lb: &LaidBlock, offs: &[f32]) -> LaidBlock {
         embed_sig: lb.embed_sig,
         embed_boxes: lb.embed_boxes.clone(),
         scrolls: lb.scrolls.iter().zip(offs).map(|(s, o)| HScroll { offset: *o, ..s.clone() }).collect(),
+        links: lb.links.clone(),
     }
 }
 
@@ -2718,6 +2820,7 @@ fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f
         embed_sig: 0,
         embed_boxes: Vec::new(),
         scrolls: Vec::new(),
+        links: Vec::new(),
     }
 }
 

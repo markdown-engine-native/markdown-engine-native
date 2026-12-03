@@ -4,7 +4,9 @@
 //! commands for a native shell. See `docs/RESEARCH.md` for the design this spike checks.
 
 pub mod access;
+pub mod aligned;
 pub mod custom;
+pub mod details;
 pub mod edit;
 pub mod embed;
 pub mod ffi;

@@ -114,8 +114,9 @@ pub struct Inlines {
     pub lines: Vec<R>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Align {
+    #[default]
     None,
     Left,
     Center,
@@ -206,6 +207,11 @@ pub struct Doc {
     pub notes: Vec<(String, R, usize)>,
     /// Changes when the set of defined labels does (blocks using `[…]` must lay out again).
     pub refs_sig: u64,
+    /// Footnote labels in the order they are first referred to: footnotes are numbered 1, 2, …
+    /// in that order (as GitHub and Obsidian show them), whatever their labels.
+    pub note_order: Vec<String>,
+    /// Changes with `note_order` (blocks with `[^…]` must lay out again).
+    pub notes_sig: u64,
 }
 
 impl Doc {
@@ -217,6 +223,11 @@ impl Doc {
     /// Footnote `label`'s definition: (block range, content start).
     pub fn note(&self, label: &str) -> Option<(R, usize)> {
         self.notes.iter().find(|(l, ..)| l == label).map(|(_, r, c)| (r.clone(), *c))
+    }
+    /// The number footnote `label` is shown with (1 for the first one referred to); None when
+    /// nothing refers to it.
+    pub fn note_number(&self, label: &str) -> Option<usize> {
+        self.note_order.iter().position(|l| l == label).map(|i| i + 1)
     }
 }
 
@@ -494,7 +505,34 @@ pub fn parse_document(text: &str) -> Doc {
     suffixes.sort_by_key(|r| r.start);
     let (mut link_defs, mut notes) = (Vec::new(), Vec::new());
     collect_defs(text, &blocks, &mut link_defs, &mut notes);
-    Doc { blocks, stops, unwrap, prefixes, suffixes, link_defs, notes, refs_sig }
+    let note_order = note_order(text, &blocks);
+    let notes_sig = {
+        let mut h = DefaultHasher::new();
+        note_order.hash(&mut h);
+        h.finish()
+    };
+    Doc { blocks, stops, unwrap, prefixes, suffixes, link_defs, notes, refs_sig, note_order, notes_sig }
+}
+
+/// Footnote labels in the order they are first referred to.
+fn note_order(text: &str, blocks: &[Block]) -> Vec<String> {
+    fn walk(text: &str, nodes: &[Inline], out: &mut Vec<String>) {
+        for n in nodes {
+            match &n.kind {
+                InlineKind::FootnoteRef { label } => {
+                    let l = &text[label.clone()];
+                    if !out.iter().any(|x| x == l) {
+                        out.push(l.to_string());
+                    }
+                }
+                InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => walk(text, children, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    visit_inlines(blocks, &mut |nodes| walk(text, nodes, &mut out));
+    out
 }
 
 fn collect_defs(src: &str, blocks: &[Block], links: &mut Vec<(String, R)>, notes: &mut Vec<(String, R, usize)>) {
@@ -561,7 +599,7 @@ pub fn plain_document(text: &str) -> Doc {
     for b in &blocks {
         block_stops(b, &mut stops);
     }
-    Doc { blocks, stops, unwrap: Vec::new(), prefixes: Vec::new(), suffixes: Vec::new(), link_defs: Vec::new(), notes: Vec::new(), refs_sig: 0 }
+    Doc { blocks, stops, unwrap: Vec::new(), prefixes: Vec::new(), suffixes: Vec::new(), link_defs: Vec::new(), notes: Vec::new(), refs_sig: 0, note_order: Vec::new(), notes_sig: 0 }
 }
 
 pub fn block_stops(b: &Block, out: &mut Vec<R>) {

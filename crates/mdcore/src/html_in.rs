@@ -473,6 +473,39 @@ pub(crate) fn html_block_markdown(html: &str) -> String {
     render_blocks(&build(html), Cx { display: true, ..Cx::default() }).join("\n\n")
 }
 
+/// The alignment an element asks for: `<center>`, `align="center"`, `style="text-align: right"` …
+fn el_align(n: &Node) -> crate::parse::Align {
+    use crate::parse::Align;
+    let Node::El { name, attrs, .. } = n else { return Align::None };
+    if name == "center" {
+        return Align::Center;
+    }
+    match attr(attrs, "align").or(style(attrs, "text-align")).map(|a| a.trim().to_ascii_lowercase()).as_deref() {
+        Some("center") => Align::Center,
+        Some("right") => Align::Right,
+        _ => Align::None,
+    }
+}
+
+/// The alignment an HTML block asks for as a whole (every element it holds asks for the same:
+/// a README's `<p align="center">` logo and `<h1 align="center">` title), and the name of its
+/// first element when the block leaves that element open (`<div align="center">` alone: the
+/// Markdown blocks up to its `</div>` are aligned too).
+pub(crate) fn html_block_align(html: &str) -> (crate::parse::Align, Option<String>) {
+    use crate::parse::Align;
+    let nodes = build(html);
+    let els: Vec<&Node> = nodes.iter().filter(|n| !matches!(n, Node::Text(t) if t.trim().is_empty())).collect();
+    let Some(first) = els.first() else { return (Align::None, None) };
+    let a = el_align(first);
+    if a == Align::None || els.iter().any(|n| el_align(n) != a) {
+        return (Align::None, None);
+    }
+    let Node::El { name, .. } = first else { return (a, None) };
+    let low = html.to_ascii_lowercase();
+    let open = low.matches(&format!("<{name}")).count() > low.matches(&format!("</{name}")).count();
+    (a, open.then(|| name.clone()))
+}
+
 fn attr<'a>(attrs: &'a [(String, String)], name: &str) -> Option<&'a str> {
     attrs.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str())
 }

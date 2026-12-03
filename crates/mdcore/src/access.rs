@@ -9,11 +9,19 @@ use crate::layout::Engine;
 use crate::outline::plain_text;
 use crate::parse::{Block, BlockKind, parse_document};
 
+thread_local! {
+    /// The document's footnote labels in the order of reference (their numbers).
+    static NOTES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// `src` as text to read aloud.
 pub fn readable_text(src: &str) -> String {
     let doc = parse_document(src);
     let mut lines = Vec::new();
+    // (An HTML block's Markdown is read by a nested call: the outer numbers come back after it.)
+    let outer = NOTES.with(|n| n.replace(doc.note_order.clone()));
     blocks(src, &doc.blocks, &mut lines);
+    NOTES.with(|n| *n.borrow_mut() = outer);
     lines.join("\n")
 }
 
@@ -78,6 +86,8 @@ fn blocks(src: &str, list: &[Block], lines: &mut Vec<String>) {
                 let mut sub = Vec::new();
                 blocks(src, children, &mut sub);
                 let l = &src[label.clone()];
+                // Read with the number it is shown with.
+                let l = &NOTES.with(|n| n.borrow().iter().position(|x| x == l)).map_or_else(|| l.to_string(), |k| (k + 1).to_string());
                 match sub.first_mut() {
                     Some(first) => *first = format!("{l} {first}"),
                     None => sub.push(l.to_string()),
@@ -109,6 +119,11 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn footnotes_are_read_with_their_numbers() {
+        assert_eq!(readable_text("甲[^b] 乙[^a]\n\n[^a]: 注 A\n[^b]: 注 B\n"), "甲 乙\n2 注 A\n1 注 B");
+    }
 
     #[test]
     fn what_a_screen_reader_reads() {

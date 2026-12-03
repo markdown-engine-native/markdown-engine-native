@@ -8,7 +8,8 @@
 //!
 //! With `#heading` only that heading's section is shown (`#^id`: the block marked `^id`); the host
 //! may hand the whole note. Embeds inside an embedded note stay links: a note that embeds itself
-//! would never end. A ⌘-click on the box opens the note (a wiki link to the host).
+//! would never end. A ⌘-click on the box opens the note (a wiki link to the host); on a link in
+//! the note, that link (layout.rs keeps where the note's links are drawn: `LaidBlock::links`).
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -184,6 +185,46 @@ mod tests {
         assert_eq!(section(NOTE, "小节"), "### 小节\n\ndeep");
         assert_eq!(section(NOTE, "^b2"), "two");
         assert_eq!(section(NOTE, "没有"), NOTE);
+    }
+
+    #[test]
+    fn links_in_an_embedded_note_open_themselves() {
+        use crate::links::LinkKind;
+        for editable in [false, true] {
+            let mut e = Engine::new(false, 15.0);
+            e.embeds_on = true;
+            e.editable = editable;
+            e.set_text("前\n\n![[读书]]\n\n后\n".into());
+            e.layout(600.0);
+            let (id, _) = e.embeds.next_request().unwrap();
+            e.embeds.set(id, Some("看 [官网](https://e.com/a) 和 [[另一篇#第二章|另一篇]]，还有 [引用][d]。\n\n- 列表里 <https://e.com/list>\n\n[d]: https://e.com/ref\n"));
+            e.layout(600.0);
+            let p = e.placed.iter().find(|p| !p.block.embed_boxes.is_empty()).unwrap();
+            let (py, links) = (p.y, p.block.links.clone());
+            let targets: Vec<(LinkKind, &str)> = links.iter().map(|l| (l.kind, l.target.as_str())).collect();
+            for want in [(LinkKind::Url, "https://e.com/a"), (LinkKind::Wiki, "另一篇#第二章"), (LinkKind::Url, "https://e.com/ref"), (LinkKind::Url, "https://e.com/list")] {
+                assert!(targets.contains(&want), "{want:?} in {targets:?}");
+            }
+            // A click on each opens it; elsewhere in the box, the note.
+            for l in &links {
+                let (x, y) = (e.content_x + l.x + l.w / 2.0, py + l.y + l.h / 2.0);
+                assert_eq!(e.link_at(x, y).map(|h| (h.kind, h.target)), Some((l.kind, l.target.clone())), "editable {editable}");
+            }
+            let title_y = py + 12.0;
+            assert_eq!(e.link_at(e.content_x + 30.0, title_y).map(|h| h.target), Some("读书".to_string()));
+        }
+    }
+
+    #[test]
+    fn links_in_an_html_block_open_themselves() {
+        let mut e = Engine::new(false, 15.0);
+        e.set_text("前\n\n<div>看 <a href=\"https://e.com/x\">这里</a> 的说明</div>\n\n后\n".into());
+        e.layout(600.0);
+        let p = e.placed.iter().find(|p| !p.block.links.is_empty()).expect("the HTML block's link");
+        let l = &p.block.links[0];
+        let (x, y) = (e.content_x + l.x + l.w / 2.0, p.y + l.y + l.h / 2.0);
+        assert_eq!(e.link_at(x, y).map(|h| h.target), Some("https://e.com/x".to_string()));
+        assert_eq!(e.link_at(e.content_x + 2.0, y), None, "the text around it is not the link");
     }
 
     #[test]

@@ -1448,6 +1448,13 @@ impl Engine {
             }
             return;
         }
+        // The ▸ / ▾ of a `<details>`.
+        if let Some(start) = self.details_at(x, y) {
+            if clicks == 1 && !shift {
+                self.toggle_details(start);
+            }
+            return;
+        }
         // Properties panel buttons (collapse, add, delete).
         if let Some(code) = self.button_at(x, y) {
             if clicks == 1 && !shift {

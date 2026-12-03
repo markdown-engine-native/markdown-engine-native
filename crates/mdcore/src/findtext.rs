@@ -77,7 +77,10 @@ impl Builder<'_> {
                     }
                 }
                 InlineKind::AutoLink { url } => self.src(url.clone()),
-                InlineKind::FootnoteRef { label } => self.src(label.clone()),
+                InlineKind::FootnoteRef { label } => match self.engine.doc.note_number(&self.src[label.clone()]) {
+                    Some(k) => self.atomic(&k.to_string(), label.clone()),
+                    None => self.src(label.clone()),
+                },
                 InlineKind::Tag => self.src(r),
                 InlineKind::Html { tag: HtmlTag::Br, .. } => self.atomic("\n", r),
                 InlineKind::Html { tag: HtmlTag::Img, .. } => {}
@@ -128,7 +131,10 @@ impl Builder<'_> {
                     }
                 }
                 BlockKind::Footnote { label, children, .. } => {
-                    self.src(label.clone());
+                    match self.engine.doc.note_number(&self.src[label.clone()]) {
+                        Some(k) => self.atomic(&k.to_string(), label.clone()),
+                        None => self.src(label.clone()),
+                    }
                     self.end();
                     self.blocks(children);
                 }
@@ -269,6 +275,17 @@ mod tests {
                 assert_eq!(found(src, q, editable).0, 0, "{src:?} / {q:?} (editable {editable})");
             }
         }
+    }
+
+    #[test]
+    fn footnotes_are_numbered_in_the_order_of_reference() {
+        let src = "先说[^note]，再说[^7]，又说[^note]。\n\n[^7]: 第二个\n[^note]: 第一个\n[^unused]: 没人引用";
+        let e = engine(src, false);
+        assert_eq!(e.doc.note_order, vec!["note".to_string(), "7".to_string()]);
+        // What is shown: 1 and 2 (also at the definitions); an unused one keeps its label.
+        let shown: Vec<String> = shown_text(&e).iter().map(|u| u.chars.iter().collect()).collect();
+        assert_eq!(shown[0], "先说1，再说2，又说1。");
+        assert!(shown.contains(&"2".to_string()) && shown.contains(&"1".to_string()) && shown.contains(&"unused".to_string()), "{shown:?}");
     }
 
     #[test]
