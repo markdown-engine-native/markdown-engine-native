@@ -222,6 +222,13 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** Adds a property and puts the caret there (as the add button does). */
     fun addProperty(): Boolean = MdNative.propertiesAdd(h())
 
+    /** The source of image [id] as written, or null. */
+    fun imageSource(id: Int): String? = MdNative.imageUrl(h(), id)?.let { String(it) }
+
+    /** The picture under document point ([x], [y]) (drawn, not a placeholder): its id and rectangle (points), or null. */
+    fun imageAt(x: Float, y: Float): Pair<Int, RectF>? =
+        MdNative.imageAt(h(), x, y)?.let { v -> v[0].toInt() to RectF(v[1], v[2], v[1] + v[3], v[2] + v[4]) }
+
     /** The selection starts in a code block, formula block, the properties, HTML source or a table cell: paste plain text there. */
     val caretInCode: Boolean get() = MdNative.caretInCode(h())
 

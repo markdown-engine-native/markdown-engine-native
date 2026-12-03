@@ -122,9 +122,40 @@ pub fn placeholder_label(alt: &str, url: &str, fallback: &str) -> String {
     if name.is_empty() { fallback.to_string() } else { name.to_string() }
 }
 
+impl crate::layout::Engine {
+    /// The picture under document point (x, y): its id and rectangle (document points). Only
+    /// pictures that are drawn (not placeholders); a table scrolled sideways moves them.
+    pub fn image_at(&self, x: f32, y: f32) -> Option<(u32, (f32, f32, f32, f32))> {
+        let i = self.placed.partition_point(|p| p.y + p.block.height < y);
+        let p = self.placed.get(i)?;
+        let (bx, by) = (x - self.content_x, y - p.y);
+        p.block.items.iter().rev().find_map(|it| match *it {
+            crate::paint::Item::Image { id, x, y, w, h } if bx >= x && bx <= x + w && by >= y && by <= y + h => Some((id, (self.content_x + x, p.y + y, w, h))),
+            _ => None,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picture_under_a_point() {
+        let mut e = crate::layout::Engine::new(false, 15.0);
+        e.set_text("前\n\n![猫](cat.png)\n\n后\n".into());
+        e.layout(600.0);
+        assert_eq!(e.image_at(e.content_x + 10.0, 60.0), None, "a placeholder is not a picture");
+        let (id, _) = e.images.next_request().map(|(i, u)| (i, u.to_string())).unwrap();
+        e.images.set_size(id, 200.0, 100.0);
+        e.layout(600.0);
+        let p = e.placed.iter().find(|p| p.block.items.iter().any(|it| matches!(it, crate::paint::Item::Image { .. }))).unwrap();
+        let (px, py) = (e.content_x + 50.0, p.y + 50.0);
+        let (got, r) = e.image_at(px, py).expect("the picture");
+        assert_eq!(got, id);
+        assert!((r.2 - 200.0).abs() < 0.5 && (r.3 - 100.0).abs() < 0.5, "{r:?}");
+        assert_eq!(e.image_at(e.content_x + 400.0, py), None, "beside it");
+    }
 
     #[test]
     fn sizes() {

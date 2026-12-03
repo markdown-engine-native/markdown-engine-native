@@ -222,6 +222,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         properties()
         pasting()
         spelling()
+        pictures()
         staticViews(table, cells)
         next(0)
     }
@@ -620,13 +621,95 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         }
     }
 
+    /** Pictures: a tap (a double tap in an editor) goes to onImageClick or the viewer; animated drawables play. */
+    private fun pictures() {
+        val doc = "前\n\n![图](pic.png)\n\n![动图](anim.gif)\n\n后\n"
+        val bmp = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF3366CC.toInt()) }
+        val anim = android.graphics.drawable.AnimationDrawable().apply {
+            addFrame(android.graphics.drawable.ColorDrawable(0xFFFF0000.toInt()).also { it.setBounds(0, 0, 60, 40) }, 60)
+            addFrame(android.graphics.drawable.ColorDrawable(0xFF0000FF.toInt()).also { it.setBounds(0, 0, 60, 40) }, 60)
+            isOneShot = false
+        }
+        // ColorDrawable has no size of its own: wrap it in one that says 60 × 40 (and counts draws).
+        var draws = 0
+        val sized = object : android.graphics.drawable.DrawableWrapper(anim), android.graphics.drawable.Animatable {
+            override fun draw(canvas: android.graphics.Canvas) {
+                draws++
+                super.draw(canvas)
+            }
+            override fun getIntrinsicWidth() = 60
+            override fun getIntrinsicHeight() = 40
+            override fun start() = anim.start()
+            override fun stop() = anim.stop()
+            override fun isRunning() = anim.isRunning
+        }
+        var clicked: tech.xvanturing.markdownengine.MdImageClick? = null
+        fun pictureAt(src: String): Pair<Int, android.graphics.RectF>? {
+            for (y in 0..((view.engine.docHeight).toInt()) step 4) {
+                val hit = view.engine.imageAt(view.engine.contentX + 10f, y.toFloat()) ?: continue
+                if (view.engine.imageSource(hit.first) == src) return hit
+            }
+            return null
+        }
+        var tapped = 0f to 0f
+        fun tapPicture(src: String) {
+            val r = pictureAt(src)?.second ?: return
+            tapped = (r.centerX() * density + view.paddingLeft) to ((r.centerY() - view.scrollTop) * density + view.paddingTop)
+            touch(MotionEvent.ACTION_DOWN, tapped.first, tapped.second)
+            touch(MotionEvent.ACTION_UP, tapped.first, tapped.second)
+        }
+        var drawsBefore = 0
+        step {
+            view.editable = false
+            view.images = { if (it == "pic.png") bmp else null }
+            view.imageDrawable = { if (it == "anim.gif") sized else null }
+            view.setText(doc)
+            view.onImageClick = { clicked = it; true }
+            tapPicture("pic.png")
+            drawsBefore = draws
+        }
+        step(400) {
+            check(pictureAt("pic.png") != null && pictureAt("anim.gif") != null, "imageAt finds both pictures")
+            check(clicked?.source == "pic.png" && (clicked?.rect?.width() ?: 0f) > 100f, "a tap on a picture in a reader calls onImageClick (${clicked?.source}, ${clicked?.rect})")
+            val id = pictureAt("anim.gif")?.first ?: -1
+            // Each frame draws it again (the reader has no caret blinking that would too).
+            check(view.isImageAnimating(id) && draws - drawsBefore >= 3, "an animated drawable plays and is drawn at each frame (running ${view.isImageAnimating(id)}, ${draws - drawsBefore} draws)")
+            // No handler: the built-in viewer.
+            view.onImageClick = null
+            tapPicture("pic.png")
+        }
+        step(400) {
+            check(tech.xvanturing.markdownengine.MdImageViewer.current?.isShowing == true, "without onImageClick the picture opens in the viewer")
+            tech.xvanturing.markdownengine.MdImageViewer.current?.dismiss()
+            // An editor: a tap puts the caret there; a double tap opens the picture.
+            view.editable = true
+            view.onImageClick = { clicked = it; true }
+            clicked = null
+            tapPicture("anim.gif")
+        }
+        // The second tap of a double tap (at least 40 ms later), where the first was.
+        step(120) {
+            touch(MotionEvent.ACTION_DOWN, tapped.first, tapped.second)
+            touch(MotionEvent.ACTION_UP, tapped.first, tapped.second)
+        }
+        step(400) {
+            check(clicked?.source == "anim.gif", "a double tap on a picture in an editor calls onImageClick (${clicked?.source})")
+            check(tech.xvanturing.markdownengine.MdImageViewer.current == null, "the viewer closed")
+            view.onImageClick = null
+            view.imageDrawable = null
+            view.images = null
+            view.setText("尾\n")
+            check(!anim.isRunning, "a new document stops the animation")
+        }
+    }
+
     /** Readers in a list: measured to their content; the list scrolls; tables, links, tags, selection work. */
     private fun staticViews(table: String, cells: List<String>) {
         val scroll = ScrollView(activity)
         val col = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
         val messages = listOf(
             "短的一条。",
-            "这一条长一些：" + "很长的回复内容，".repeat(120),
+            "这一条长一些：" + "很长的回复内容，".repeat(400),
             "看 [这个链接](https://example.com/b) 和标签 #读书 。",
             table,
             "最后一条，下面是输入框。",

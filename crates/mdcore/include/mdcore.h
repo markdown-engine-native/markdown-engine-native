@@ -198,6 +198,9 @@ size_t md_range_rects(MdEngine *e, uint32_t start, uint32_t len, MdRect *out, si
 // out once. md_image_reset forgets all sources (another document was opened).
 uint32_t md_image_next_request(MdEngine *e, const uint8_t **url, size_t *url_len);
 bool md_image_url(const MdEngine *e, uint32_t id, const uint8_t **url, size_t *url_len);
+// The picture under document point (x, y) (drawn, not a placeholder): its id + 1 and rectangle; 0 when
+// there is none (views open their picture viewer with it).
+uint32_t md_image_at(const MdEngine *e, float x, float y, MdRect *out);
 void md_image_set_size(MdEngine *e, uint32_t id, float width, float height);
 void md_image_reset(MdEngine *e);
 

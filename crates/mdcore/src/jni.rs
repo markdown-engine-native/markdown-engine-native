@@ -771,3 +771,24 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_prose
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_caretInCode(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
     unsafe { md_caret_in_code(e(h)) }
 }
+
+/// The picture under document point (x, y): [id, x, y, w, h], or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_imageAt(env: *mut JNIEnv, _: jclass, h: jlong, x: jfloat, y: jfloat) -> jfloatArray {
+    let mut r = MdRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    let id = unsafe { md_image_at(e(h), x, y, &mut r) };
+    if id == 0 {
+        return ptr::null_mut();
+    }
+    unsafe { floats_out(env, &[(id - 1) as f32, r.x, r.y, r.w, r.h]) }
+}
+
+/// The source of image `id` as written, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_imageUrl(env: *mut JNIEnv, _: jclass, h: jlong, id: jint) -> jbyteArray {
+    let (mut p, mut n) = (ptr::null(), 0);
+    if !unsafe { md_image_url(e(h), id as u32, &mut p, &mut n) } {
+        return ptr::null_mut();
+    }
+    unsafe { returned(env, p, n) }
+}

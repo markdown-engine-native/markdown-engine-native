@@ -53,7 +53,8 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 | `MarkdownEditorView` | 可编辑视图，`makeScrollView()` 放进滚动视图 |
 | `MarkdownStaticView` | 只读视图，`height(forWidth:)` 同步返回高度，对话列表里一条一个 |
 | `MDEngine` | 引擎包装：页边 `setPage`、主题 `setThemeColor` / `setHeadingScales` / `setHeadingGaps` / `setThemeValue`、目录、表格、查找等；`raw` 可直接调 C 接口 |
-| `MDImageLoader` | 读图片；`resolve` 交给宿主找文件 |
+| `MDImageLoader` | 读图片；`resolve` 交给宿主找文件；动图（GIF、动态 PNG / WebP / HEIC）在屏幕上时按每帧的时长播放，`animates` 默认跟随系统的「减弱动态效果」，`viewerImage(_:)` 给查看器用的原图 |
+| `MDImageViewer` | 内置的大图查看器：单独的窗口，适应屏幕，双指或 ⌘+ / ⌘− / ⌘0 缩放，Esc 关闭；`windows` 是打开着的窗口 |
 | `MDCustomBlocks` + `MDCustomBlockProvider` | 自定义块：宿主报高度、给可交互视图（编辑视图里盖上去）、给静态图（只读视图里画）；视图经 `MDCustomBlockContext` 写回源码、把光标放进源码 |
 | `MDStrings.localize` | 视图里的文字（右键菜单）；默认按 App 的语言选中文或英文，宿主可换成自己的本地化 |
 
@@ -76,6 +77,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 `setHighlights`（文字底下的底色）、`clearSelection()`、`purgeCaches()`（滚出屏幕时）、`drawsBackground`、`onAppearanceChange`、
 `acceptsMouse`（关掉后不接鼠标、不设指针，外面的卡片接管点击和拖动）。页边默认 0。`MDCustomBlockProvider` 和 `MDCustomBlocks` 在主线程上（`@MainActor`）。
 
+点图片（只读时单击，编辑时 ⌘ 点击）交给 `onImageClick`（`MDImageClick`：图片编号、写的地址、在视图里的位置），返回 false 或不设时用 `MDImageViewer` 打开 `images.viewerImage(_:)` 的原图。`engine.image(at:)`（C 接口 `md_image_at`）给出某点上的图片。
 嵌入的笔记（`![[笔记]]`）和整段 HTML 里的链接也会交给 `onLinkClick`（`engine.link(at:)` 先查这些链接，再查嵌入框本身）；嵌入笔记里的相对链接是相对那篇笔记的，宿主自己换算。
 `<details>`：默认收起（写了 `open` 的展开），点摘要行前的三角（只读时整行）展开 / 收起，状态不归宿主管，每次打开文档都从原文开始；收起的内容光标会跳过，查找、撤销把选区移进去时自动展开。
 脚注按第一次被引用的顺序显示成 1、2、3…（定义处也一样，不挪位置），没被引用的显示原来的名字；读屏正文、查找按显示的数字。
@@ -115,7 +117,7 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 `MarkdownStaticView`（聊天回复、气泡、习题）：`markdown` 设文字；高度等于内容的高度（`onMeasure` 按给的宽度当场排版，图片、嵌入的笔记都算在内），`heightForWidth(px)` 不经过布局直接给出高度；不自己滚动，竖向滑动交给外面的列表，只有横扫宽表格、宽公式时接手（这时不让列表拦截）；默认没有页边、背景透明（`drawsBackground`），尊重内边距（气泡的留白）；不抢焦点，聊天输入框的键盘不会收起；长按选词、拖把手、复制；`onLinkClick`、`onTagClick`。两个视图的引擎在没人调 `close()` 时，等视图被回收后自动释放（列表里的视图）。
 
-`MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`resolveWiki` + `reloadWiki()`（`[[目标]]` 在不在、显示什么、悬停提示：`MdWikiInfo`；不在的画成灰色；接鼠标或手写笔时悬停显示提示、链接上是手形指针）、`resolveEmbed` + `reloadEmbeds()`、`onTagClick`、`drawsBackground`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、粘贴为纯文本、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
+`MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`imageDrawable`（按地址给 `Drawable`，比 `images` 先问；`ImageDecoder.decodeDrawable` 解出的 GIF / WebP 动图在屏幕上时播放，系统关了动画时不动）、`onImageClick`（`MdImageClick`：图片编号、地址、在视图里的位置；只读时单击、编辑时双击；返回 false 或不设时用内置的全屏查看器 `MdImageViewer`：双指缩放、拖动、双击放大、单击或返回键关闭）、`resolveWiki` + `reloadWiki()`（`[[目标]]` 在不在、显示什么、悬停提示：`MdWikiInfo`；不在的画成灰色；接鼠标或手写笔时悬停显示提示、链接上是手形指针）、`resolveEmbed` + `reloadEmbeds()`、`onTagClick`、`drawsBackground`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、粘贴为纯文本、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
 视图自己滚动（不要放进 ScrollView），横扫宽表格、宽公式时滚动它们；单击放光标并弹出键盘（只读时打开链接），光标下有把手可以拖动（4 秒后或打字时隐藏）；长按或双击选中一个词，选区两端有把手可以拖（拖的时候显示放大镜），松手弹出剪切、复制、粘贴、全选。把手用系统主题的图标；`handles` 给出现在显示的是哪种。
 
 自定义块：`customBlocks = MdCustomBlocks().register("anim", provider)`；`MdCustomBlockProvider` 给出高度（点）和视图，视图用 `MdCustomBlockContext` 写回源码（一次撤销）或把光标放进源码。视图是文字视图的子视图（两个视图都是 ViewGroup），跟着文字滚动；它不处理的点按落回编辑器（光标进源码），从它上面开始的竖向拖动由编辑器滚动。源码一改就换新视图。

@@ -114,6 +114,7 @@ public enum MDPainter {
                     ctx.scaleBy(x: 1, y: -1)
                     ctx.draw(img, in: CGRect(origin: .zero, size: rect.size))
                     ctx.restoreGState()
+                    images?.drew(c.font, in: rect)
                 } else {
                     // Sized but not drawable (test sizes, a file that changed since): a frame.
                     ctx.setFillColor(CGColor(gray: 0.5, alpha: 0.12))

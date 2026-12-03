@@ -8,7 +8,9 @@ import ImageIO
 ///
 /// Local files are measured right away (only the header is read), so the first frame already has
 /// the right layout; they are decoded on first draw. Web images load in the background and the
-/// view lays out again when they arrive. Main thread only.
+/// view lays out again when they arrive. Animated pictures (GIF, animated PNG / WebP / HEIC) play
+/// while they are on screen, frame by frame at their own pace, unless the system asks for reduced
+/// motion. Main thread only.
 public final class MDImageLoader {
     public enum Mode {
         /// Load for real.
@@ -32,10 +34,33 @@ public final class MDImageLoader {
     /// `baseURL`; return nil when it cannot be found (drawn as a placeholder).
     public var resolve: ((String, URL?) -> URL?)?
 
+    /// Called on the main thread when animated pictures on screen show their next frame: the
+    /// rectangles (in the coordinates they were drawn in) to draw again.
+    public var onFrame: (([CGRect]) -> Void)?
+    /// Animated pictures play (off: their first frame). Starts off when the system asks for reduced motion.
+    public var animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+
     private var files: [UInt32: URL] = [:]
     private var pictures: [UInt32: CGImage] = [:]
     private var failedDecode: Set<UInt32> = []
     private var generation = 0
+    /// Web pictures' bytes (for the picture viewer).
+    private var webData: [UInt32: Data] = [:]
+
+    private struct Animation {
+        let source: CGImageSource
+        /// Each frame's delay (seconds) and their sum.
+        let delays: [Double]
+        let total: Double
+        let start: CFTimeInterval
+        var frames: [Int: CGImage] = [:]
+        /// Frames are kept once decoded unless that would take too much memory.
+        let keep: Bool
+    }
+    private var animations: [UInt32: Animation] = [:]
+    /// Animated pictures drawn since the last frame: where.
+    private var drawnAnimated: [CGRect] = []
+    private var frameTimer: Timer?
 
     /// Pictures are decoded at most this many pixels on the long side (enough for a Retina
     /// column; a 6000 px photo would otherwise take ~100 MB).
@@ -53,6 +78,11 @@ public final class MDImageLoader {
         files = [:]
         pictures = [:]
         failedDecode = []
+        webData = [:]
+        animations = [:]
+        drawnAnimated = []
+        frameTimer?.invalidate()
+        frameTimer = nil
         generation += 1
     }
 
@@ -89,8 +119,9 @@ public final class MDImageLoader {
         return changed
     }
 
-    /// The picture for an image command, decoded on first use.
+    /// The picture for an image command, decoded on first use (an animated one: its frame now).
     public func picture(_ id: UInt32) -> CGImage? {
+        if animates, animations[id] != nil { return frame(id) }
         if let p = pictures[id] { return p }
         guard !failedDecode.contains(id), let url = files[id],
               let src = CGImageSourceCreateWithURL(url as CFURL, nil),
@@ -100,6 +131,83 @@ public final class MDImageLoader {
             return nil
         }
         pictures[id] = img
+        watchAnimation(id, src)
+        return img
+    }
+
+    /// The painter drew picture `id` into `rect`: an animated one is drawn again at its next frame.
+    public func drew(_ id: UInt32, in rect: CGRect) {
+        guard animates, let a = animations[id] else { return }
+        drawnAnimated.append(rect)
+        guard frameTimer == nil else { return }
+        let t = (CACurrentMediaTime() - a.start).truncatingRemainder(dividingBy: a.total)
+        var acc = 0.0
+        var next = a.delays[0]
+        for d in a.delays {
+            acc += d
+            if acc > t { next = acc - t; break }
+        }
+        frameTimer = Timer.scheduledTimer(withTimeInterval: max(0.016, next), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.frameTimer = nil
+                let rects = self.drawnAnimated
+                self.drawnAnimated = []
+                if !rects.isEmpty { self.onFrame?(rects) }
+            }
+        }
+    }
+
+    /// A full-size copy of picture `id` for the picture viewer (animated ones play there too).
+    public func viewerImage(_ id: UInt32) -> NSImage? {
+        if let url = files[id] { return NSImage(contentsOf: url) }
+        if let data = webData[id] { return NSImage(data: data) }
+        return pictures[id].map { NSImage(cgImage: $0, size: .zero) }
+    }
+
+    /// Remembers `src` as an animation when it has several frames.
+    private func watchAnimation(_ id: UInt32, _ src: CGImageSource) {
+        let n = CGImageSourceGetCount(src)
+        guard n > 1 else { return }
+        let delays = (0..<n).map { Self.delay(src, $0) }
+        let size = Self.pixelSize(src) ?? CGSize(width: 1000, height: 1000)
+        let px = min(size.width, CGFloat(maxPixels)) * min(size.height, CGFloat(maxPixels))
+        animations[id] = Animation(source: src, delays: delays, total: delays.reduce(0, +), start: CACurrentMediaTime(), keep: px * CGFloat(n) < 40_000_000)
+    }
+
+    /// Frame `i`'s delay, as browsers read it (under 20 ms counts as 100 ms).
+    private static func delay(_ src: CGImageSource, _ i: Int) -> Double {
+        let props = CGImageSourceCopyPropertiesAtIndex(src, i, nil) as? [CFString: Any]
+        let keys: [(CFString, CFString, CFString)] = [
+            (kCGImagePropertyGIFDictionary, kCGImagePropertyGIFUnclampedDelayTime, kCGImagePropertyGIFDelayTime),
+            (kCGImagePropertyPNGDictionary, kCGImagePropertyAPNGUnclampedDelayTime, kCGImagePropertyAPNGDelayTime),
+            (kCGImagePropertyWebPDictionary, kCGImagePropertyWebPUnclampedDelayTime, kCGImagePropertyWebPDelayTime),
+            (kCGImagePropertyHEICSDictionary, kCGImagePropertyHEICSUnclampedDelayTime, kCGImagePropertyHEICSDelayTime),
+        ]
+        for (dict, unclamped, clamped) in keys {
+            if let d = props?[dict] as? [CFString: Any], let v = (d[unclamped] as? Double) ?? (d[clamped] as? Double) {
+                return v < 0.02 ? 0.1 : v
+            }
+        }
+        return 0.1
+    }
+
+    /// The frame animation `id` shows now.
+    private func frame(_ id: UInt32) -> CGImage? {
+        guard var a = animations[id] else { return nil }
+        let t = (CACurrentMediaTime() - a.start).truncatingRemainder(dividingBy: a.total)
+        var acc = 0.0
+        var i = a.delays.count - 1
+        for (k, d) in a.delays.enumerated() {
+            acc += d
+            if acc > t { i = k; break }
+        }
+        if let f = a.frames[i] { return f }
+        guard let img = decode(a.source, index: i) else { return pictures[id] }
+        if a.keep {
+            a.frames[i] = img
+            animations[id] = a
+        }
         return img
     }
 
@@ -140,14 +248,14 @@ public final class MDImageLoader {
         return orientation >= 5 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
     }
 
-    private func decode(_ src: CGImageSource) -> CGImage? {
+    private func decode(_ src: CGImageSource, index: Int = 0) -> CGImage? {
         let opts: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixels,
         ]
-        return CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        return CGImageSourceCreateThumbnailAtIndex(src, index, opts as CFDictionary)
     }
 
     private func fetch(_ id: UInt32, _ url: URL) {
@@ -158,6 +266,8 @@ public final class MDImageLoader {
                 guard let self, self.generation == gen else { return }
                 if let src, let size = Self.pixelSize(src), let img = self.decode(src) {
                     self.pictures[id] = img
+                    self.webData[id] = data
+                    self.watchAnimation(id, src)
                     self.engine.setImageSize(id, size)
                 } else {
                     self.engine.setImageSize(id, .zero)

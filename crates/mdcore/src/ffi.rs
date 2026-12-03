@@ -757,6 +757,22 @@ pub unsafe extern "C" fn md_image_next_request(e: *mut Engine, url: *mut *const 
     })
 }
 
+/// The picture under document point (x, y) (a drawn one, not a placeholder): its id + 1, its
+/// rectangle into `out`; 0 when there is none. Views open their picture viewer with it.
+///
+/// # Safety
+/// `e` valid, `out` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_image_at(e: *const Engine, x: f32, y: f32, out: *mut MdRect) -> u32 {
+    guard(move || match unsafe { &*e }.image_at(x, y) {
+        Some((id, (rx, ry, rw, rh))) => {
+            unsafe { *out = MdRect { x: rx, y: ry, w: rw, h: rh } };
+            id + 1
+        }
+        None => 0,
+    })
+}
+
 /// The source of image `id` as written. False for an unknown id.
 ///
 /// # Safety

@@ -1,6 +1,8 @@
 import AppKit
 import CMarkdownEngineNative
+import ImageIO
 import MarkdownEngineNative
+import UniformTypeIdentifiers
 
 /// Checks the MarkdownEngineNative package's host interface (what an app like UniReader calls)
 /// with real views in an offscreen window.
@@ -26,6 +28,7 @@ enum ApiTest {
         customBlocks()
         wideTables()
         tabIndentedLists()
+        pictures()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -396,6 +399,75 @@ enum ApiTest {
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
             }
         }
+    }
+
+    /// Pictures: a click goes to onImageClick or the built-in viewer; an animated picture on
+    /// screen shows its next frame.
+    private static func pictures() {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("md-api-pictures-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        // A two-frame GIF: red, then blue, 60 ms each.
+        let gif = dir.appendingPathComponent("anim.gif")
+        if let dest = CGImageDestinationCreateWithURL(gif as CFURL, UTType.gif.identifier as CFString, 2, nil) {
+            for c in [CGColor(red: 1, green: 0, blue: 0, alpha: 1), CGColor(red: 0, green: 0, blue: 1, alpha: 1)] {
+                let ctx = CGContext(data: nil, width: 40, height: 40, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                ctx.setFillColor(c)
+                ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 40))
+                CGImageDestinationAddImage(dest, ctx.makeImage()!, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 0.06]] as CFDictionary)
+            }
+            CGImageDestinationFinalize(dest)
+        }
+        let v = MarkdownStaticView()
+        let loader = MDImageLoader(engine: v.engine)
+        loader.reset(baseURL: dir)
+        loader.animates = true
+        v.images = loader
+        v.markdown = "前\n\n![动图](anim.gif)\n\n后\n"
+        let h = v.height(forWidth: 400)
+        v.frame = NSRect(x: 0, y: 0, width: 400, height: h)
+        let w = window(v)
+        var hit: (id: UInt32, rect: CGRect)?
+        for y in stride(from: 0.0, to: h, by: 2) where hit == nil {
+            hit = v.engine.image(at: CGPoint(x: 20, y: y))
+        }
+        check(hit.map { abs($0.rect.width - 40) < 0.5 } == true, "engine.image(at:) finds the picture (\(String(describing: hit?.rect)))")
+        guard let hit else { return }
+        // Frames by time; drawing it schedules the next one.
+        let first = loader.picture(hit.id)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
+        let second = loader.picture(hit.id)
+        check(first != nil && second != nil && first !== second, "an animated picture shows its next frame after its delay")
+        var framed: [CGRect] = []
+        let viewHandler = loader.onFrame
+        loader.onFrame = { framed += $0; viewHandler?($0) }
+        if let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) {
+            v.cacheDisplay(in: v.bounds, to: rep)
+        }
+        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+        check(framed.contains { $0.intersects(hit.rect) }, "drawn on screen, it is drawn again at its next frame (\(framed))")
+        loader.animates = false
+        check(loader.picture(hit.id) === loader.picture(hit.id), "with animation off: its first frame")
+        loader.animates = true
+        // A click: onImageClick, else the viewer.
+        func click() {
+            if let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: v.convert(NSPoint(x: hit.rect.midX, y: hit.rect.midY), to: nil), modifierFlags: [],
+                                           timestamp: 0, windowNumber: w.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                v.mouseDown(with: ev)
+            }
+        }
+        var clicked: MDImageClick?
+        v.onImageClick = { clicked = $0; return true }
+        click()
+        check(clicked?.source == "anim.gif" && clicked?.id == hit.id, "a click on a picture calls onImageClick (\(String(describing: clicked?.source)))")
+        v.onImageClick = nil
+        MDImageViewer.showsWindows = false
+        let before = MDImageViewer.windows.count
+        click()
+        let viewer = MDImageViewer.windows.last
+        check(MDImageViewer.windows.count == before + 1 && viewer?.title == "anim.gif", "without it the picture opens in the viewer (\(String(describing: viewer?.title)))")
+        viewer?.cancelOperation(nil)
+        check(MDImageViewer.windows.count == before, "Esc closes the viewer")
     }
 
     final class WriteBackProvider: MDCustomBlockProvider {

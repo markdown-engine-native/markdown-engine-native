@@ -609,6 +609,13 @@ public final class MDEngine {
         return s.withUTF8 { md_custom_replace_source(raw, id, $0.baseAddress, $0.count) }
     }
 
+    /// The picture under `point` (drawn, not a placeholder): its id and rectangle, or nil.
+    public func image(at point: CGPoint) -> (id: UInt32, rect: CGRect)? {
+        var r = MdRect()
+        let id = md_image_at(raw, Float(point.x), Float(point.y), &r)
+        return id == 0 ? nil : (id - 1, CGRect(x: CGFloat(r.x), y: CGFloat(r.y), width: CGFloat(r.w), height: CGFloat(r.h)))
+    }
+
     /// The source of image `id` as written.
     public func imageSource(_ id: UInt32) -> String? {
         var p: UnsafePointer<UInt8>?

@@ -12,6 +12,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
+import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.text.InputType
@@ -71,6 +72,7 @@ open class MarkdownView internal constructor(
     private var caretOn = true
     private var actionMode: ActionMode? = null
     private val bitmaps = HashMap<Int, Bitmap>()
+    private val drawables = HashMap<Int, Drawable>()
     internal var batchDepth = 0
 
     /** Top of the visible part, in document points. */
@@ -129,6 +131,16 @@ open class MarkdownView internal constructor(
         }
     /** Loads the picture for an image source (relative paths are the host's to resolve), or null. */
     var images: ((String) -> Bitmap?)? = null
+
+    /**
+     * Loads a picture as a drawable, tried before [images]: an animated GIF / WebP from
+     * `ImageDecoder.decodeDrawable` plays while it is on screen (not when the system turned
+     * animations off). Its intrinsic size is the picture's size.
+     */
+    var imageDrawable: ((String) -> Drawable?)? = null
+
+    /** A picture was tapped (in an editor: double-tapped): return true when handled; otherwise it opens in [MdImageViewer]. */
+    var onImageClick: ((MdImageClick) -> Boolean)? = null
 
     /**
      * `![[note]]` / `![[note#heading]]` alone on its line: the note's Markdown (the whole note is
@@ -233,6 +245,7 @@ open class MarkdownView internal constructor(
         engine.setEditable(editable, revealMarkers)
         engine.setFoldArrows(true)
         painter.image = { bitmaps[it] }
+        painter.drawable = { drawables[it] }
         engine.setPropertiesLabel(context.getString(R.string.md_properties))
         lastPropertiesCollapsed = engine.propertiesCollapsed
         if (fits) {
@@ -250,6 +263,7 @@ open class MarkdownView internal constructor(
         removeCallbacks(blink)
         spell.close()
         removeBlockViews()
+        clearDrawables()
         painter.clear()
         engine.close()
     }
@@ -265,6 +279,7 @@ open class MarkdownView internal constructor(
         lastSelection = engine.selection.toList()
         scrollTop = 0f
         bitmaps.clear()
+        clearDrawables()
         removeBlockViews()
         relayout(force = true)
         if (fits) requestLayout()
@@ -456,12 +471,50 @@ open class MarkdownView internal constructor(
         }
         while (true) {
             val (id, src) = engine.nextImageRequest() ?: break
+            val d = imageDrawable?.invoke(src)?.takeIf { it.intrinsicWidth > 0 && it.intrinsicHeight > 0 }
+            if (d != null) {
+                drawables[id] = d
+                d.callback = this
+                if (isAttachedToWindow && android.animation.ValueAnimator.areAnimatorsEnabled()) (d as? Animatable)?.start()
+                engine.setImageSize(id, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+                any = true
+                continue
+            }
             val bmp = images?.invoke(src)
             if (bmp != null) bitmaps[id] = bmp
             engine.setImageSize(id, bmp?.width?.toFloat() ?: 0f, bmp?.height?.toFloat() ?: 0f)
             any = true
         }
         return any
+    }
+
+    private fun clearDrawables() {
+        for (d in drawables.values) {
+            (d as? Animatable)?.stop()
+            if (d.callback === this) d.callback = null
+        }
+        drawables.clear()
+    }
+
+    /** An animated picture's next frame: drawn again when it is on screen. */
+    override fun invalidateDrawable(drawable: Drawable) {
+        val id = drawables.entries.firstOrNull { it.value === drawable }?.key ?: return super.invalidateDrawable(drawable)
+        if (id in painter.drawnImages) postInvalidateOnAnimation()
+    }
+
+    override fun verifyDrawable(who: Drawable): Boolean = drawables.containsValue(who) || super.verifyDrawable(who)
+
+    /** Whether picture [id]'s animation is playing (tests). */
+    fun isImageAnimating(id: Int): Boolean = (drawables[id] as? Animatable)?.isRunning == true
+
+    /** Picture [id] tapped: the host's [onImageClick], else the built-in viewer. */
+    private fun openImage(id: Int, r: android.graphics.RectF) {
+        val px = android.graphics.RectF(
+            r.left * density + paddingLeft, (r.top - scrollTop) * density + paddingTop,
+            r.right * density + paddingLeft, (r.bottom - scrollTop) * density + paddingTop,
+        )
+        if (onImageClick?.invoke(MdImageClick(id, engine.imageSource(id).orEmpty(), px)) == true) return
+        MdImageViewer.show(context, bitmaps[id], drawables[id])
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -556,6 +609,13 @@ open class MarkdownView internal constructor(
         }
 
         override fun onDoubleTap(e: MotionEvent): Boolean {
+            // The picture under the first tap (which put the caret there and moved the picture
+            // down under its source).
+            (tapImage ?: engine.imageAt(docX(e.x), docY(e.y)))?.let { (id, r) ->
+                tapImage = null
+                openImage(id, r)
+                return true
+            }
             selectWord(docX(e.x), docY(e.y))
             return true
         }
@@ -733,9 +793,13 @@ open class MarkdownView internal constructor(
         return dragging >= 0
     }
 
+    /** The picture under the last tap (a double tap opens it). */
+    private var tapImage: Pair<Int, android.graphics.RectF>? = null
+
     /** A tap at document point (x, y): opens a link, or puts the caret there. */
     fun tap(x: Float, y: Float) {
         actionMode?.finish()
+        tapImage = engine.imageAt(x, y)
         engine.linkAt(x, y)?.let { link ->
             if (onLinkClick?.invoke(link) != true && !link.wiki) openUrl(link.target)
             return
@@ -743,6 +807,13 @@ open class MarkdownView internal constructor(
         onTagClick?.let { click ->
             engine.tagAt(x, y)?.let {
                 click(it)
+                return
+            }
+        }
+        // A reader: a tap on a picture opens it (an editor puts the caret there; a double tap opens it).
+        if (!editable) {
+            engine.imageAt(x, y)?.let { (id, r) ->
+                openImage(id, r)
                 return
             }
         }
@@ -1383,12 +1454,14 @@ open class MarkdownView internal constructor(
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         removeCallbacks(blink)
+        drawables.values.forEach { (it as? Animatable)?.stop() }
         spell.close()
         spellingMenu?.dismiss()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        if (android.animation.ValueAnimator.areAnimatorsEnabled()) drawables.values.forEach { (it as? Animatable)?.start() }
         if (spellChecking) spell.schedule()
     }
 

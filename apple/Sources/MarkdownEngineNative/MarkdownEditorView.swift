@@ -78,8 +78,14 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
 
     /// Loads the pictures the engine asks for; nil = images stay placeholders.
     public var images: MDImageLoader? {
-        didSet { images?.onChange = { [weak self] in self?.refresh() } }
+        didSet {
+            images?.onChange = { [weak self] in self?.refresh() }
+            images?.onFrame = { [weak self] rects in rects.forEach { self?.setNeedsDisplay($0) } }
+        }
     }
+    /// A picture was ⌘-clicked (clicked when read-only): return true when handled; otherwise it
+    /// opens in the built-in viewer (`MDImageViewer`).
+    public var onImageClick: ((MDImageClick) -> Bool)?
     /// Measures and shows custom blocks (registered fence languages).
     public var customBlocks: MDCustomBlocks? {
         didSet { wireCustomBlocks() }
@@ -784,6 +790,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         }
         if opens, event.clickCount == 1, let onTagClick, let tag = engine.tag(at: p) {
             onTagClick(tag)
+            return
+        }
+        if opens, event.clickCount == 1, let hit = engine.image(at: p) {
+            MDImageViewer.clicked(hit.id, rect: hit.rect, engine: engine, images: images, handler: onImageClick, from: self)
             return
         }
         let collapsed = engine.propertiesCollapsed

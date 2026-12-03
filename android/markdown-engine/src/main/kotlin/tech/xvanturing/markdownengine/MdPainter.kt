@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.drawable.Drawable
 import android.graphics.fonts.Font
 import android.graphics.fonts.FontVariationAxis
 import kotlin.math.tan
@@ -26,6 +27,12 @@ class MdPainter(private val engine: MdEngine) {
 
     /** Pictures for image commands, by the engine's image id (null: a frame is drawn). */
     var image: ((Int) -> Bitmap?)? = null
+
+    /** Pictures given as drawables (an animated GIF), tried before [image]. */
+    var drawable: ((Int) -> Drawable?)? = null
+
+    /** The image ids drawn by the last [draw] (an animated picture off screen is not drawn again). */
+    val drawnImages = HashSet<Int>()
 
     /** Forgets the native fonts (the engine is gone, or its fonts changed). */
     fun clear() = fonts.clear()
@@ -56,6 +63,7 @@ class MdPainter(private val engine: MdEngine) {
 
     fun draw(list: MdPaintList, canvas: Canvas) {
         val c = list.cmds
+        drawnImages.clear()
         for (i in 0 until list.count) {
             val o = i * MdPaintList.CMD_SIZE
             val kind = c.getInt(o)
@@ -99,8 +107,19 @@ class MdPainter(private val engine: MdEngine) {
                 }
                 IMAGE -> {
                     rect.set(x, y, x + w, y + h)
-                    val bmp = image?.invoke(c.getInt(o + 8))
-                    if (bmp != null) {
+                    val id = c.getInt(o + 8)
+                    val d = drawable?.invoke(id)
+                    val bmp = if (d == null) image?.invoke(id) else null
+                    if (d != null && d.intrinsicWidth > 0 && d.intrinsicHeight > 0) {
+                        // Bounds are whole numbers: scale the drawable's own size into the rectangle.
+                        canvas.save()
+                        canvas.translate(x, y)
+                        canvas.scale(w / d.intrinsicWidth, h / d.intrinsicHeight)
+                        d.setBounds(0, 0, d.intrinsicWidth, d.intrinsicHeight)
+                        d.draw(canvas)
+                        canvas.restore()
+                        drawnImages += id
+                    } else if (bmp != null) {
                         canvas.drawBitmap(bmp, null, rect, fill.apply { this.color = 0xFF000000.toInt() })
                     } else {
                         fill.color = 0x1F808080

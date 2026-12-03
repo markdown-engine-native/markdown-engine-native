@@ -10,8 +10,14 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     public let fonts: MDFontCache
 
     public var images: MDImageLoader? {
-        didSet { images?.onChange = { [weak self] in self?.hostAnswered() } }
+        didSet {
+            images?.onChange = { [weak self] in self?.hostAnswered() }
+            images?.onFrame = { [weak self] rects in rects.forEach { self?.setNeedsDisplay($0) } }
+        }
     }
+    /// A picture was clicked: return true when handled; otherwise it opens in the built-in viewer
+    /// (`MDImageViewer`).
+    public var onImageClick: ((MDImageClick) -> Bool)?
     public var customBlocks: MDCustomBlocks?
     public var resolveWiki: ((String) -> MDWikiInfo)?
     /// `![[note]]` alone on its line: the note's Markdown, or nil when there is no such note.
@@ -221,6 +227,10 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         }
         if event.clickCount == 1, !event.modifierFlags.contains(.shift), let onTagClick, let tag = engine.tag(at: p) {
             onTagClick(tag)
+            return
+        }
+        if event.clickCount == 1, !event.modifierFlags.contains(.shift), let hit = engine.image(at: p) {
+            MDImageViewer.clicked(hit.id, rect: hit.rect, engine: engine, images: images, handler: onImageClick, from: self)
             return
         }
         let collapsed = engine.propertiesCollapsed

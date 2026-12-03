@@ -53,6 +53,14 @@ class MainActivity : Activity() {
                 else assets.open(src.removePrefix("./")).use { BitmapFactory.decodeStream(it) }
             }.getOrNull()
         }
+        // GIF / WebP from the assets: decoded as drawables, so animated ones play.
+        view.imageDrawable = { src ->
+            if (src.endsWith(".gif", true) || src.endsWith(".webp", true)) {
+                runCatching { android.graphics.ImageDecoder.decodeDrawable(android.graphics.ImageDecoder.createSource(assets, src.removePrefix("./"))) }.getOrNull()
+            } else {
+                null
+            }
+        }
         // Pasted, dropped or keyboard pictures: kept in the app's files (pasted/…).
         view.onPasteImage = { img -> savePasted(img) }
         // [[note]] and ![[note]]: the sample documents shipped with the app are the notes.
