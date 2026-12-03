@@ -223,6 +223,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         pasting()
         spelling()
         pictures()
+        embedSelection()
         staticViews(table, cells)
         next(0)
     }
@@ -700,6 +701,40 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             view.images = null
             view.setText("尾\n")
             check(!anim.isRunning, "a new document stops the animation")
+        }
+    }
+
+    /** Text in an embedded note: a long press selects a word there, the menu copies it. */
+    private fun embedSelection() {
+        val cm = activity.getSystemService(ClipboardManager::class.java)
+        var spot = 0f to 0f
+        step {
+            view.editable = false
+            view.resolveEmbed = { "第一段文字 hello world 在笔记里。" }
+            view.setText("前面的段落\n\n![[笔记]]\n\n后面的段落\n")
+            // Where the note's "hello" is: the point whose double press selects it.
+            run find@{
+                for (y in 0..view.engine.docHeight.toInt() step 3) {
+                    for (x in 20..300 step 6) {
+                        view.engine.pointer(true, view.engine.contentX + x, y.toFloat(), clicks = 2)
+                        if (view.engine.selectedText == "hello") {
+                            spot = (view.engine.contentX + x) * density + view.paddingLeft to (y - view.scrollTop) * density + view.paddingTop
+                            return@find
+                        }
+                    }
+                }
+            }
+            view.engine.pointer(true, 1f, 1f)
+            touch(MotionEvent.ACTION_DOWN, spot.first, spot.second)
+        }
+        step(900) { touch(MotionEvent.ACTION_UP, spot.first, spot.second) }
+        step(300) {
+            check(view.engine.selectedText == "hello" && view.engine.asideSelection != null, "a long press in an embedded note selects a word there (\"${view.engine.selectedText}\")")
+            check(view.handles == MarkdownView.Handles.NONE, "without handles (${view.handles})")
+            view.contextAction(android.R.id.copy)
+            check(cm.primaryClip?.getItemAt(0)?.text == "hello", "the menu's Copy copies it (${cm.primaryClip?.getItemAt(0)?.text})")
+            view.resolveEmbed = null
+            view.editable = true
         }
     }
 

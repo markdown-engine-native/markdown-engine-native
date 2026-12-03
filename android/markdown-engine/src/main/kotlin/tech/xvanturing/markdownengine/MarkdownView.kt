@@ -896,6 +896,10 @@ open class MarkdownView internal constructor(
         if (engine.selection[1] > 0) {
             showHandles(Handles.SELECTION)
             startSelectionMenu()
+        } else if (engine.asideSelection != null) {
+            // A word in an embedded note or an HTML block: copied from the menu (no handles there).
+            showHandles(Handles.NONE)
+            startSelectionMenu()
         } else if (editable) {
             // No word there (an empty line): the caret, and a menu to paste.
             showHandles(Handles.CARET)
@@ -918,9 +922,10 @@ open class MarkdownView internal constructor(
         actionMode = startActionMode(object : ActionMode.Callback2() {
             override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
                 val selected = engine.selection[1] > 0
+                val aside = !selected && engine.asideSelection != null
                 val clip = context.getSystemService(ClipboardManager::class.java)
                 if (editable && selected) menu.add(0, android.R.id.cut, 0, android.R.string.cut)
-                if (selected) menu.add(0, android.R.id.copy, 1, android.R.string.copy)
+                if (selected || aside) menu.add(0, android.R.id.copy, 1, android.R.string.copy)
                 if (editable && clip?.hasPrimaryClip() == true) {
                     menu.add(0, android.R.id.paste, 2, android.R.string.paste)
                     // Formatted text (a web page): also as plain text.
@@ -946,7 +951,7 @@ open class MarkdownView internal constructor(
 
             override fun onGetContentRect(mode: ActionMode, view: View, outRect: Rect) {
                 val s = engine.selection
-                val r = (if (s[1] > 0) engine.firstRect(s[0], s[1]) else engine.caretRect) ?: return
+                val r = (if (s[1] > 0) engine.firstRect(s[0], s[1]) else engine.asideSelection ?: engine.caretRect) ?: return
                 outRect.set(
                     (r.left * density).toInt() + paddingLeft, ((r.top - scrollTop) * density).toInt() + paddingTop,
                     (r.right * density).toInt() + paddingLeft, ((r.bottom - scrollTop) * density).toInt() + paddingTop,

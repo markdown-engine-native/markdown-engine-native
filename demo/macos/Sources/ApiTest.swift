@@ -29,6 +29,7 @@ enum ApiTest {
         wideTables()
         tabIndentedLists()
         pictures()
+        backgroundPattern()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -243,11 +244,27 @@ enum ApiTest {
         _ = window(embedding)
         var opened: MDEngine.Link?
         embedding.onLinkClick = { opened = $0; return true }
-        if let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: embedding.convert(NSPoint(x: 40, y: full - 30), to: nil), modifierFlags: [],
-                                       timestamp: 0, windowNumber: embedding.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
-            embedding.mouseDown(with: ev)
+        func press(_ view: NSView, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1, drag: Bool = false) {
+            if let ev = NSEvent.mouseEvent(with: drag ? .leftMouseDragged : .leftMouseDown, location: view.convert(NSPoint(x: x, y: y), to: nil), modifierFlags: [],
+                                           timestamp: 0, windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1) {
+                if drag { view.mouseDragged(with: ev) } else { view.mouseDown(with: ev) }
+            }
         }
-        check(opened?.kind == .wiki && opened?.target == "读书#第二章", "a click on an embed opens its note (\(String(describing: opened)))")
+        // The box's title opens the note (its text is for selecting).
+        for y in stride(from: 0.0, to: full, by: 3) where opened == nil {
+            press(embedding, 40, y)
+        }
+        check(opened?.kind == .wiki && opened?.target == "读书#第二章", "a click on an embed's title opens its note (\(String(describing: opened)))")
+        // Its text can be selected: a double click selects a word, a drag extends it; Copy is on.
+        opened = nil
+        press(embedding, 60, full - 60, clicks: 2)
+        let word = embedding.selectedText
+        check(!word.isEmpty && "第二章的内容很长，很长很长".contains(word.prefix(2)) && opened == nil, "a double click in an embedded note selects a word there (\"\(word)\")")
+        press(embedding, 60, full - 85, clicks: 1)
+        press(embedding, 300, full - 60, drag: true)
+        let dragged = embedding.selectedText
+        check(dragged.count > 4 && dragged.allSatisfy { "很长，".contains($0) }, "a drag selects its text (\"\(dragged.prefix(12))…\")")
+        check(embedding.engine.hasSelection && embedding.validateMenuItem(NSMenuItem(title: "", action: #selector(NSText.copy(_:)), keyEquivalent: "")), "Copy is on for it")
         check(MDEngine.markdown(fromHTML: "<div style=\"white-space: pre\">let a = 1</div>") == nil, "a code editor's copy pastes as plain text")
         // cjkLatinSpacing: the display gets wider (more lines at the same width); the text stays as written.
         let spaced = MarkdownStaticView()
@@ -398,6 +415,54 @@ enum ApiTest {
                 v.cacheDisplay(in: v.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
             }
+        }
+    }
+
+    /// onDrawBackground: called with the rectangle drawn, under the text.
+    private static func backgroundPattern() {
+        for kind in 0..<2 {
+            let v: NSView
+            var calls: [CGRect] = []
+            let fill: (CGContext, CGRect) -> Void = { ctx, r in
+                calls.append(r)
+                ctx.setFillColor(CGColor(red: 0, green: 1, blue: 0, alpha: 1))
+                ctx.fill(r)
+            }
+            if kind == 0 {
+                let e = MarkdownEditorView(engine: MDEngine(dark: false, baseSize: 15))
+                e.setText("# 标题\n\n正文")
+                e.onDrawBackground = fill
+                v = e
+            } else {
+                let s = MarkdownStaticView()
+                s.markdown = "# 标题\n\n正文"
+                s.onDrawBackground = fill
+                v = s
+            }
+            v.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
+            // The editor lays out in a scroll view (its width is the clip view's).
+            let host: NSView
+            if let e = v as? MarkdownEditorView {
+                let sv = NSScrollView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+                sv.documentView = e
+                host = sv
+            } else {
+                host = v
+            }
+            let w = window(host)
+            (v as? MarkdownEditorView)?.refresh()
+            defer { w.contentView = nil }
+            guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { continue }
+            v.cacheDisplay(in: v.bounds, to: rep)
+            // A corner far from the text shows the pattern; the text is drawn over it.
+            let corner = rep.colorAt(x: rep.pixelsWide - 4, y: rep.pixelsHigh - 4)
+            var dark = 0
+            for x in stride(from: 0, to: rep.pixelsWide, by: 2) {
+                for y in stride(from: 0, to: rep.pixelsHigh / 3, by: 2) where (rep.colorAt(x: x, y: y)?.greenComponent ?? 1) < 0.5 { dark += 1 }
+            }
+            let name = kind == 0 ? "MarkdownEditorView" : "MarkdownStaticView"
+            check(!calls.isEmpty && (corner?.greenComponent ?? 0) > 0.8 && (corner?.redComponent ?? 1) < 0.6 && (corner?.blueComponent ?? 1) < 0.6 && dark > 20,
+                  "\(name).onDrawBackground draws under the text (\(calls.count) calls, corner \(String(describing: corner)), \(dark) text pixels)")
         }
     }
 

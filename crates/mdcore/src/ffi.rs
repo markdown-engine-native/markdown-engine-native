@@ -722,6 +722,37 @@ pub unsafe extern "C" fn md_selected_shown_text(e: *mut Engine, out_len: *mut us
     })
 }
 
+/// Whether text in an embedded note or an HTML block is selected (aside.rs): `md_selected_text`
+/// gives it, the caret is hidden; `out` gets its first rectangle (for a menu).
+///
+/// # Safety
+/// `e` valid; `out` writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_aside_selection(e: *mut Engine, out: *mut MdRect) -> bool {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        match e.aside_rect() {
+            Some((x, y, w, h)) => {
+                if !out.is_null() {
+                    unsafe { *out = MdRect { x, y, w, h } };
+                }
+                true
+            }
+            None => false,
+        }
+    })
+}
+
+/// Whether the last press went into an embedded note's or an HTML block's text (an aside selection is
+/// being made, maybe still empty): a view does not scroll to the caret for it.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_aside_active(e: *const Engine) -> bool {
+    guard(move || unsafe { &*e }.aside_active())
+}
+
 /// Whether the selection starts in a code block, formula block, the properties, HTML source or a
 /// table cell: paste plain text there (not HTML converted to Markdown).
 ///

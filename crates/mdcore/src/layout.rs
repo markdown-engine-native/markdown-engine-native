@@ -132,6 +132,8 @@ pub struct LaidBlock {
     pub scrolls: Vec<HScroll>,
     /// Links in embedded notes and HTML blocks (text that is not the document's own).
     pub links: Vec<crate::links::HotLink>,
+    /// That text itself, laid out (it can be selected: aside.rs).
+    pub foreign: Vec<crate::aside::Foreign>,
 }
 
 /// A table wider than the text column: drawn clipped to the column, scrolled sideways by
@@ -304,6 +306,7 @@ struct Lx {
     embeds: Vec<crate::embed::EmbedBox>,
     scrolls: Vec<HScroll>,
     links: Vec<crate::links::HotLink>,
+    foreign: Vec<crate::aside::Foreign>,
     base: usize,
     rv: Reveal,
     /// Laying out the document's own text (not an embedded note or HTML turned into Markdown):
@@ -322,6 +325,7 @@ impl Lx {
             embeds: Vec::new(),
             scrolls: Vec::new(),
             links: Vec::new(),
+            foreign: Vec::new(),
             base,
             rv,
             own: false,
@@ -592,6 +596,8 @@ impl Engine {
             f.pieces = p;
         }
         self.aligned = self.aligned_spans();
+        // Offsets in an embedded note do not survive a change of the document.
+        self.ed.aside = None;
         self.stats.chars = self.text.chars().count() as u32;
         self.stats.parse_ms = ms(t0);
         self.stats.blocks = self.doc.blocks.len() as u32;
@@ -792,6 +798,7 @@ impl Engine {
                             embed_boxes: lx.embeds,
                             scrolls: lx.scrolls,
                             links: lx.links,
+                            foreign: lx.foreign,
                         });
                         self.block_cache.insert(key, lb.clone());
                         lb
@@ -901,11 +908,15 @@ impl Engine {
         }
         // The selection is drawn in read-only views too (selecting to copy).
         let (lo, hi) = self.ed.range();
+        let color = with_alpha(self.theme.accent, if self.theme.dark { 0x55 } else { 0x40 });
         if lo < hi {
-            let color = with_alpha(self.theme.accent, if self.theme.dark { 0x55 } else { 0x40 });
             for r in self.range_rects(lo, hi, y0, y1) {
                 self.paint_buf.push(&Item::Rect { x: r.0, y: r.1, w: r.2, h: r.3, color, radius: 0.0 }, 0.0, 0.0);
             }
+        }
+        // A selection in an embedded note or an HTML block (aside.rs).
+        for r in self.aside_rects(y0, y1) {
+            self.paint_buf.push(&Item::Rect { x: r.0, y: r.1, w: r.2, h: r.3, color, radius: 0.0 }, 0.0, 0.0);
         }
         if self.editable {
             if let Some(m) = self.ed.marked.clone() {
@@ -1257,6 +1268,9 @@ impl Engine {
             lx.links.extend(sub.links);
             lx.items.extend(sub.items);
             lx.paras.extend(sub.paras);
+            // The note's text can be selected (aside.rs).
+            lx.foreign.push(crate::aside::Foreign { text: part.as_str().into(), places: sub.places, x: inner_x, y: y + h, w: inner_w, h: ch });
+            lx.foreign.extend(sub.foreign);
             h += ch;
         }
         h += pad_y;
@@ -1317,6 +1331,8 @@ impl Engine {
         let h = h.max(base);
         self.hot_links(&md, &doc, &sub.places, lx);
         lx.links.extend(sub.links);
+        lx.foreign.push(crate::aside::Foreign { text: md.as_str().into(), places: std::mem::take(&mut sub.places), x, y, w, h });
+        lx.foreign.extend(std::mem::take(&mut sub.foreign));
         lx.items.extend(sub.items);
         lx.paras.extend(sub.paras);
         let at = lx.rel(&(b.range.start..b.range.start));
@@ -2261,7 +2277,7 @@ impl Engine {
     // -----------------------------------------------------------------------
 
     /// Runs `f` on a placed paragraph's layout, broken at the width it was placed with.
-    fn with_layout<T>(&mut self, place: &ParaPlace, f: impl FnOnce(&Layout<Paint>) -> T) -> Option<T> {
+    pub(crate) fn with_layout<T>(&mut self, place: &ParaPlace, f: impl FnOnce(&Layout<Paint>) -> T) -> Option<T> {
         let e = self.para_cache.get_mut(&place.key)?;
         break_entry(e, place.w, place.align);
         Some(f(&e.layout))
@@ -2787,6 +2803,7 @@ fn shift_tables(lb: &LaidBlock, offs: &[f32]) -> LaidBlock {
         embed_boxes: lb.embed_boxes.clone(),
         scrolls: lb.scrolls.iter().zip(offs).map(|(s, o)| HScroll { offset: *o, ..s.clone() }).collect(),
         links: lb.links.clone(),
+        foreign: lb.foreign.clone(),
     }
 }
 
@@ -2821,6 +2838,7 @@ fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f
         embed_boxes: Vec::new(),
         scrolls: Vec::new(),
         links: Vec::new(),
+        foreign: Vec::new(),
     }
 }
 

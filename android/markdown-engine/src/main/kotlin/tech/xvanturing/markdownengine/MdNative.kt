@@ -94,4 +94,5 @@ internal object MdNative {
     @JvmStatic external fun caretInCode(h: Long): Boolean
     @JvmStatic external fun imageAt(h: Long, x: Float, y: Float): FloatArray?
     @JvmStatic external fun imageUrl(h: Long, id: Int): ByteArray?
+    @JvmStatic external fun asideSelection(h: Long): FloatArray?
 }

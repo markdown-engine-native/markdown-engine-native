@@ -8,8 +8,9 @@
 //!
 //! With `#heading` only that heading's section is shown (`#^id`: the block marked `^id`); the host
 //! may hand the whole note. Embeds inside an embedded note stay links: a note that embeds itself
-//! would never end. A ⌘-click on the box opens the note (a wiki link to the host); on a link in
-//! the note, that link (layout.rs keeps where the note's links are drawn: `LaidBlock::links`).
+//! would never end. A ⌘-click on the box's title opens the note (a wiki link to the host); on a
+//! link in the note, that link (layout.rs keeps where the note's links are drawn:
+//! `LaidBlock::links`); elsewhere in the note's text a press selects text there (aside.rs).
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -164,6 +165,10 @@ impl Engine {
         let i = self.placed.partition_point(|p| p.y + p.block.height < y);
         let p = self.placed.get(i)?;
         let (bx, by) = (x - self.content_x, y - p.y);
+        // The note's text is for selecting (aside.rs); the rest of the box (its title) opens it.
+        if p.block.foreign.iter().any(|f| bx >= f.x && bx <= f.x + f.w && by >= f.y && by <= f.y + f.h) {
+            return None;
+        }
         p.block
             .embed_boxes
             .iter()
@@ -239,9 +244,9 @@ mod tests {
         e.embeds.set(id, Some(NOTE));
         let after = e.layout(600.0);
         assert!(after > before + 30.0, "the section is laid out: {before} → {after}");
-        // ⌘-click on the box: the note as a wiki link.
+        // ⌘-click on the box's title: the note as a wiki link.
         let p = &e.placed[2];
-        let (x, y) = (e.content_x + 20.0, p.y + p.block.height / 2.0);
+        let (x, y) = (e.content_x + 20.0, p.y + 12.0);
         assert_eq!(e.embed_at(x, y).map(|(t, _)| t), Some("读书#第二章".to_string()));
         assert_eq!(e.link_at(x, y).map(|h| (h.kind, h.target)), Some((crate::links::LinkKind::Wiki, "读书#第二章".to_string())));
         // A missing note: the box keeps only its title.

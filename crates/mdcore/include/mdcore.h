@@ -156,6 +156,12 @@ const uint8_t *md_selected_text(const MdEngine *e, size_t *out_len);
 // The selection as shown (markers and link addresses left out): what "use the selection for find"
 // searches for. Valid until the next call that returns a string.
 const uint8_t *md_selected_shown_text(MdEngine *e, size_t *out_len);
+// Text in an embedded note or an HTML block is selected (by a press there): md_selected_text gives
+// it and the caret is hidden; `out` (may be NULL) gets its first rectangle, for a menu.
+bool md_aside_selection(MdEngine *e, MdRect *out);
+// The last press went into such text (an aside selection is being made, maybe still empty): a view
+// does not scroll to the caret for it.
+bool md_aside_active(const MdEngine *e);
 // The selection starts in a code block, formula block, the properties, HTML source or a table cell:
 // paste plain text there.
 bool md_caret_in_code(const MdEngine *e);

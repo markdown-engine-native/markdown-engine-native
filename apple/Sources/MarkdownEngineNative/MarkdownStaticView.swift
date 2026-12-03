@@ -18,6 +18,11 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     /// A picture was clicked: return true when handled; otherwise it opens in the built-in viewer
     /// (`MDImageViewer`).
     public var onImageClick: ((MDImageClick) -> Bool)?
+    /// Draws under the text (over the page colour when `drawsBackground` is on): as
+    /// `MarkdownEditorView.onDrawBackground`.
+    public var onDrawBackground: ((CGContext, CGRect) -> Void)? {
+        didSet { needsDisplay = true }
+    }
     public var customBlocks: MDCustomBlocks?
     public var resolveWiki: ((String) -> MDWikiInfo)?
     /// `![[note]]` alone on its line: the note's Markdown, or nil when there is no such note.
@@ -203,6 +208,11 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
             ctx.setFillColor(MDPainter.color(engine.background))
             ctx.fill(dirtyRect)
         }
+        if let onDrawBackground {
+            ctx.saveGState()
+            onDrawBackground(ctx, dirtyRect)
+            ctx.restoreGState()
+        }
         let list = engine.paint(y0: dirtyRect.minY, y1: dirtyRect.maxY)
         MDPainter.draw(list, in: ctx, fonts: fonts, images: images)
         // Snapshots follow the engine's light / dark theme (a bubble pinned light in dark mode stays light).
@@ -306,7 +316,7 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         menu.autoenablesItems = false
         let copyItem = NSMenuItem(title: MDL("Copy"), action: #selector(copy(_:)), keyEquivalent: "")
         copyItem.target = self
-        copyItem.isEnabled = engine.selectedRange.length > 0
+        copyItem.isEnabled = engine.hasSelection
         menu.addItem(copyItem)
         let all = NSMenuItem(title: MDL("Select All"), action: #selector(selectAll(_:)), keyEquivalent: "")
         all.target = self
@@ -326,6 +336,6 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     }
 
     public func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        item.action == #selector(copy(_:)) ? engine.selectedRange.length > 0 : true
+        item.action == #selector(copy(_:)) ? engine.hasSelection : true
     }
 }

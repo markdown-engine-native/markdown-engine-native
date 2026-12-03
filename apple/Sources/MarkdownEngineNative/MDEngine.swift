@@ -609,6 +609,14 @@ public final class MDEngine {
         return s.withUTF8 { md_custom_replace_source(raw, id, $0.baseAddress, $0.count) }
     }
 
+    /// Something is selected: in the document, or text in an embedded note or an HTML block (an
+    /// aside selection: `selectedText` gives it, the caret is hidden meanwhile).
+    public var hasSelection: Bool { selectedRange.length > 0 || md_aside_selection(raw, nil) }
+
+    /// The last press went into an embedded note's or an HTML block's text (an aside selection is
+    /// being made, maybe still empty).
+    public var asideActive: Bool { md_aside_active(raw) }
+
     /// The picture under `point` (drawn, not a placeholder): its id and rectangle, or nil.
     public func image(at point: CGPoint) -> (id: UInt32, rect: CGRect)? {
         var r = MdRect()

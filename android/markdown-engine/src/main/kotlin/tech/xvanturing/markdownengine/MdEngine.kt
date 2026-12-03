@@ -222,6 +222,12 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** Adds a property and puts the caret there (as the add button does). */
     fun addProperty(): Boolean = MdNative.propertiesAdd(h())
 
+    /**
+     * Text in an embedded note or an HTML block is selected (by a press there): [selectedText]
+     * gives it, the caret is hidden. Its first rectangle (points), or null when there is none.
+     */
+    val asideSelection: RectF? get() = MdNative.asideSelection(h())?.let { RectF(it[0], it[1], it[0] + it[2], it[1] + it[3]) }
+
     /** The source of image [id] as written, or null. */
     fun imageSource(id: Int): String? = MdNative.imageUrl(h(), id)?.let { String(it) }
 

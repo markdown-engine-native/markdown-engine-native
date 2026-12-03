@@ -86,6 +86,13 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// A picture was ⌘-clicked (clicked when read-only): return true when handled; otherwise it
     /// opens in the built-in viewer (`MDImageViewer`).
     public var onImageClick: ((MDImageClick) -> Bool)?
+    /// Draws under the text, over the page colour (a paper texture, squares, dots): gets the
+    /// context and the rectangle being drawn, in the view's coordinates (flipped, the document's
+    /// top-left at the origin), so the pattern scrolls with the text. Code blocks, tables and
+    /// quotes keep their own colours over it.
+    public var onDrawBackground: ((CGContext, CGRect) -> Void)? {
+        didSet { needsDisplay = true }
+    }
     /// Measures and shows custom blocks (registered fence languages).
     public var customBlocks: MDCustomBlocks? {
         didSet { wireCustomBlocks() }
@@ -430,6 +437,11 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         let t0 = CACurrentMediaTime()
         ctx.setFillColor(MDPainter.color(engine.background))
         ctx.fill(dirtyRect)
+        if let onDrawBackground {
+            ctx.saveGState()
+            onDrawBackground(ctx, dirtyRect)
+            ctx.restoreGState()
+        }
         let list = engine.paint(y0: dirtyRect.minY, y1: dirtyRect.maxY)
         MDPainter.draw(list, in: ctx, fonts: fonts, images: images)
         drawMisspellings(in: ctx, dirty: dirtyRect)
@@ -730,7 +742,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     // MARK: Services (also the Writing Tools panel)
 
     public override func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?) -> Any? {
-        let hasSelection = engine.selectedRange.length > 0
+        let hasSelection = engine.hasSelection
         let sendOK = sendType == nil || (sendType == .string && hasSelection)
         let returnOK = returnType == nil || returnType == .string
         if sendOK, returnOK, sendType != nil || returnType != nil {
@@ -800,7 +812,8 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         let sel = engine.selectedRange
         engine.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
         // A press on a wide table's scroll bar leaves the caret where it is (maybe off screen).
-        engineDidChange(scroll: engine.selectedRange != sel)
+        // (Selecting in an embedded note leaves the view where it is.)
+        engineDidChange(scroll: engine.selectedRange != sel && !engine.asideActive)
         if engine.propertiesCollapsed != collapsed {
             onPropertiesCollapsedChange?(engine.propertiesCollapsed)
         }
@@ -904,7 +917,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             add(MDL("Unfold All Headings"), #selector(unfoldAllHeadings(_:)), enabled: !engine.folds.isEmpty)
         }
         if !engine.isEditable {
-            add(MDL("Copy"), #selector(copy(_:)), enabled: engine.selectedRange.length > 0)
+            add(MDL("Copy"), #selector(copy(_:)), enabled: engine.hasSelection)
             add(MDL("Select All"), #selector(selectAll(_:)))
             addFoldItems()
             return menuCustomizer.map { $0(menu, context) } ?? menu
@@ -1077,7 +1090,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         switch item.action {
         case #selector(undo(_:)): return engine.isEditable && engine.canUndo
         case #selector(redo(_:)): return engine.isEditable && engine.canRedo
-        case #selector(copy(_:)): return engine.selectedRange.length > 0
+        case #selector(copy(_:)): return engine.hasSelection
         case #selector(cut(_:)): return engine.isEditable && engine.selectedRange.length > 0
         case #selector(paste(_:)): return engine.isEditable && NSPasteboard.general.string(forType: .string) != nil
         default: return true

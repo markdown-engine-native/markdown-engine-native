@@ -5,6 +5,7 @@
 
 pub mod access;
 pub mod aligned;
+pub mod aside;
 pub mod custom;
 pub mod details;
 pub mod edit;

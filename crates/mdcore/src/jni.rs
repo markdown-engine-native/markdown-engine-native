@@ -792,3 +792,13 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_image
     }
     unsafe { returned(env, p, n) }
 }
+
+/// Text in an embedded note or an HTML block is selected: its first rectangle [x, y, w, h], or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_asideSelection(env: *mut JNIEnv, _: jclass, h: jlong) -> jfloatArray {
+    let mut r = MdRect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    if !unsafe { md_aside_selection(e(h), &mut r) } {
+        return ptr::null_mut();
+    }
+    unsafe { floats_out(env, &[r.x, r.y, r.w, r.h]) }
+}

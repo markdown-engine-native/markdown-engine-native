@@ -176,6 +176,8 @@ pub struct EditState {
     /// Dragging a wide table's scroll bar: the table's start, the pointer x and the offset at the
     /// press, and offset points per pointer point.
     pub(crate) bar_drag: Option<(usize, f32, f32, f32)>,
+    /// A selection in an embedded note or an HTML block (aside.rs).
+    pub(crate) aside: Option<crate::aside::Aside>,
 }
 
 impl EditState {
@@ -379,6 +381,7 @@ impl Engine {
 
     pub fn set_selection(&mut self, anchor: usize, focus: usize) {
         self.ed.open_line = None;
+        self.ed.aside = None;
         self.ed.anchor = self.snap(anchor.min(self.text.len()), 0);
         self.ed.focus = self.snap(focus.min(self.text.len()), 0);
         self.ed.preferred_x = None;
@@ -405,6 +408,9 @@ impl Engine {
     }
 
     pub fn selected_text(&self) -> &str {
+        if let Some(t) = self.aside_text() {
+            return t;
+        }
         let (lo, hi) = self.ed.range();
         &self.text[lo..hi]
     }
@@ -412,12 +418,19 @@ impl Engine {
     /// The selection as shown (markers and link addresses left out), for "use the selection for
     /// find"; the source itself when none of it is shown.
     pub fn selected_shown_text(&self) -> String {
+        if let Some(t) = self.aside_text() {
+            return t.to_string();
+        }
         let (lo, hi) = self.ed.range();
         let s = crate::findtext::shown_between(self, lo, hi);
         if s.is_empty() { self.text[lo..hi].to_string() } else { s }
     }
 
     pub fn caret(&mut self) -> Option<(f32, f32, f32, f32)> {
+        // Hidden while text in an embedded note is selected.
+        if self.has_aside_selection() {
+            return None;
+        }
         self.caret_rect(self.caret_pos(), self.ed.affinity)
     }
 
@@ -518,6 +531,7 @@ impl Engine {
     // -----------------------------------------------------------------------
 
     pub fn command(&mut self, code: u32) {
+        self.ed.aside = None;
         let open = self.ed.open_line;
         let extend = code & cmd::EXTEND != 0;
         match code & 0xFF {
@@ -1462,6 +1476,11 @@ impl Engine {
             }
             return;
         }
+        // Text in an embedded note or an HTML block: selected there (aside.rs).
+        if self.aside_press(x, y, clicks, shift) {
+            self.relayout();
+            return;
+        }
         let (p, affinity, checkbox) = self.hit(x, y);
         if let Some(bx) = checkbox {
             if clicks == 1 && !shift && self.editable {
@@ -1501,7 +1520,7 @@ impl Engine {
     }
 
     pub fn mouse_drag(&mut self, x: f32, y: f32) {
-        if self.bar_drag(x) {
+        if self.bar_drag(x) || self.aside_drag(x, y) {
             return;
         }
         let (p, affinity, _) = self.hit(x, y);
@@ -1592,6 +1611,7 @@ impl Engine {
     /// Inserts typed or committed text. `repl` (UTF-16 start, length) overrides the target.
     pub fn insert_text(&mut self, s: &str, repl: Option<(usize, usize)>) {
         self.ed.open_line = None;
+        self.ed.aside = None;
         if !self.editable {
             return;
         }
