@@ -79,6 +79,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 
 点图片（只读时单击，编辑时 ⌘ 点击）交给 `onImageClick`（`MDImageClick`：图片编号、写的地址、在视图里的位置），返回 false 或不设时用 `MDImageViewer` 打开 `images.viewerImage(_:)` 的原图。`engine.image(at:)`（C 接口 `md_image_at`）给出某点上的图片。
 嵌入的笔记和整段 HTML 里的文字可以选中复制：在里面按下拖动、双击（一个词）、三击（一段），选的是那段文字（「旁选区」，引擎 aside.rs），`selectedText` 给出选中的 Markdown，选中时不画光标，「拷贝」可用（`engine.hasSelection`）；在别处按下、打字或文档一变就取消。不能从正文一直选进框里。C 接口：`md_aside_selection`（有没有、第一块的位置）、`md_aside_active`（这次按下在框里，视图不要滚到光标）。嵌入框里点笔记名打开那篇笔记，点内容是选字。
+编辑视图支持滚动视图的 `contentInsets`（正文滚到透明工具栏底下：关掉 `automaticallyAdjustsContentInsets`，`contentInsets.top` 设成工具栏高度）：打开文档、`scrollTo(position:)`、选中和光标跟随、翻页、拖选到顶部都按扣掉内边距后露出来的部分算，短笔记不会多出一段可滚的距离。
 `onDrawBackground`（两个视图都有）：在页面底色之上、文字之下画背景图案（纸纹、方格、点阵），传入当时的 context 和要画的矩形，坐标是视图自己的（翻转的，原点在文档左上角），图案跟着文字滚；代码块、表格、引用框自己的底色照样盖在上面。
 嵌入的笔记（`![[笔记]]`）和整段 HTML 里的链接也会交给 `onLinkClick`（`engine.link(at:)` 先查这些链接，再查嵌入框本身）；嵌入笔记里的相对链接是相对那篇笔记的，宿主自己换算。
 `<details>`：默认收起（写了 `open` 的展开），点摘要行前的三角（只读时整行）展开 / 收起，状态不归宿主管，每次打开文档都从原文开始；收起的内容光标会跳过，查找、撤销把选区移进去时自动展开。

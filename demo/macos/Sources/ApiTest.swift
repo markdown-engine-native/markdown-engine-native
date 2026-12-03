@@ -30,6 +30,7 @@ enum ApiTest {
         tabIndentedLists()
         pictures()
         backgroundPattern()
+        contentInsets()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -416,6 +417,50 @@ enum ApiTest {
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
             }
         }
+    }
+
+    /// A scroll view with a top inset (the text scrolls under a toolbar): nothing ends up under it.
+    private static func contentInsets() {
+        let top: CGFloat = 52
+        let sv = NSScrollView(frame: NSRect(x: 0, y: 0, width: 500, height: 400))
+        sv.automaticallyAdjustsContentInsets = false
+        sv.contentInsets = NSEdgeInsets(top: top, left: 0, bottom: 0, right: 0)
+        let view = MarkdownEditorView(engine: MDEngine(dark: false, baseSize: 15))
+        sv.documentView = view
+        let w = window(sv)
+        defer { w.contentView = nil }
+        let paras = (1...40).map { "## 第 \($0) 节\n\n" + String(repeating: "正文内容，", count: 30) }.joined(separator: "\n\n")
+        view.setText(paras)
+        let clip = sv.contentView
+        let seenTop = { clip.bounds.minY + top }
+        let seenBottom = { clip.bounds.maxY }
+        check(abs(clip.bounds.minY + top) < 0.5, "opened at the top: the first line below the toolbar (clip y \(clip.bounds.minY))")
+        // To a heading: just below the toolbar.
+        let ns = paras as NSString
+        let h30 = ns.range(of: "## 第 30 节").location
+        view.scrollTo(position: h30)
+        let y30 = view.engine.y(of: h30)
+        check(y30 >= seenTop() - 0.5 && y30 <= seenTop() + 40, "scrollTo(position:) puts the heading below the toolbar (heading \(y30), seen from \(seenTop()))")
+        // The caret followed into view: not under the toolbar.
+        let h5 = ns.range(of: "## 第 5 节").location
+        view.select(NSRange(location: h5 + 3, length: 0))
+        if let r = view.engine.caretRect {
+            check(r.minY >= seenTop() - 0.5 && r.maxY <= seenBottom() + 0.5, "a selection scrolled to is below the toolbar (caret \(r.minY)…\(r.maxY), seen \(seenTop())…\(seenBottom()))")
+        }
+        // A page: what is seen, the toolbar excluded.
+        let before = clip.bounds.minY
+        view.doCommand(by: #selector(NSResponder.scrollPageDown(_:)))
+        let moved = clip.bounds.minY - before
+        let seen = clip.bounds.height - top
+        check(abs(moved - seen * 0.9) < 1, "a page down moves 90% of what is seen (\(moved) of \(seen))")
+        // A short note fits: it does not scroll.
+        view.setText("短的一段")
+        check(abs(view.frame.height - (clip.bounds.height - top)) < 0.5 && abs(clip.bounds.minY + top) < 0.5, "a short note does not scroll under the toolbar (height \(view.frame.height) in \(clip.bounds.height), clip y \(clip.bounds.minY))")
+        // From further down, to the very top: the first line below the toolbar, not under it.
+        view.setText(paras)
+        view.scrollTo(position: ns.range(of: "## 第 20 节").location)
+        view.scrollTo(position: 0)
+        check(abs(clip.bounds.minY + top) < 0.5, "scrollTo(position: 0) goes back to the top (clip y \(clip.bounds.minY))")
     }
 
     /// onDrawBackground: called with the rectangle drawn, under the text.

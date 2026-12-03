@@ -278,7 +278,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         lastSelection = engine.selectedRange
         misspelled = []
         relayout(force: true)
-        scroll(.zero)
+        scrollClip(toY: -insets.top)
     }
 
     /// The selection: `selectedRange()` (an `NSTextInputClient` method) and its text.
@@ -289,7 +289,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         engine.selectedRange = range
         engineDidChange(scroll: scrollToVisible)
         if scrollToVisible, let r = engine.firstRect(range) {
-            self.scrollToVisible(r.insetBy(dx: -8, dy: -40))
+            reveal(r.insetBy(dx: -8, dy: -40))
         }
     }
 
@@ -316,10 +316,39 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         if engine.unfold(at: position) {
             engineDidChange(scroll: false)
         }
+        // Under the scroll view's top inset (a toolbar the text scrolls under) it would be hidden;
+        // the first line goes all the way to the top.
+        let y = engine.y(of: position) - 16
+        scrollClip(toY: y <= engine.y(of: 0) ? -insets.top : y - insets.top)
+    }
+
+    // MARK: Scrolling (with the scroll view's content insets)
+
+    /// The scroll view's content insets: a toolbar or title bar the text scrolls under.
+    private var insets: NSEdgeInsets { enclosingScrollView?.contentInsets ?? NSEdgeInsetsZero }
+
+    /// The height the text is seen in: the clip view less the insets.
+    private func shownHeight(_ clip: NSClipView) -> CGFloat { max(0, clip.bounds.height - insets.top - insets.bottom) }
+
+    /// Scrolls so that document y is the clip view's top (under the top inset), kept in range.
+    private func scrollClip(toY y: CGFloat) {
+        guard let sv = enclosingScrollView else { return }
+        let clip = sv.contentView
+        let i = insets
+        let top = max(-i.top, min(y, frame.height - clip.bounds.height + i.bottom))
+        clip.scroll(to: NSPoint(x: clip.bounds.minX, y: top))
+        sv.reflectScrolledClipView(clip)
+    }
+
+    /// Scrolls just enough that `r` is in the part not under the insets (as `scrollToVisible`).
+    private func reveal(_ r: NSRect) {
         guard let clip = enclosingScrollView?.contentView else { return }
-        let y = max(0, min(engine.y(of: position) - 16, frame.height - clip.bounds.height))
-        clip.scroll(to: NSPoint(x: 0, y: y))
-        enclosingScrollView?.reflectScrolledClipView(clip)
+        let (i, b) = (insets, clip.bounds)
+        if r.minY < b.minY + i.top {
+            scrollClip(toY: r.minY - i.top)
+        } else if r.maxY > b.maxY - i.bottom {
+            scrollClip(toY: min(r.minY - i.top, r.maxY - b.height + i.bottom))
+        }
     }
 
     /// Asks `resolveEmbed` again for every `![[note]]` (a note was edited, created or deleted).
@@ -351,7 +380,8 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             height = engine.layout(width: width)
         }
         customBlocks?.sync(in: self)
-        setFrameSize(NSSize(width: width, height: max(height, clip.bounds.height)))
+        // At least as tall as what is seen (insets excluded: a short note does not scroll).
+        setFrameSize(NSSize(width: width, height: max(height, shownHeight(clip))))
         needsDisplay = true
         scheduleSpellCheck()
         onLayout?()
@@ -366,12 +396,12 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             _ = engine.layout(width: clip.bounds.width)
         }
         customBlocks?.sync(in: self)
-        setFrameSize(NSSize(width: frame.width, height: max(engine.docHeight, clip.bounds.height)))
+        setFrameSize(NSSize(width: frame.width, height: max(engine.docHeight, shownHeight(clip))))
         needsDisplay = true
         caretOn = true
         restartBlink()
         if scroll, let r = engine.caretRect {
-            scrollToVisible(r.insetBy(dx: -8, dy: -24))
+            reveal(r.insetBy(dx: -8, dy: -24))
         }
         inputContext?.invalidateCharacterCoordinates()
         onLayout?()
@@ -670,17 +700,19 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             return
         }
         switch name {
-        case "scrollPageUp:", "pageUp:": scroll(by: -visibleRect.height * 0.9)
-        case "scrollPageDown:", "pageDown:": scroll(by: visibleRect.height * 0.9)
+        case "scrollPageUp:", "pageUp:": scroll(by: -pageHeight * 0.9)
+        case "scrollPageDown:", "pageDown:": scroll(by: pageHeight * 0.9)
         case "cancelOperation:", "noop:": break
         default: super.doCommand(by: selector)
         }
     }
 
+    /// What one page is: the height seen, insets excluded.
+    private var pageHeight: CGFloat { enclosingScrollView.map { shownHeight($0.contentView) } ?? visibleRect.height }
+
     private func scroll(by dy: CGFloat) {
-        var r = visibleRect
-        r.origin.y += dy
-        scrollToVisible(r)
+        guard let clip = enclosingScrollView?.contentView else { return }
+        scrollClip(toY: clip.bounds.minY + dy)
     }
 
     // MARK: NSTextInputClient
@@ -875,6 +907,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     public override func mouseDragged(with event: NSEvent) {
         autoscroll(with: event)
         let p = convert(event.locationInWindow, from: nil)
+        // Dragging up into the top inset (under a toolbar) scrolls up too.
+        if let clip = enclosingScrollView?.contentView, insets.top > 0, p.y < clip.bounds.minY + insets.top {
+            scrollClip(toY: clip.bounds.minY - min(24, clip.bounds.minY + insets.top - p.y))
+        }
         let sel = engine.selectedRange
         engine.mouseDragged(p)
         engineDidChange(scroll: engine.selectedRange != sel)
