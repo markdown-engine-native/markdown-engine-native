@@ -10,6 +10,7 @@ pub mod custom;
 pub mod details;
 pub mod edit;
 pub mod embed;
+pub mod fasthash;
 pub mod ffi;
 pub mod findtext;
 pub mod fold;

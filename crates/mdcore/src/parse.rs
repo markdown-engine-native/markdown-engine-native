@@ -4,8 +4,10 @@
 //! Every node carries absolute byte ranges into the source, including the markers, so the
 //! renderer can hide or reveal markers and map any on-screen position back to the source.
 //! Container prefixes (`> `, list indentation) are never part of a node: nested blocks are parsed
-//! from "line views" whose start is past the prefix. Still a spike: the whole document is parsed
-//! again after each edit (block-incremental parsing is the next step, see docs/RESEARCH.md §7).
+//! from "line views" whose start is past the prefix. An edit on one line of a paragraph (most of
+//! typing) parses only that paragraph again and moves the blocks after it (`reparse_edit`, checked
+//! against a whole parse in debug builds and by a random-edit test); any other edit parses the
+//! whole document.
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -212,6 +214,8 @@ pub struct Doc {
     pub note_order: Vec<String>,
     /// Changes with `note_order` (blocks with `[^…]` must lay out again).
     pub notes_sig: u64,
+    /// The labels defined (a paragraph parsed again alone reads `[x]` the same way).
+    pub(crate) refs: Refs,
 }
 
 impl Doc {
@@ -238,8 +242,8 @@ pub fn normalize_label(s: &str) -> String {
 
 /// Labels the document defines, found before parsing so that `[x]` and `[^x]` are read as
 /// references only when something defines them.
-#[derive(Default)]
-struct Refs {
+#[derive(Default, Clone)]
+pub(crate) struct Refs {
     links: HashSet<String>,
     notes: HashSet<String>,
 }
@@ -490,7 +494,7 @@ pub fn parse_document(text: &str) -> Doc {
         h.finish()
     };
     let _scope = RefsScope;
-    REFS.with(|r| *r.borrow_mut() = refs);
+    REFS.with(|r| *r.borrow_mut() = refs.clone());
     let mut unwrap = Vec::new();
     let blocks = parse_blocks(&lines, true, &mut unwrap);
     let mut stops = Vec::new();
@@ -511,7 +515,184 @@ pub fn parse_document(text: &str) -> Doc {
         note_order.hash(&mut h);
         h.finish()
     };
-    Doc { blocks, stops, unwrap, prefixes, suffixes, link_defs, notes, refs_sig, note_order, notes_sig }
+    Doc { blocks, stops, unwrap, prefixes, suffixes, link_defs, notes, refs_sig, note_order, notes_sig, refs }
+}
+
+/// After an edit — `removed` replaced by `inserted` at `at`, `text` being the new document — when
+/// it stays on one line of one top-level paragraph and leaves that line neither a definition
+/// (`[x]: …`, `[^x]: …`) nor a code fence: parses only that paragraph again and moves the blocks
+/// after it. When the paragraph is still one paragraph, the rest of the document reads as before
+/// (a paragraph's neighbours are separate whatever its words; definitions are found line by line).
+/// Returns the paragraph's index, or None when the document must be parsed whole (`doc` untouched).
+pub(crate) fn reparse_edit(doc: &mut Doc, text: &str, at: usize, removed: &str, inserted: &str) -> Option<usize> {
+    if removed.contains(['\n', '\r']) || inserted.contains(['\n', '\r']) {
+        return None;
+    }
+    let k = doc.blocks.partition_point(|b| b.range.end < at);
+    let old = doc.blocks.get(k)?;
+    let BlockKind::Paragraph(inl) = &old.kind else { return None };
+    let (start, old_end) = (old.range.start, old.range.end);
+    if at < start || at + removed.len() > old_end {
+        return None;
+    }
+    // The line edited: as it was, and as it is.
+    let line = inl.lines.iter().find(|l| l.start <= at && at + removed.len() <= l.end)?.clone();
+    let delta = inserted.len() as isize - removed.len() as isize;
+    let shift = |p: usize| (p as isize + delta) as usize;
+    let new_line = &text[line.start..shift(line.end)];
+    let mut old_line = String::with_capacity(line.len());
+    old_line.push_str(&new_line[..at - line.start]);
+    old_line.push_str(removed);
+    old_line.push_str(&new_line[at - line.start + inserted.len()..]);
+    let special = |l: &str| {
+        let (cols, bytes) = indent_of(l);
+        let t = &l[bytes..];
+        cols < 4 && (fence_open(t).is_some() || footnote_def(t).is_some() || link_def(t).is_some())
+    };
+    if special(&old_line) || special(new_line) {
+        return None;
+    }
+    // The paragraph alone, with the document's definitions.
+    let new_end = shift(old_end);
+    let lines: Vec<Line> = {
+        let mut out = Vec::new();
+        let mut s = start;
+        for part in text[start..new_end].split('\n') {
+            out.push(Line { start: s, text: part.strip_suffix('\r').unwrap_or(part) });
+            s += part.len() + 1;
+        }
+        out
+    };
+    let block = {
+        let _scope = RefsScope;
+        REFS.with(|r| *r.borrow_mut() = doc.refs.clone());
+        let mut unwrap = Vec::new();
+        let mut blocks = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_blocks(&lines, start == 0, &mut unwrap))).ok()?;
+        if blocks.len() != 1 || !unwrap.is_empty() || !matches!(blocks[0].kind, BlockKind::Paragraph(_)) || blocks[0].range != (start..new_end) {
+            return None;
+        }
+        blocks.pop()?
+    };
+    // In: the paragraph; the blocks after it and everything found in them move.
+    let notes_touched = text[start..new_end].contains("[^") || inl.nodes.iter().any(|n| matches!(n.kind, InlineKind::FootnoteRef { .. })) || removed.contains("[^");
+    let after = |r: &R| r.start > old_end;
+    let mv = |r: &mut R| {
+        if r.start > old_end {
+            *r = shift(r.start)..shift(r.end);
+        }
+    };
+    doc.blocks[k] = block;
+    for b in &mut doc.blocks[k + 1..] {
+        remap_block(b, &shift);
+    }
+    let mut stops: Vec<R> = doc.stops.iter().filter(|s| !(s.start >= start && s.end <= old_end && !after(s))).cloned().collect();
+    stops.iter_mut().for_each(mv);
+    block_stops(&doc.blocks[k], &mut stops);
+    stops.sort_by_key(|r| (r.start, r.end));
+    doc.stops = stops;
+    doc.unwrap.iter_mut().for_each(mv);
+    doc.prefixes.iter_mut().for_each(mv);
+    doc.suffixes.iter_mut().for_each(mv);
+    for (_, d) in &mut doc.link_defs {
+        mv(d);
+    }
+    for (_, r, c) in &mut doc.notes {
+        if r.start > old_end {
+            *r = shift(r.start)..shift(r.end);
+            *c = shift(*c);
+        }
+    }
+    if notes_touched {
+        doc.note_order = note_order(text, &doc.blocks);
+        let mut h = DefaultHasher::new();
+        doc.note_order.hash(&mut h);
+        doc.notes_sig = h.finish();
+    }
+    Some(k)
+}
+
+/// Whether two parses agree (an incremental one and a whole one: checked in debug builds and tests).
+#[cfg(any(test, debug_assertions))]
+pub(crate) fn same_doc(a: &Doc, b: &Doc) -> bool {
+    a.blocks == b.blocks
+        && a.stops == b.stops
+        && a.unwrap == b.unwrap
+        && a.prefixes == b.prefixes
+        && a.suffixes == b.suffixes
+        && a.link_defs == b.link_defs
+        && a.notes == b.notes
+        && a.refs_sig == b.refs_sig
+        && a.note_order == b.note_order
+        && a.notes_sig == b.notes_sig
+        && a.refs.links == b.refs.links
+        && a.refs.notes == b.refs.notes
+}
+
+/// Every position in `b` through `f` (the blocks after an edit move).
+fn remap_block(b: &mut Block, f: &impl Fn(usize) -> usize) {
+    let m = |r: &mut R| *r = f(r.start)..f(r.end);
+    let inl = |i: &mut Inlines| {
+        i.lines.iter_mut().for_each(m);
+        i.nodes.iter_mut().for_each(|n| remap(n, f));
+    };
+    m(&mut b.range);
+    match &mut b.kind {
+        BlockKind::Paragraph(i) => inl(i),
+        BlockKind::Heading { marker, content, .. } => {
+            m(marker);
+            inl(content);
+        }
+        BlockKind::Code { open, close, body, .. } => {
+            m(open);
+            if let Some(c) = close {
+                m(c);
+            }
+            body.iter_mut().for_each(m);
+        }
+        BlockKind::Math { lines, .. } | BlockKind::Html { lines, .. } | BlockKind::Comment { lines } | BlockKind::Blank { lines, .. } => lines.iter_mut().for_each(m),
+        BlockKind::Rule { line } => m(line),
+        BlockKind::FrontMatter { open, body, close } => {
+            m(open);
+            body.iter_mut().for_each(m);
+            m(close);
+        }
+        BlockKind::Quote { children } => children.iter_mut().for_each(|c| remap_block(c, f)),
+        BlockKind::Callout { header, title, line, children, .. } => {
+            m(header);
+            inl(title);
+            m(line);
+            children.iter_mut().for_each(|c| remap_block(c, f));
+        }
+        BlockKind::List { items, .. } => {
+            for it in items {
+                m(&mut it.range);
+                m(&mut it.marker);
+                if let Some((_, r)) = &mut it.task {
+                    m(r);
+                }
+                it.content_start = f(it.content_start);
+                it.children.iter_mut().for_each(|c| remap_block(c, f));
+            }
+        }
+        BlockKind::Table { rows, .. } => {
+            for row in rows {
+                m(&mut row.line);
+                for c in &mut row.cells {
+                    m(&mut c.content);
+                    inl(&mut c.inlines);
+                }
+            }
+        }
+        BlockKind::Footnote { label, marker, children } => {
+            m(label);
+            m(marker);
+            children.iter_mut().for_each(|c| remap_block(c, f));
+        }
+        BlockKind::LinkDef { label, dest } => {
+            m(label);
+            m(dest);
+        }
+    }
 }
 
 /// Footnote labels in the order they are first referred to.
@@ -599,7 +780,7 @@ pub fn plain_document(text: &str) -> Doc {
     for b in &blocks {
         block_stops(b, &mut stops);
     }
-    Doc { blocks, stops, unwrap: Vec::new(), prefixes: Vec::new(), suffixes: Vec::new(), link_defs: Vec::new(), notes: Vec::new(), refs_sig: 0, note_order: Vec::new(), notes_sig: 0 }
+    Doc { blocks, stops, unwrap: Vec::new(), prefixes: Vec::new(), suffixes: Vec::new(), link_defs: Vec::new(), notes: Vec::new(), refs_sig: 0, note_order: Vec::new(), notes_sig: 0, refs: Refs::default() }
 }
 
 pub fn block_stops(b: &Block, out: &mut Vec<R>) {
@@ -1956,6 +2137,57 @@ mod tests {
                 _ => "other",
             })
             .collect()
+    }
+
+    /// Random edits (Markdown's special characters, Chinese, deletions) all over real documents:
+    /// whenever the incremental reparse takes an edit, it agrees with parsing the whole text.
+    #[test]
+    fn incremental_reparse_matches_a_whole_parse() {
+        let docs = [include_str!("../../../samples/demo.md"), include_str!("../../../README.md"), include_str!("../../../DEV.md")];
+        let pieces = [
+            "a", "字", "词语", "*", "**", "_", "`", "[", "]", "(", ")", "#", "# ", "- ", "1. ", "|", "---", "===", ">", "$", "$$", "!", "\\", "[^1]",
+            "[x]", ": ", "<", "</", "%%", "==", "~~", " ", "  ", "[[", "]]", "https://e.com", "```", "^", "<div>", "    ", "\t", "[^a]: ", "[d]: /x",
+        ];
+        // MD_FUZZ_EDITS / MD_FUZZ_SEED: a longer run with another seed.
+        let rounds: usize = std::env::var("MD_FUZZ_EDITS").ok().and_then(|v| v.parse().ok()).unwrap_or(1500);
+        let mut seed: u64 = std::env::var("MD_FUZZ_SEED").ok().and_then(|v| v.parse().ok()).unwrap_or(0x2545_F491_4F6C_DD1D);
+        let mut rnd = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n.max(1) as u64) as usize
+        };
+        let (mut fast, mut total) = (0, 0);
+        for src in docs {
+            let mut text = src.to_string();
+            let mut doc = parse_document(&text);
+            for _ in 0..rounds {
+                let mut at = rnd(text.len() + 1);
+                while !text.is_char_boundary(at) {
+                    at -= 1;
+                }
+                let (removed, inserted) = if rnd(3) == 0 {
+                    let n = rnd(3) + 1;
+                    let end = text[at..].char_indices().nth(n).map_or(text.len(), |(i, _)| at + i);
+                    (text[at..end].to_string(), String::new())
+                } else {
+                    (String::new(), pieces[rnd(pieces.len())].to_string())
+                };
+                text.replace_range(at..at + removed.len(), &inserted);
+                total += 1;
+                match reparse_edit(&mut doc, &text, at, &removed, &inserted) {
+                    Some(_) => {
+                        fast += 1;
+                        let whole = parse_document(&text);
+                        let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+                        assert!(same_doc(&doc, &whole), "replacing {removed:?} by {inserted:?} at {at} in line {:?}", &text[line..text[at..].find('\n').map_or(text.len(), |i| at + i)]);
+                    }
+                    None => doc = parse_document(&text),
+                }
+            }
+        }
+        eprintln!("incremental: {fast} of {total} edits");
+        assert!(fast * 3 > total, "the incremental path took {fast} of {total} edits");
     }
 
     #[test]

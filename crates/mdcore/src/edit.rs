@@ -453,6 +453,7 @@ impl Engine {
         let removed = self.text[r.clone()].to_string();
         self.shift_folds(r.start, r.len(), with);
         self.text.replace_range(r.clone(), with);
+        let reparse_at = (r.start, removed.clone());
         let now = Instant::now();
         let merge = typing
             && removed.is_empty()
@@ -468,7 +469,7 @@ impl Engine {
             self.ed.undo.push(Change { at: r.start, removed, inserted: with.to_string(), sel_before: before, sel_after: (caret, caret), typing, time: now });
         }
         self.ed.redo.clear();
-        self.reparse();
+        self.reparse_edit(reparse_at.0, &reparse_at.1, with);
         // An edit that leaves the caret in a folded section (Enter at a folded heading's end) opens it.
         self.open_folds_at(caret);
         // Enter made an empty line that is only a gap between two blocks: the caret stays on it.
@@ -502,7 +503,7 @@ impl Engine {
         let Some(c) = self.ed.undo.pop() else { return false };
         self.shift_folds(c.at, c.inserted.len(), &c.removed);
         self.text.replace_range(c.at..c.at + c.inserted.len(), &c.removed);
-        self.reparse();
+        self.reparse_edit(c.at, &c.inserted, &c.removed);
         (self.ed.anchor, self.ed.focus) = c.sel_before;
         self.ed.redo.push(c);
         self.ed.preferred_x = None;
@@ -518,7 +519,7 @@ impl Engine {
         let Some(c) = self.ed.redo.pop() else { return false };
         self.shift_folds(c.at, c.removed.len(), &c.inserted);
         self.text.replace_range(c.at..c.at + c.removed.len(), &c.inserted);
-        self.reparse();
+        self.reparse_edit(c.at, &c.removed, &c.inserted);
         (self.ed.anchor, self.ed.focus) = c.sel_after;
         self.ed.undo.push(c);
         self.ed.preferred_x = None;
@@ -1681,9 +1682,10 @@ impl Engine {
         if self.ed.compose.is_none() {
             self.ed.compose = Some((target.start, self.text[target.clone()].to_string(), (self.ed.anchor, self.ed.focus)));
         }
+        let removed = self.text[target.clone()].to_string();
         self.shift_folds(target.start, target.len(), s);
         self.text.replace_range(target.clone(), s);
-        self.reparse();
+        self.reparse_edit(target.start, &removed, s);
         if s.is_empty() {
             self.ed.marked = None;
             self.ed.anchor = target.start;

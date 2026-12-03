@@ -11,7 +11,9 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{Hash, Hasher};
+
+use crate::fasthash::{FastBuild, FastHasher};
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
@@ -188,7 +190,7 @@ struct ParaStyle {
 }
 
 impl ParaStyle {
-    fn hash_into(&self, h: &mut DefaultHasher) {
+    fn hash_into(&self, h: &mut FastHasher) {
         self.size.to_bits().hash(h);
         self.color.hash(h);
         self.bold.hash(h);
@@ -200,6 +202,40 @@ impl ParaStyle {
 struct ParaOut {
     height: f32,
     first_baseline: f32,
+}
+
+/// What layout needs to know about a top-level block's text, worked out once per parse.
+#[derive(Clone, Copy, Default)]
+struct BlockInfo {
+    start: usize,
+    end: usize,
+    hash: u64,
+    /// Has `[`: a link or footnote reference may depend on definitions elsewhere.
+    bracket: bool,
+    /// Has `[^`: footnote numbers depend on the order of reference.
+    note: bool,
+    /// An HTML block that shows nothing (a comment, a lone closing tag): hidden in a reader.
+    empty_html: bool,
+}
+
+impl BlockInfo {
+    fn of(text: &str, b: &Block) -> BlockInfo {
+        let t = &text[b.range.clone()];
+        let mut h = FastHasher::default();
+        t.hash(&mut h);
+        let bracket = t.contains('[');
+        BlockInfo {
+            start: b.range.start,
+            end: b.range.end,
+            hash: h.finish(),
+            bracket,
+            note: bracket && t.contains("[^"),
+            empty_html: match &b.kind {
+                BlockKind::Html { lines, .. } => crate::html_in::html_block_markdown(&joined_lines(text, lines)).trim().is_empty(),
+                _ => false,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -347,8 +383,12 @@ pub struct Engine {
     pub(crate) text: String,
     pub(crate) doc: Doc,
     pub(crate) placed: Vec<Placed>,
-    block_cache: HashMap<u64, Arc<LaidBlock>>,
-    para_cache: HashMap<u64, ParaEntry>,
+    block_cache: HashMap<u64, Arc<LaidBlock>, FastBuild>,
+    para_cache: HashMap<u64, ParaEntry, FastBuild>,
+    /// Per top-level block, worked out once per parse (not at every layout, which a caret move
+    /// also runs): its text's hash, whether it has `[` / `[^`, and for an HTML block whether it
+    /// shows nothing.
+    block_info: Vec<BlockInfo>,
     math_cache: HashMap<u64, Result<Arc<MathBox>, String>>,
     /// Image sources and the sizes the host reported.
     pub images: ImageStore,
@@ -463,8 +503,9 @@ impl Engine {
             text: String::new(),
             doc: parse_document(""),
             placed: Vec::new(),
-            block_cache: HashMap::new(),
-            para_cache: HashMap::new(),
+            block_cache: HashMap::default(),
+            para_cache: HashMap::default(),
+            block_info: Vec::new(),
             math_cache: HashMap::new(),
             images: ImageStore::default(),
             block_images: Vec::new(),
@@ -590,6 +631,42 @@ impl Engine {
         let text = &self.text;
         self.doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_document(text)))
             .unwrap_or_else(|_| crate::parse::plain_document(text));
+        self.block_info = self.doc.blocks.iter().map(|b| BlockInfo::of(&self.text, b)).collect();
+        self.stats.chars = self.text.chars().count() as u32;
+        self.stops_filtered = false;
+        self.after_parse(t0);
+    }
+
+    /// After an edit at `at` (`removed` replaced by `inserted`): parses only the paragraph it is in
+    /// when that is enough (typing in a paragraph: parse.rs `reparse_edit`), else the whole document.
+    pub(crate) fn reparse_edit(&mut self, at: usize, removed: &str, inserted: &str) {
+        let t0 = Instant::now();
+        let Some(k) = crate::parse::reparse_edit(&mut self.doc, &self.text, at, removed, inserted) else {
+            self.reparse();
+            return;
+        };
+        // Debug builds and tests check it against a whole parse.
+        #[cfg(debug_assertions)]
+        {
+            let whole = parse_document(&self.text);
+            assert!(crate::parse::same_doc(&self.doc, &whole), "incremental parse differs after replacing {removed:?} by {inserted:?} at {at}");
+        }
+        self.revision += 1;
+        let delta = inserted.len() as isize - removed.len() as isize;
+        if let Some(info) = self.doc.blocks.get(k).map(|b| BlockInfo::of(&self.text, b)) {
+            self.block_info[k] = info;
+        }
+        for i in self.block_info.iter_mut().skip(k + 1) {
+            i.start = (i.start as isize + delta) as usize;
+            i.end = (i.end as isize + delta) as usize;
+        }
+        self.stats.chars = (self.stats.chars as isize + inserted.chars().count() as isize - removed.chars().count() as isize).max(0) as u32;
+        // (Stops a fold took away are worked out again from the blocks: `stops_filtered` stays.)
+        self.after_parse(t0);
+    }
+
+    /// What follows any parse: find matches, centred spans, the selection in an embedded note, folds.
+    fn after_parse(&mut self, t0: Instant) {
         let found = self.ed.find.as_ref().map(|f| self.find_matches_for(&f.query, f.case, f.source));
         if let (Some((m, p)), Some(f)) = (found, self.ed.find.as_mut()) {
             f.matches = m;
@@ -598,10 +675,8 @@ impl Engine {
         self.aligned = self.aligned_spans();
         // Offsets in an embedded note do not survive a change of the document.
         self.ed.aside = None;
-        self.stats.chars = self.text.chars().count() as u32;
         self.stats.parse_ms = ms(t0);
         self.stats.blocks = self.doc.blocks.len() as u32;
-        self.stops_filtered = false;
         self.apply_folds();
     }
 
@@ -617,8 +692,8 @@ impl Engine {
     /// draw buffers) for an engine that is off screen. The text, selection, undo history and host
     /// answers stay; call `layout` again before painting or asking for geometry.
     pub fn purge_caches(&mut self) {
-        self.block_cache = HashMap::new();
-        self.para_cache = HashMap::new();
+        self.block_cache = HashMap::default();
+        self.para_cache = HashMap::default();
         self.math_cache = HashMap::new();
         self.placed = Vec::new();
         self.paint_buf = PaintBuffer::default();
@@ -682,7 +757,7 @@ impl Engine {
             y += h + base * 0.85;
         }
         let mut placed = Vec::with_capacity(n);
-        let mut live = HashSet::with_capacity(n);
+        let mut live: HashSet<u64, FastBuild> = HashSet::with_capacity_and_hasher(n, FastBuild::default());
         // The last block shown (blocks in a folded section take no room and no gap).
         let mut prev: Option<usize> = None;
         for (k, b) in blocks.iter().enumerate() {
@@ -701,11 +776,30 @@ impl Engine {
                     _ => 0.0,
                 };
                 let open = self.open_line_in(&b.range);
-                Arc::new(blank_block(lines, b.range.start, !sep || open, gap, line_h, content_w))
+                // Blank lines are cached too (made anew, thousands of them cost a caret move).
+                let edge = !sep || open;
+                let key = {
+                    let mut h = FastHasher::default();
+                    ("blank", edge, gap.to_bits(), line_h.to_bits(), content_w.to_bits()).hash(&mut h);
+                    for l in lines {
+                        (l.start - b.range.start, l.end - b.range.start).hash(&mut h);
+                    }
+                    h.finish()
+                };
+                live.insert(key);
+                match self.block_cache.get(&key) {
+                    Some(lb) => lb.clone(),
+                    None => {
+                        let lb = Arc::new(blank_block(lines, b.range.start, edge, gap, line_h, content_w));
+                        self.block_cache.insert(key, lb.clone());
+                        lb
+                    }
+                }
             } else {
                 let key = {
-                    let mut h = DefaultHasher::new();
-                    text[b.range.clone()].hash(&mut h);
+                    let mut h = FastHasher::default();
+                    let info = self.block_info.get(k).copied().unwrap_or_default();
+                    info.hash.hash(&mut h);
                     content_w.to_bits().hash(&mut h);
                     self.theme_version.hash(&mut h);
                     self.customs.version.hash(&mut h);
@@ -714,11 +808,11 @@ impl Engine {
                     self.editable.hash(&mut h);
                     self.embeds_on.hash(&mut h);
                     // `[x]` / `[^x]` are references only while something defines them.
-                    if text[b.range.clone()].contains('[') {
+                    if info.bracket {
                         self.doc.refs_sig.hash(&mut h);
                     }
                     // Footnote numbers follow the order of reference in the whole document.
-                    if text[b.range.clone()].contains("[^") {
+                    if info.note {
                         self.doc.notes_sig.hash(&mut h);
                     }
                     if matches!(b.kind, BlockKind::FrontMatter { .. }) {
@@ -829,7 +923,7 @@ impl Engine {
     }
 
     /// `lb` with its wide tables scrolled to their offsets (a shifted copy, cached like the block).
-    fn scrolled(&mut self, lb: Arc<LaidBlock>, key: u64, start: usize, live: &mut HashSet<u64>) -> Arc<LaidBlock> {
+    fn scrolled(&mut self, lb: Arc<LaidBlock>, key: u64, start: usize, live: &mut HashSet<u64, FastBuild>) -> Arc<LaidBlock> {
         if lb.scrolls.is_empty() {
             return lb;
         }
@@ -838,7 +932,7 @@ impl Engine {
             return lb;
         }
         let k2 = {
-            let mut h = DefaultHasher::new();
+            let mut h = FastHasher::default();
             // The block is laid out again under the same key when an image, a custom block, a
             // link target or an embed got its answer: those change the copy too.
             (key, "scrolled", lb.image_sig, lb.custom_sig, lb.wiki_sig, lb.embed_sig).hash(&mut h);
@@ -937,7 +1031,11 @@ impl Engine {
         !self.editable
             && match &b.kind {
                 BlockKind::LinkDef { .. } | BlockKind::Comment { .. } => true,
-                BlockKind::Html { lines, .. } => crate::html_in::html_block_markdown(&joined_lines(src, lines)).trim().is_empty(),
+                // (Top-level ones were worked out when parsing.)
+                BlockKind::Html { lines, .. } => match self.block_info.binary_search_by_key(&b.range.start, |i| i.start) {
+                    Ok(k) if self.block_info[k].end == b.range.end => self.block_info[k].empty_html,
+                    _ => crate::html_in::html_block_markdown(&joined_lines(src, lines)).trim().is_empty(),
+                },
                 _ => false,
             }
     }
@@ -1902,7 +2000,7 @@ impl Engine {
 
     fn math(&mut self, tex: &str, display: bool, size: f32, color: u32) -> Result<(u64, Arc<MathBox>), String> {
         let key = {
-            let mut h = DefaultHasher::new();
+            let mut h = FastHasher::default();
             tex.hash(&mut h);
             display.hash(&mut h);
             size.to_bits().hash(&mut h);
@@ -2144,7 +2242,7 @@ impl Engine {
             ImageState::Ready(nw, nh) => {
                 let (w, h) = display_size((nw, nh), size, f.max_w);
                 let key = {
-                    let mut hs = DefaultHasher::new();
+                    let mut hs = FastHasher::default();
                     ("image", id, w.to_bits(), h.to_bits()).hash(&mut hs);
                     hs.finish()
                 };
@@ -2159,7 +2257,7 @@ impl Engine {
     }
 
     fn flat_key(&self, f: &Flat, st: &ParaStyle) -> u64 {
-        let mut h = DefaultHasher::new();
+        let mut h = FastHasher::default();
         f.text.hash(&mut h);
         f.spans.hash(&mut h);
         f.box_keys.hash(&mut h);
@@ -2856,9 +2954,9 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool, embeds_on: bool
         }
     }
     let base = b.range.start;
-    let mut h = DefaultHasher::new();
+    let mut h = FastHasher::default();
     let mut any = false;
-    fn inl(nodes: &[Inline], rv: Reveal, base: usize, h: &mut DefaultHasher, any: &mut bool) {
+    fn inl(nodes: &[Inline], rv: Reveal, base: usize, h: &mut FastHasher, any: &mut bool) {
         for n in nodes {
             if !rv.at(&n.range) {
                 continue;
@@ -2880,7 +2978,7 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool, embeds_on: bool
             }
         }
     }
-    fn blk(src: &str, b: &Block, rv: Reveal, embeds_on: bool, base: usize, h: &mut DefaultHasher, any: &mut bool) {
+    fn blk(src: &str, b: &Block, rv: Reveal, embeds_on: bool, base: usize, h: &mut FastHasher, any: &mut bool) {
         if !rv.at(&b.range) {
             return;
         }

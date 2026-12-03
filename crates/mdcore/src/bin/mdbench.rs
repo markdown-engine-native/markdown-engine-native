@@ -74,6 +74,20 @@ fn main() {
     }
     println!("caret move (relayout)  {:8.2} ms / move", t0.elapsed().as_secs_f64() * 1000.0 / n as f64);
 
+    // MDBENCH_SPIN=typing|caret: keep doing it for 6 s (to attach a sampling profiler).
+    if let Ok(what) = std::env::var("MDBENCH_SPIN") {
+        let t0 = Instant::now();
+        let mut k = 0usize;
+        while t0.elapsed().as_secs() < 6 {
+            match what.as_str() {
+                "typing" => e.insert_text(if k % 2 == 0 { "字" } else { "a" }, None),
+                _ => e.command(if k % 2 == 0 { mdcore::edit::cmd::LEFT } else { mdcore::edit::cmd::RIGHT }),
+            }
+            k += 1;
+        }
+        println!("spun {what}: {k} times, {:.3} ms each", 6000.0 / k as f64);
+    }
+
     e.paint(0.0, f32::MAX);
     println!(
         "paint whole document  {:8.2} ms   ({} commands, {} glyphs)",
