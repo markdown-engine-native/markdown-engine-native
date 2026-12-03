@@ -224,6 +224,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         spelling()
         pictures()
         embedSelection()
+        vault()
         staticViews(table, cells)
         next(0)
     }
@@ -701,6 +702,24 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             view.images = null
             view.setText("尾\n")
             check(!anim.isRunning, "a new document stops the animation")
+        }
+    }
+
+    /** MdVault: pictures found anywhere in a notes folder by name. */
+    private fun vault() {
+        step {
+            val root = java.io.File(activity.cacheDir, "vault").apply { deleteRecursively() }
+            for (p in listOf("notes/doc.md", "attachments/cat.png", "other/img/dog.png", "notes/dup.png", "x/dup.png", ".obsidian/hidden.png")) {
+                java.io.File(root, p).apply { parentFile?.mkdirs() }.writeText("x")
+            }
+            val notes = java.io.File(root, "notes")
+            val v = tech.xvanturing.markdownengine.MdVault(root)
+            val rel = { f: java.io.File? -> f?.path?.removePrefix(root.canonicalPath) ?: "null" }
+            check(rel(v.find("cat.png", notes)) == "/attachments/cat.png", "MdVault finds a picture by name (${rel(v.find("cat.png", notes))})")
+            check(rel(v.find("img/dog.png")) == "/other/img/dog.png" && v.find("zz/dog.png") == null, "a path written in part matches the end of the file's path")
+            check(rel(v.find("dup.png", notes)) == "/notes/dup.png", "of two with one name, the one in the document's folder")
+            check(v.find("hidden.png") == null && v.find("missing.png") == null && v.find("../cat.png") == null && v.find("doc.md") == null, "hidden folders, missing files, .. and non-pictures are not found")
+            root.deleteRecursively()
         }
     }
 

@@ -78,6 +78,7 @@ final class DemoModel: ObservableObject {
 
     func newDocument() {
         images.reset(baseURL: nil)
+        images.vault = nil
         engine.wikiReset()
         engine.setText("")
         fileURL = nil
@@ -98,6 +99,8 @@ final class DemoModel: ObservableObject {
             return
         }
         images.reset(baseURL: url.deletingLastPathComponent())
+        // The document's folder is the vault: `![[cat.png]]` is found in its subfolders too.
+        images.vault = MDVault(root: url.deletingLastPathComponent())
         engine.wikiReset()
         engine.setText(s)
         fileURL = url

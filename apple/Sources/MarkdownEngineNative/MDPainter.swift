@@ -106,7 +106,13 @@ public enum MDPainter {
                 }
             case .image:
                 let rect = CGRect(x: CGFloat(c.x), y: CGFloat(c.y), width: CGFloat(c.w), height: CGFloat(c.h))
-                if let img = images?.picture(c.font) {
+                if let svg = images?.vector(c.font) {
+                    // Vectors: drawn at whatever size and scale (the context is flipped).
+                    NSGraphicsContext.saveGraphicsState()
+                    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
+                    svg.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                    NSGraphicsContext.restoreGraphicsState()
+                } else if let img = images?.picture(c.font) {
                     // The view is flipped; images are drawn y-up.
                     ctx.saveGState()
                     ctx.interpolationQuality = .high

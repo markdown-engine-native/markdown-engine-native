@@ -31,6 +31,7 @@ enum ApiTest {
         pictures()
         backgroundPattern()
         contentInsets()
+        vaultAndSVG()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -416,6 +417,67 @@ enum ApiTest {
                 v.cacheDisplay(in: v.bounds, to: rep)
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
             }
+        }
+    }
+
+    /// Pictures found anywhere in the notes folder by name; SVG drawn.
+    private static func vaultAndSVG() {
+        let fm = FileManager.default
+        let vault = fm.temporaryDirectory.appendingPathComponent("md-api-vault-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        defer { try? fm.removeItem(at: vault) }
+        func png(_ path: String, _ w: Int, _ h: Int) {
+            let url = vault.appendingPathComponent(path)
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(CGColor(red: 0.2, green: 0.6, blue: 0.2, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            if let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) {
+                CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+                CGImageDestinationFinalize(dest)
+            }
+        }
+        png("notes/doc-folder-marker.png", 1, 1)
+        png("attachments/cat.png", 30, 20)
+        png("other/img/dog.png", 40, 10)
+        png("notes/dup.png", 11, 11)
+        png("x/dup.png", 22, 22)
+        png(".obsidian/hidden.png", 5, 5)
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\"><rect width=\"120\" height=\"60\" fill=\"#1971C2\"/></svg>"
+        try? fm.createDirectory(at: vault.appendingPathComponent("art"), withIntermediateDirectories: true)
+        try? svg.write(to: vault.appendingPathComponent("art/logo.svg"), atomically: true, encoding: .utf8)
+        let notes = vault.appendingPathComponent("notes", isDirectory: true)
+        let v = MDVault(root: vault)
+        let rel = { (u: URL?) in u.map { String($0.path.dropFirst(vault.standardizedFileURL.path.count)) } ?? "nil" }
+        check(rel(v.find("cat.png", near: notes)) == "/attachments/cat.png", "MDVault finds a picture by name (\(rel(v.find("cat.png", near: notes))))")
+        check(rel(v.find("img/dog.png")) == "/other/img/dog.png" && v.find("zz/dog.png") == nil, "a path written in part matches the end of the file's path")
+        check(rel(v.find("dup.png", near: notes)) == "/notes/dup.png", "of two with one name, the one in the document's folder")
+        check(v.find("hidden.png") == nil && v.find("missing.png") == nil && v.find("../cat.png") == nil, "hidden folders, missing files and .. are not found")
+        // The loader looks there when the picture is not next to the document; SVG is drawn.
+        let view = MarkdownStaticView()
+        let loader = MDImageLoader(engine: view.engine)
+        loader.reset(baseURL: notes)
+        loader.vault = v
+        view.images = loader
+        view.markdown = "![[cat.png]]\n\n![[logo.svg]]\n"
+        let h = view.height(forWidth: 400)
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: h)
+        let w = window(view)
+        defer { w.contentView = nil }
+        var sizes: [CGSize] = []
+        var svgRect: CGRect?
+        for y in stride(from: 0.0, to: h, by: 2) {
+            if let hit = view.engine.image(at: CGPoint(x: 5, y: y)), !sizes.contains(hit.rect.size) {
+                sizes.append(hit.rect.size)
+                if view.engine.imageSource(hit.id) == "logo.svg" { svgRect = hit.rect }
+            }
+        }
+        check(sizes.contains(CGSize(width: 30, height: 20)), "a picture not next to the document is found in the vault (\(sizes))")
+        check(sizes.contains(CGSize(width: 120, height: 60)), "an SVG has its own size")
+        if let r = svgRect, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let scale = CGFloat(rep.pixelsWide) / view.bounds.width
+            let c = rep.colorAt(x: Int((r.midX) * scale), y: Int((r.midY) * scale))
+            check((c?.blueComponent ?? 0) > 0.6 && (c?.redComponent ?? 1) < 0.3, "the SVG is drawn (\(String(describing: c)))")
         }
     }
 
