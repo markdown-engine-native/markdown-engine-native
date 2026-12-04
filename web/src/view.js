@@ -41,8 +41,9 @@ function injectStyle() {
 /**
  * Makes a view in `container` (loads the engine and the fonts the first time).
  * @param {HTMLElement} container
- * @param {object} [options] see MarkdownView; also `wasm` ('standard' (default), 'full' — also breaks Thai,
- *   Lao, Khmer and Burmese lines between words, ~1.8 MB more — or the URL of a .wasm) and `fonts`
+ * @param {object} [options] see MarkdownView; also `wasm` (the .wasm to load, default dist/mdcore.wasm; the
+ *   full build that also breaks Thai, Lao, Khmer and Burmese lines between words: `fullWasmUrl` from
+ *   'markdown-engine-native/full') and `fonts`
  *   (MdFonts.configure options, used when the page's fonts are not configured yet)
  */
 export async function createMarkdownView(container, options = {}) {

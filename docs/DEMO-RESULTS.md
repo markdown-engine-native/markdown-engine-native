@@ -746,3 +746,6 @@ Swift 包接口的宽表格横扫检查改稳：先核对合成滚轮事件落�
 
 **v0.36.1（网页 wasm 分两个版本）**：v0.36.0 为了泰文、老挝文、高棉文、缅甸文在词之间换行编进了 ICU4X 的词典，wasm 大了 1.78 MB（gzip 后 0.86 MB），用不上这几种文字的宿主白白多下载。现在编两个：标准版 `mdcore.wasm`（默认，9.57 MB，gzip 后 4.18 MB，比 v0.35.0 只多 23 KB，就是从右往左的支持）和完整版 `mdcore-full.wasm`（11.35 MB，gzip 后 5.05 MB）。不是运行时动态加载，宿主自己选文件：`loadCore('full')` / `wasm: 'full'`；`core.complexScripts`（C 接口 `md_features()`）说明是哪个。Cargo 特性 `complex-scripts`（默认开，macOS、安卓的库照旧带词典）。网页包两个都带。
 **测试**：单元 135（不带词典时 134，泰文换行那条只在带词典时跑）；网页接口检查两个版本都跑，新加泰文换行检查（完整版换行、标准版不换）；其余同 v0.36.0。
+
+**v0.36.2（完整版 wasm 不再被打进只用标准版的产物）**：jasper 指出 v0.36.1 的 `core.js` 里写了 `new URL('../dist/mdcore-full.wasm', import.meta.url)`，Vite、Rollup、webpack、esbuild 会把源码里出现的每个这样的地址都当资源打进产物，不管运行时走不走那条分支：只用标准版的宿主产物里也多了 11 MB 的完整版。现在完整版的地址单独放在 `src/full.js`（`import { fullWasmUrl } from 'markdown-engine-native/full'`，类型在 `full.d.ts`），`core.js` 只认默认的 `mdcore.wasm` 和宿主给的地址；`loadCore('full')` / `wasm: 'full'` 这个简写去掉了。只改网页层。
+**测试**：网页接口检查和 192 个按键场景（标准版）、完整版的接口检查通过。

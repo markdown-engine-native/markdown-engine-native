@@ -34,7 +34,7 @@ function marked(text, start, len) {
 
 const T = {
   async init(fontsConfig, wasm) {
-    core = await loadCore(wasm)
+    core = await loadCore(wasm === 'full' ? (await import('../src/full.js')).fullWasmUrl : undefined)
     const fonts = fontsOf(core)
     fonts.configured = true
     await fonts.configure(fontsConfig ?? { local: 'granted', bundled: false })

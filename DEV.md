@@ -146,7 +146,7 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 ## 网页
 
-`web/` 是一个不依赖任何 npm 包的 ES 模块库（包名 `markdown-engine-native`，`web/package.json`），Rust 核心编成两个版本：标准版 `web/dist/mdcore.wasm`（约 9.6 MB，gzip 后约 4.2 MB，默认）和完整版 `web/dist/mdcore-full.wasm`（约 11.3 MB，gzip 后约 5.1 MB，多了泰文、老挝文、高棉文、缅甸文的分词词典，这几种文字才能在词之间换行）。其他功能两个版本一样，从右往左的文字两个都支持。用 `loadCore('full')` / `createMarkdownView(el, { wasm: 'full' })` 选完整版，`core.complexScripts` 看当前是哪个（C 接口 `md_features()`）。macOS、安卓的库默认带词典（Cargo 特性 `complex-scripts`，`--no-default-features` 去掉）。和 macOS、安卓一样是所见即所得编辑：排版、编辑逻辑都在核心里，网页这层只画 canvas、转发按键 / 输入法 / 鼠标 / 剪贴板。
+`web/` 是一个不依赖任何 npm 包的 ES 模块库（包名 `markdown-engine-native`，`web/package.json`），Rust 核心编成两个版本：标准版 `web/dist/mdcore.wasm`（约 9.6 MB，gzip 后约 4.2 MB，默认）和完整版 `web/dist/mdcore-full.wasm`（约 11.3 MB，gzip 后约 5.1 MB，多了泰文、老挝文、高棉文、缅甸文的分词词典，这几种文字才能在词之间换行）。其他功能两个版本一样，从右往左的文字两个都支持。选完整版：`import { fullWasmUrl } from 'markdown-engine-native/full'`，再 `createMarkdownView(el, { wasm: fullWasmUrl })` / `loadCore(fullWasmUrl)`（完整版的地址单独放在 `src/full.js`：Vite、Rollup、webpack、esbuild 会把源码里出现的每个 `new URL('…', import.meta.url)` 都打进产物，不 import 它的宿主产物里就没有完整版）；`core.complexScripts` 看当前是哪个（C 接口 `md_features()`）。macOS、安卓的库默认带词典（Cargo 特性 `complex-scripts`，`--no-default-features` 去掉）。和 macOS、安卓一样是所见即所得编辑：排版、编辑逻辑都在核心里，网页这层只画 canvas、转发按键 / 输入法 / 鼠标 / 剪贴板。
 
 ```bash
 bash scripts/build-web.sh        # 离线编出 web/dist/mdcore.wasm 和 mdcore-full.wasm（要 rustup target add wasm32-unknown-unknown；有 wasm-opt 时再压一遍）
@@ -156,7 +156,7 @@ bash scripts/test-web.sh         # 用本机 Chrome（无界面）跑浏览器�
 
 试用：在仓库根目录起任意静态服务（如 `python3 -m http.server`），打开 `/web/demo/`。
 
-**编好的网页包**：每个 tag 的 GitHub Release 附 `markdown-engine-native-web-<tag>.tar.gz` 和 `.sha256`（`scripts/package-web.sh <tag>` 打出，同一个 tag 每次打出来一字不差），给没有 Rust 工具链的环境（CI、Docker、GitHub Pages）直接下载。解开就是 `web/` 的内容：`src/`、`dist/mdcore.wasm` 和 `dist/mdcore-full.wasm`、`index.d.ts`、`package.json`、`fonts/`（随包字体和 OFL 许可证；不带 17 MB 的中文完整版，`cjkFull` 在这个包里不可用）。
+**编好的网页包**：每个 tag 的 GitHub Release 附 `markdown-engine-native-web-<tag>.tar.gz` 和 `.sha256`（`scripts/package-web.sh <tag>` 打出，同一个 tag 每次打出来一字不差），给没有 Rust 工具链的环境（CI、Docker、GitHub Pages）直接下载。解开就是 `web/` 的内容：`src/`、`dist/mdcore.wasm` 和 `dist/mdcore-full.wasm`、`index.d.ts`、`full.d.ts`、`package.json`、`fonts/`（随包字体和 OFL 许可证；不带 17 MB 的中文完整版，`cjkFull` 在这个包里不可用）。
 
 ### 在网页里使用
 
@@ -170,7 +170,7 @@ const view = await createMarkdownView(document.getElementById('editor'), {
     local: 'granted',                         // 用户允许过就读本机字体（Chrome / Edge）
     bundled: '/md-fonts/',                    // 随包字体放在哪（把 web/fonts/ 拷过去）；false 不用
   },
-  wasm: '/md/mdcore.wasm',                   // 可选：默认是 src/ 旁边的 ../dist/mdcore.wasm；'full' 是 ../dist/mdcore-full.wasm
+  wasm: '/md/mdcore.wasm',                   // 可选：默认是 src/ 旁边的 ../dist/mdcore.wasm；完整版用 full.js 的 fullWasmUrl
   dark: false, fontSize: 16, editable: true,
   dialect: 'joplin',                         // 可选：按 Joplin 的 Markdown 读（默认按 Obsidian），见下
 })

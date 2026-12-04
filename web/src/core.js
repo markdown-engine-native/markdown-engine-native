@@ -158,10 +158,9 @@ export function loadCore(wasm) {
       },
     }
     let core = null
-    // 'full': the build that also breaks Thai, Lao, Khmer and Burmese lines between words (~1.8 MB more).
-    const src = wasm === 'full' ? new URL('../dist/mdcore-full.wasm', import.meta.url)
-      : wasm == null || wasm === 'standard' ? new URL('../dist/mdcore.wasm', import.meta.url)
-      : wasm
+    // The full build (Thai, Lao, Khmer, Burmese line breaks): `fullWasmUrl` from full.js, never named
+    // here, so that bundlers do not copy it into builds that do not use it.
+    const src = wasm ?? new URL('../dist/mdcore.wasm', import.meta.url)
     let result
     if (src instanceof ArrayBuffer || ArrayBuffer.isView(src)) {
       result = await WebAssembly.instantiate(src, imports)

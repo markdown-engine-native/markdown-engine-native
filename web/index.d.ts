@@ -45,11 +45,12 @@ export declare class MdCore {
 
 /** Loads mdcore.wasm once (default URL: ../dist/mdcore.wasm next to src/). */
 /**
- * Loads the engine (once per page). `wasm`: 'standard' (default, dist/mdcore.wasm), 'full'
- * (dist/mdcore-full.wasm: also breaks Thai, Lao, Khmer and Burmese lines between words, ~1.8 MB more),
- * or the file itself (URL, response, bytes). Right-to-left text works in both.
+ * Loads the engine (once per page). `wasm`: the file (URL, response, bytes); default dist/mdcore.wasm.
+ * The full build, which also breaks Thai, Lao, Khmer and Burmese lines between words (~1.8 MB more):
+ * `import { fullWasmUrl } from 'markdown-engine-native/full'` (a module of its own, so that builds not
+ * importing it do not carry the file). Right-to-left text works in both.
  */
-export declare function loadCore(wasm?: 'standard' | 'full' | string | URL | Response | ArrayBuffer | Uint8Array): Promise<MdCore>
+export declare function loadCore(wasm?: string | URL | Response | ArrayBuffer | Uint8Array): Promise<MdCore>
 
 export interface FontSource { url?: string | URL; data?: ArrayBuffer | Uint8Array }
 export interface FontsConfig {
@@ -176,7 +177,7 @@ export interface MarkdownViewOptions {
 /** Loads the engine and fonts the first time, then makes a view filling `container`. */
 export declare function createMarkdownView(
   container: HTMLElement,
-  options?: MarkdownViewOptions & { wasm?: 'standard' | 'full' | string | URL; fonts?: FontsConfig },
+  options?: MarkdownViewOptions & { wasm?: string | URL; fonts?: FontsConfig },
 ): Promise<MarkdownView>
 
 /** The editor / viewer. Fills its container (give the container a height). */

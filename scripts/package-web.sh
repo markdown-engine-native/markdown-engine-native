@@ -43,7 +43,7 @@ STAGE="$OUT/$NAME"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/dist" "$STAGE/fonts"
 cp -R web/src "$STAGE/src"
-cp web/index.d.ts web/package.json "$STAGE/"
+cp web/index.d.ts web/full.d.ts web/package.json "$STAGE/"
 cp web/dist/mdcore.wasm web/dist/mdcore-full.wasm "$STAGE/dist/"
 cp LICENSE-MIT LICENSE-APACHE "$STAGE/"
 # fonts.json 里列出的文件（完整版中文字体不带），加上许可证。
