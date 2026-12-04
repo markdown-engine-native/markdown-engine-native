@@ -390,7 +390,45 @@ const T = {
     ok(offered.join() === ':/r1.pdf|报告,v.mp4|video,:/n1|note', 'attachments offered: ' + JSON.stringify(offered))
     const atts = [...v.blocks.querySelectorAll('.att-test')].map((d) => d.dataset.t)
     ok(atts.join() === ':/r1.pdf,v.mp4', 'attachment elements: ' + JSON.stringify(atts))
+    // Set again (a component re-rendering): the heights stay known, the elements must come back.
+    let mime = 0
+    const slow = async (target, text) => {
+      await new Promise((r) => setTimeout(r, 30)) // the resource's type is still loading
+      mime++
+      if (!target.endsWith('.pdf') && text !== 'video') return null
+      return { height: () => 120, render: () => { const d = document.createElement('div'); d.className = 'att-test'; d.dataset.t = target; d.dataset.by = 'slow'; return d } }
+    }
+    v.resolveAttachment = slow
+    await new Promise((r) => setTimeout(r, 120))
+    await frame()
+    const again = [...v.blocks.querySelectorAll('.att-test')].map((d) => d.dataset.t)
+    ok(again.join() === ':/r1.pdf,v.mp4', 'attachments after setting resolveAttachment again: ' + JSON.stringify(again))
+    ok([...v.blocks.querySelectorAll('.att-test')].every((d) => d.dataset.by === 'slow'), 'the new function\'s elements replace the old ones')
+    // Set before the text, the text opened right away (async answers on the first layout).
     v.resolveAttachment = null
+    v.setText('')
+    v.resolveAttachment = slow
+    v.setText('[报告](:/r9.pdf)\n')
+    await new Promise((r) => setTimeout(r, 120))
+    await frame()
+    ok(v.blocks.querySelectorAll('.att-test').length === 1, 'attachment answered asynchronously on opening')
+    v.resolveAttachment = null
+    // As jasper opens a note: a fresh view, the resolver set first, a note of one attachment line.
+    {
+      const ab = document.createElement('div')
+      ab.style.cssText = 'position:absolute;left:0;top:0;width:700px;height:500px'
+      box.appendChild(ab)
+      const a = new MarkdownView(ab, core, { fontSize: 16, dialect: 'joplin' })
+      a.resolveAttachment = slow
+      a.setText('[BV1H52pYREyr.mp4](:/54a337730ee740d0a74ed172082bf235.pdf)')
+      a.focus()
+      await new Promise((r) => setTimeout(r, 150))
+      await frame()
+      const n = a.blocks.querySelectorAll('.att-test').length
+      ok(n === 1, `fresh view, async attachment: ${n} elements, frames ${JSON.stringify(a.engine.customFrames())}`)
+      a.destroy()
+      ab.remove()
+    }
 
     // Joplin's Markdown: #tags and %%comments%% are text; entities, page anchors, the panel label.
     {

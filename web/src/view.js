@@ -324,8 +324,51 @@ export class MarkdownView {
   set resolveAttachment(f) {
     this._resolveAttachment = f
     this._attachProviders.clear()
+    this._attachPending = new Set()
+    // Elements the previous function gave go; the new one is asked (see _placeCustomBlocks).
+    for (const [id, el] of this._customEls) {
+      if (this.engine.customInfo(id)?.lang === ATTACHMENT) {
+        el?.remove()
+        this._customEls.delete(id)
+      }
+    }
     this.engine.setAttachments(!!f)
     this._relayout(true)
+  }
+
+  /** Asks the host about an attachment whose height the engine already has (the function changed). */
+  _askAttachment(id, source, width) {
+    this._attachPending ??= new Set()
+    if (this._attachPending.has(id) || !this._resolveAttachment) return
+    this._attachPending.add(id)
+    const nl = source.indexOf('\n')
+    const target = nl < 0 ? source : source.slice(0, nl)
+    const text = nl < 0 ? '' : source.slice(nl + 1)
+    const f = this._resolveAttachment
+    const done = (p) => {
+      this._attachPending.delete(id)
+      if (this._destroyed || f !== this._resolveAttachment) return
+      this._attachProviders.set(id, p ?? null)
+      let h = 0
+      try {
+        h = p ? p.height(width) : 0
+      } catch (err) {
+        console.warn('[markdown-engine] attachment height:', err)
+      }
+      Promise.resolve(h).then((v) => {
+        if (this._destroyed || f !== this._resolveAttachment) return
+        this.engine.setCustomHeight(id, Number(v) || 0)
+        this._relayout(true)
+      })
+    }
+    try {
+      const p = f(target, text)
+      if (p && typeof p.then === 'function') p.then(done, () => done(null))
+      else done(p)
+    } catch (err) {
+      console.warn('[markdown-engine] resolveAttachment:', err)
+      done(null)
+    }
   }
 
   /** Table operation at the caret (TABLE.*). */
@@ -411,7 +454,7 @@ export class MarkdownView {
 
   /** Puts the host's custom block elements over their rectangles (new blocks get new elements). */
   _placeCustomBlocks() {
-    if (!this._customProviders.size && !this._customEls.size) return
+    if (!this._customProviders.size && !this._customEls.size && !this._resolveAttachment) return
     const e = this.engine
     const seen = new Set()
     for (const f of e.customFrames()) {
@@ -420,6 +463,12 @@ export class MarkdownView {
       if (el === undefined) {
         const info = e.customInfo(f.id)
         const attachment = info?.lang === ATTACHMENT
+        // The host has not decided about this attachment yet (its answer is on the way): place
+        // its element when it comes, do not remember "none".
+        if (attachment && !this._attachProviders.has(f.id)) {
+          this._askAttachment(f.id, info.source, f.w)
+          continue
+        }
         const p = attachment ? this._attachProviders.get(f.id) : info && this._customProviders.get(info.lang.toLowerCase())
         el = null
         if (p?.render) {
