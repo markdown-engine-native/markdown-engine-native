@@ -1793,14 +1793,55 @@ thread_local! {
     static OUTLINE: std::cell::RefCell<(Vec<crate::paint::PathOp>, Vec<MdPathOp>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
-/// Which Markdown the engine reads: `MD_DIALECT_OBSIDIAN` (0, the default) or `MD_DIALECT_JOPLIN`
-/// (1: markdown-it with Joplin's defaults). Parses the document again; set it before md_set_text.
+/// Source mode on or off: the Markdown as written, every marker shown, one line after another at
+/// the same height, coloured by its syntax (fenced code by its language); nothing typeset, no
+/// pictures, attachments or custom blocks asked for. The selection, history and text stay.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_source_mode(e: *mut Engine, on: bool) {
+    guard(move || unsafe { &mut *e }.set_source_mode(on))
+}
+
+/// Source mode options: `mono` the monospaced font (default) or the body font; `current_line` a
+/// faint background on the caret's line (default on).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_source_options(e: *mut Engine, mono: bool, current_line: bool) {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.current_line = current_line;
+        e.set_source_font(mono);
+        e.relayout();
+    })
+}
+
+/// Full-width brackets and quotes（【「《“‘ pair as you type (default on). With a selection they
+/// always wrap it (a closing ” / ’ wraps with the pair too).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_auto_pair_wide(e: *mut Engine, on: bool) {
+    guard(move || unsafe { &mut *e }.auto_pair_wide = on)
+}
+
+/// Which Markdown the engine reads: `MD_DIALECT_OBSIDIAN` (0, the default), `MD_DIALECT_JOPLIN`
+/// (1: markdown-it with Joplin's defaults) or `MD_DIALECT_HTML` (2: an HTML note, never read as
+/// Markdown, shown in source mode only, coloured as HTML). Parses the document again; set it before md_set_text.
 ///
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_set_dialect(e: *mut Engine, dialect: u32) {
-    guard(move || unsafe { &mut *e }.set_joplin(dialect == 1))
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.set_html_note(dialect == 2);
+        e.set_joplin(dialect == 1);
+    })
 }
 
 /// Attachments (off by default): a link alone on its line, and a `<video>` / `<audio>` block, are

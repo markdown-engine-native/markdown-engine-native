@@ -281,3 +281,41 @@ a
 keys: <BS>
 after:
 a‸b
+
+=== 选中多行按 Tab：每行前面加一个 Tab，空行不动
+ref: CodeMirror indentWithTab（jasper 的源码模式）
+before:
+⟦a
+b
+
+c⟧
+keys: <Tab>
+after:
+	⟦a
+	b
+
+	c⟧
+
+=== 选中多行按 Shift+Tab：每行去掉一个 Tab 或最多 4 个空格
+ref: CodeMirror indentLess
+before:
+	⟦a
+      b
+  c⟧
+keys: <S-Tab>
+after:
+⟦a
+  b
+c⟧
+
+=== 选区停在下一行开头：那一行不缩进
+ref: CodeMirror
+before:
+⟦a
+b
+⟧c
+keys: <Tab>
+after:
+	⟦a
+	b
+⟧c

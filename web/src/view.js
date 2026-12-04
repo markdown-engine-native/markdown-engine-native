@@ -71,6 +71,11 @@ export class MarkdownView {
    * @param {'obsidian'|'joplin'} [o.dialect='obsidian'] which Markdown: Obsidian's extras (#tags, %%comments%%,
    *   [[links]], callouts, table merges, ![a|300] sizes) or Joplin's (markdown-it with Joplin's defaults)
    * @param {string} [o.propertiesLabel] title of the properties panel (default: 属性 / Properties by the browser's language)
+   * @param {'live'|'source'} [o.mode='live'] live preview, or the Markdown as written (setMode switches)
+   * @param {'mono'|'body'} [o.sourceFont='mono'] source mode's font
+   * @param {boolean} [o.highlightCurrentLine=true] source mode: a faint background on the caret's line
+   * @param {string} [o.placeholder] shown while the document is empty
+   * @param {boolean} [o.autoPairFullWidth=true] full-width brackets / quotes pair as you type (with a selection they always wrap)
    */
   constructor(container, core, o = {}) {
     injectStyle()
@@ -129,6 +134,15 @@ export class MarkdownView {
     this._buildDom()
     this._applyPage(o.page)
     if (o.dialect === 'joplin') this.engine.setDialect(DIALECT.JOPLIN)
+    if (o.dialect === 'html') this.engine.setDialect(DIALECT.HTML)
+    this.placeholder = o.placeholder ?? ''
+    this._sourceMono = (o.sourceFont ?? 'mono') !== 'body'
+    this._currentLine = o.highlightCurrentLine ?? true
+    this.engine.setSourceOptions(this._sourceMono, this._currentLine)
+    if (o.autoPairFullWidth === false) this.engine.setAutoPairWide(false)
+    this._html = o.dialect === 'html'
+    this._mode = o.mode === 'source' || this._html ? 'source' : 'live'
+    if (this._mode === 'source') this.engine.setSourceMode(true)
     const zh = typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')
     this.engine.setPropertiesLabel(o.propertiesLabel ?? (zh ? '属性' : 'Properties'))
     this.engine.setEditable(this.editable, this.editable)
@@ -206,6 +220,46 @@ export class MarkdownView {
     this.engine.setEditable(editable, editable)
     this.scroller.classList.toggle('mde-readonly', !editable)
     this.input.readOnly = !editable
+    this._relayout(true)
+  }
+
+  /** 'live' or 'source' (an HTML note is always source). */
+  get mode() {
+    return this._mode
+  }
+
+  /**
+   * Switches between live preview and source in place: text, history, selection stay; the caret's
+   * line stays where it was on screen. Not a change (no onTextChange).
+   */
+  setMode(mode) {
+    const want = mode === 'source' ? 'source' : 'live'
+    if (want === this._mode) return
+    const e = this.engine
+    const top = this.scroller.scrollTop
+    const before = this._caretY()
+    if (this._html) return
+    e.setSourceMode(want === 'source')
+    this._mode = want
+    this._relayout(true)
+    const after = this._caretY()
+    if (before != null && after != null) this.scroller.scrollTop = Math.max(0, after - (before - top))
+    else this._scrollToCaret()
+    this.draw()
+  }
+
+  _caretY() {
+    const e = this.engine
+    const s = e.selection
+    const r = e.caretRect ?? e.firstRect(s.start + s.length, 0)
+    return r ? r.y : null
+  }
+
+  /** Source mode's font ('mono' / 'body') and the caret line's background. */
+  setSourceOptions({ font, highlightCurrentLine } = {}) {
+    if (font) this._sourceMono = font !== 'body'
+    if (highlightCurrentLine != null) this._currentLine = !!highlightCurrentLine
+    this.engine.setSourceOptions(this._sourceMono, this._currentLine)
     this._relayout(true)
   }
 
@@ -554,6 +608,17 @@ export class MarkdownView {
     }
     const list = this.engine.paint(top, top + h)
     this.painter.draw(ctx, list, dpr, 0, top)
+    // Empty document: the host's hint where the text would start.
+    if (this.placeholder && !this._hasText()) {
+      const r = this.engine.caretRect ?? this.engine.firstRect(0, 0)
+      if (r) {
+        ctx.setTransform(dpr, 0, 0, dpr, 0, -top * dpr)
+        ctx.fillStyle = this.engine.dark ? 'rgba(230,237,243,0.38)' : 'rgba(31,35,40,0.38)'
+        ctx.font = `${this.engine.fontSize}px system-ui, -apple-system, "Segoe UI", sans-serif`
+        ctx.textBaseline = 'middle'
+        ctx.fillText(this.placeholder, r.x + 2, r.y + r.h / 2)
+      }
+    }
     // Caret: blinking, only with focus and no selection.
     if (this.editable && this.hasFocus && this._caretOn && this.engine.selection.length === 0 && !this.engine.asideActive) {
       const r = this.engine.caretRect
@@ -564,6 +629,12 @@ export class MarkdownView {
       }
     }
     this._placeInput()
+  }
+
+  _hasText() {
+    const c = this.core
+    this.engine.x.md_source(this.engine.e, c.out)
+    return c.u32(c.out) > 0
   }
 
   /** Keeps the textarea at the caret (the input method's candidate window opens there). */
@@ -990,6 +1061,13 @@ export class MarkdownView {
           this._changed({ scroll: false })
           ev.preventDefault()
           return
+        case 'b':
+        case 'i':
+          if (ed && !shift) {
+            this._wrapSelection(k.toLowerCase() === 'b' ? '**' : '*')
+            ev.preventDefault()
+          }
+          return
         case 'f':
         case 'g':
         case 'e':
@@ -1066,6 +1144,16 @@ export class MarkdownView {
       e.command(cmd)
       this._changed()
     }
+  }
+
+  /** ⌘B / ⌘I: the selection between `mark`s (still selected), or a pair with the caret inside. */
+  _wrapSelection(mark) {
+    const e = this.engine
+    const s = e.selection
+    const inner = s.length ? e.selectedText : ''
+    e.replaceRange(s.start, s.length, mark + inner + mark)
+    e.select(s.start + mark.length, inner.length)
+    this._changed()
   }
 
   // ---- typing and the input method ----

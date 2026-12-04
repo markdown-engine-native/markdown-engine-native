@@ -451,6 +451,16 @@ pub struct Engine {
     /// Links alone on their line and `<video>` / `<audio>` are offered to the host as attachments
     /// (custom.rs `ATTACHMENT`).
     pub attachments_on: bool,
+    /// Source mode (source.rs): the Markdown as written, coloured, one line after another.
+    pub source_mode: bool,
+    /// Source mode in the monospaced font (else the body font).
+    pub source_mono: bool,
+    /// An HTML note: never read as Markdown, shown in source mode only, coloured as HTML.
+    pub html_note: bool,
+    /// Source mode: a faint background on the caret's line.
+    pub current_line: bool,
+    /// Source mode: the look of each source range (source.rs `spans`), sorted by start.
+    pub(crate) source_spans: Vec<(R, crate::source::Look)>,
     generation: u64,
     pub(crate) content_x: f32,
     doc_height: f32,
@@ -466,6 +476,8 @@ pub struct Engine {
     pub revision: u64,
     /// Brackets and quotes close themselves; a selection gets wrapped.
     pub auto_pair: bool,
+    /// Full-width brackets and quotes pair as you type too (with a selection they always wrap).
+    pub auto_pair_wide: bool,
     /// Keeps strings handed out through the C interface alive until the next such call.
     pub(crate) scratch: String,
     /// The last outline handed out through the C interface.
@@ -568,6 +580,11 @@ impl Engine {
             wiki_images: false,
             joplin: false,
             attachments_on: false,
+            source_mode: false,
+            source_mono: true,
+            html_note: false,
+            current_line: true,
+            source_spans: Vec::new(),
             generation: 0,
             content_x: 0.0,
             doc_height: 0.0,
@@ -579,6 +596,7 @@ impl Engine {
             ed: EditState::default(),
             revision: 0,
             auto_pair: true,
+            auto_pair_wide: true,
             scratch: String::new(),
             outline_cache: Vec::new(),
             page: Page::default(),
@@ -646,9 +664,73 @@ impl Engine {
         }
     }
 
-    /// Parses `text` as this engine reads Markdown (`wiki_images`, `joplin`).
+    /// Parses `text` as this engine reads Markdown (`wiki_images`, `joplin`); in source mode one
+    /// plain paragraph per line (everything shown as written).
     pub(crate) fn parse(&self, text: &str) -> Doc {
+        if self.source_view() {
+            return crate::parse::plain_document(text);
+        }
         self.parsing(|| parse_document(text))
+    }
+
+    /// Runs `f` with the document read as Markdown whatever the mode (the outline, headings).
+    pub(crate) fn with_markdown_doc<T>(&self, f: impl FnOnce(&Doc) -> T) -> T {
+        if !self.source_view() {
+            return f(&self.doc);
+        }
+        let doc = if self.html_note { crate::parse::plain_document("") } else { self.parsing(|| parse_document(&self.text)) };
+        f(&doc)
+    }
+
+    /// Shown as source: source mode, or an HTML note.
+    pub fn source_view(&self) -> bool {
+        self.source_mode || self.html_note
+    }
+
+    /// Source mode on or off (the selection, history and text stay; nothing is a change).
+    pub fn set_source_mode(&mut self, on: bool) {
+        if self.source_mode == on {
+            return;
+        }
+        self.source_mode = on;
+        self.reparse();
+        self.theme_version += 1;
+        // Back in the live view the caret may sit where markers are hidden now.
+        let (a, f) = (self.ed.anchor, self.ed.focus);
+        self.ed.anchor = self.snap(a.min(self.text.len()), 0);
+        self.ed.focus = self.snap(f.min(self.text.len()), 0);
+        self.relayout();
+    }
+
+    /// Source mode in the monospaced font or the body font.
+    pub fn set_source_font(&mut self, mono: bool) {
+        if self.source_mono != mono {
+            self.source_mono = mono;
+            self.theme_version += 1;
+            self.relayout();
+        }
+    }
+
+    /// An HTML note (Joplin's markup_language 2): source only, coloured as HTML.
+    pub fn set_html_note(&mut self, on: bool) {
+        if self.html_note != on {
+            self.html_note = on;
+            self.reparse();
+            self.theme_version += 1;
+            self.relayout();
+        }
+    }
+
+    /// The looks of the source (source mode only).
+    fn update_source_spans(&mut self) {
+        self.source_spans = if !self.source_view() {
+            Vec::new()
+        } else if self.html_note {
+            crate::source::html_spans(&self.text)
+        } else {
+            let doc = self.parsing(|| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_document(&self.text))).ok());
+            doc.map(|d| crate::source::spans(&self.text, &d)).unwrap_or_default()
+        };
     }
 
     /// Runs `f` (a parse) with this engine's reading of Markdown.
@@ -743,8 +825,13 @@ impl Engine {
         // A parser bug must not take the host down: show the text plainly instead.
         let (w, j) = (self.wiki_images, self.joplin);
         let text = &self.text;
-        self.doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, || parse_document(text)))))
-            .unwrap_or_else(|_| crate::parse::plain_document(text));
+        self.doc = if self.source_mode || self.html_note {
+            crate::parse::plain_document(text)
+        } else {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, || parse_document(text)))))
+                .unwrap_or_else(|_| crate::parse::plain_document(text))
+        };
+        self.update_source_spans();
         self.block_info = self.doc.blocks.iter().map(|b| BlockInfo::of(&self.text, b)).collect();
         self.stats.chars = self.text.chars().count() as u32;
         self.stops_filtered = false;
@@ -754,6 +841,10 @@ impl Engine {
     /// After an edit at `at` (`removed` replaced by `inserted`): parses only the paragraph it is in
     /// when that is enough (typing in a paragraph: parse.rs `reparse_edit`), else the whole document.
     pub(crate) fn reparse_edit(&mut self, at: usize, removed: &str, inserted: &str) {
+        // Source mode: the plain document is cheap to make whole, and the colours need the whole parse.
+        if self.source_view() {
+            return self.reparse();
+        }
         let t0 = Instant::now();
         let (w, j) = (self.wiki_images, self.joplin);
         let Some(k) = crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, || crate::parse::reparse_edit(&mut self.doc, &self.text, at, removed, inserted))) else {
@@ -940,6 +1031,9 @@ impl Engine {
                         self.details_state_at(b.range.start).hash(&mut h);
                     }
                     self.span_align(&b.range).hash(&mut h);
+                    if self.source_view() {
+                        (self.source_mono, self.source_sig(&b.range)).hash(&mut h);
+                    }
                     h.finish()
                 };
                 live.insert(key);
@@ -1089,6 +1183,15 @@ impl Engine {
                 }
             }
         }
+        // Source mode: the caret's line, across the whole width.
+        if self.source_view() && self.current_line && self.editable && self.ed.anchor == self.ed.focus {
+            let f = self.ed.focus;
+            let k = self.placed.partition_point(|p| p.src.end < f).min(self.placed.len().saturating_sub(1));
+            if let Some(p) = self.placed.get(k).filter(|p| p.src.start <= f && f <= p.src.end && p.y < y1 && p.y + p.block.height > y0) {
+                let it = Item::Rect { x: -self.content_x, y: 0.0, w: self.last_width, h: p.block.height, color: self.theme.current_line, radius: 0.0 };
+                self.paint_buf.push(&it, self.content_x, p.y);
+            }
+        }
         let (track, thumb) = (with_alpha(self.theme.muted, 0x1C), with_alpha(self.theme.muted, 0x70));
         for p in &self.placed[start..] {
             if p.y > y1 {
@@ -1183,6 +1286,10 @@ impl Engine {
 
     fn gap_before(&self, b: &Block) -> f32 {
         let base = self.theme.base_size;
+        // Source mode: lines follow each other at the same height.
+        if self.source_view() {
+            return 0.0;
+        }
         match b.kind {
             BlockKind::Heading { level, .. } => base * self.theme.heading_gap[(level as usize).clamp(1, 6) - 1],
             _ => base * 0.85,
@@ -1246,6 +1353,7 @@ impl Engine {
         let base = self.theme.base_size;
         let rv = lx.rv;
         match &b.kind {
+            BlockKind::Paragraph(_) if self.source_view() && lx.own => self.source_line(src, b, x, y, w, lx),
             BlockKind::Paragraph(inl) => {
                 // `![[note]]` alone on its line: the note in a box (its source with the caret in it).
                 if self.embeds_on && self.embed_depth == 0 && !rv.at(&b.range) {
@@ -2102,6 +2210,67 @@ impl Engine {
             first = Some(cy + base * 1.2);
         }
         (cy + h - y, first)
+    }
+
+    /// A line in source mode (source.rs): as written, coloured by its looks.
+    fn source_line(&mut self, src: &str, b: &Block, x: f32, y: f32, w: f32, lx: &mut Lx) -> (f32, Option<f32>) {
+        use crate::source::Look;
+        let base = self.theme.base_size;
+        let size = if self.source_mono { base * 0.92 } else { base };
+        let st = ParaStyle { size, color: self.theme.text, bold: false, mono: self.source_mono, line_height: base * 1.65 / size, align: Align::None };
+        let r = b.range.clone();
+        // The last look over each byte wins (inner constructs are listed after outer ones).
+        let mut by: Vec<Option<Look>> = vec![None; r.len()];
+        for (q, l) in crate::source::on_line(&self.source_spans, &r) {
+            for v in &mut by[q.start - r.start..q.end - r.start] {
+                *v = Some(l);
+            }
+        }
+        let syn = |t: crate::highlight::Tok| self.theme.syntax[t as usize];
+        let look = |l: Option<Look>| -> SpanState {
+            use crate::highlight::Tok;
+            let th = &self.theme;
+            match l {
+                None => SpanState::default(),
+                Some(Look::Marker) => SpanState { color: th.marker, ..SpanState::default() },
+                Some(Look::Heading) => SpanState { bold: true, ..SpanState::default() },
+                Some(Look::Strong) => SpanState { bold: true, ..SpanState::default() },
+                Some(Look::Emph) => SpanState { italic: true, ..SpanState::default() },
+                Some(Look::StrongEmph) => SpanState { bold: true, italic: true, ..SpanState::default() },
+                Some(Look::Strike) => SpanState { strike: true, color: th.muted, ..SpanState::default() },
+                Some(Look::Highlight) => SpanState { bg: th.highlight_bg, ..SpanState::default() },
+                Some(Look::Link) => SpanState { color: th.link, ..SpanState::default() },
+                Some(Look::Url) => SpanState { color: th.muted, underline: true, ..SpanState::default() },
+                Some(Look::Code) => SpanState { color: syn(Tok::String), ..SpanState::default() },
+                Some(Look::Math) => SpanState { color: syn(Tok::Number), ..SpanState::default() },
+                Some(Look::ListMarker) | Some(Look::Tag) => SpanState { color: th.accent, ..SpanState::default() },
+                Some(Look::Html) => SpanState { color: syn(Tok::Tag), ..SpanState::default() },
+                Some(Look::Comment) => SpanState { color: syn(Tok::Comment), ..SpanState::default() },
+                Some(Look::Syntax(t)) => SpanState { color: syn(t), ..SpanState::default() },
+            }
+        };
+        let mut f = Flat::new(w);
+        let text = &src[r.clone()];
+        let mut start = 0;
+        for (i, _) in text.char_indices().skip(1).chain(std::iter::once((text.len(), ' '))) {
+            if i < text.len() && by[i] == by[start] {
+                continue;
+            }
+            f.src(src, r.start + start..r.start + i, look(by[start]));
+            start = i;
+        }
+        f.placeholder(r.start);
+        let res = self.place(f, &st, w, x, y, lx, true);
+        (res.height, Some(y + res.first_baseline))
+    }
+
+    /// What a source line's looks depend on (part of its cache key).
+    fn source_sig(&self, r: &R) -> u64 {
+        let mut h = FastHasher::default();
+        for (q, l) in crate::source::on_line(&self.source_spans, r) {
+            (q.start - r.start, q.end - r.start, l).hash(&mut h);
+        }
+        h.finish()
     }
 
     /// An attachment's rectangle (custom.rs `ATTACHMENT`) at (x, y): its height, 0 while the host has
@@ -3712,6 +3881,65 @@ mod tests {
         e.set_selection(f + 1, f + 1);
         e.paint(0.0, 1e6);
         assert!(!e.placed.iter().any(|p| p.block.places.iter().any(|pl| pl.runs.iter().any(|r| !r.atomic && r.src + r.slen > f - p.src.start && r.src <= f - p.src.start && r.slen > 3))));
+    }
+
+    #[test]
+    fn source_mode_shows_the_markdown_as_written() {
+        let text = "# Title\n\nSome **bold** text ![p](a.png)\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nfn x() {}\n```\n";
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.set_text(text.into());
+        e.layout(600.0);
+        let live_h = e.doc_height;
+        e.images.next_request();
+        // Typed something, then switched: history, selection and text stay.
+        e.set_selected_range_u16(text.len(), 0);
+        e.insert_text("x", None);
+        e.set_source_mode(true);
+        assert!(e.source_view());
+        let lines = e.text.lines().count() as f32;
+        let line_h = 15.0 * 1.65;
+        let (top, bottom) = (15.0 * 1.6, 15.0 * 2.0);
+        assert!((e.doc_height - (top + lines * line_h + bottom)).abs() < line_h, "every line the same height: {} for {lines} lines", e.doc_height);
+        assert!(e.doc_height != live_h);
+        assert!(e.images.next_request().is_none(), "no pictures asked for in source mode");
+        assert!(e.customs.next_request().is_none());
+        // The caret may sit in markers the live view hides.
+        e.set_selected_range_u16(1, 0);
+        assert_eq!(e.selected_range_u16(), (1, 0));
+        // Coloured: the heading's `#` in the marker colour, `fn` as a Rust keyword.
+        e.paint(0.0, 1e6);
+        let colors: Vec<u32> = e.paint_buf.cmds.iter().filter(|c| c.kind == crate::paint::CMD_GLYPHS).map(|c| c.color).collect();
+        assert!(colors.contains(&e.theme.marker), "{colors:x?}");
+        assert!(colors.contains(&e.theme.syntax[crate::highlight::Tok::Keyword as usize]));
+        // The current line's background (selection empty).
+        assert!(e.paint_buf.cmds.iter().any(|c| c.kind == crate::paint::CMD_FILL_RECT && c.color == e.theme.current_line));
+        // The outline still reads the Markdown.
+        assert_eq!(e.outline().len(), 1);
+        // Tab types a tab; Shift+Tab takes it off again.
+        let at = e.text.find("Some").unwrap();
+        e.set_selected_range_u16(e.text[..at].encode_utf16().count(), 0);
+        e.command(crate::edit::cmd::TAB);
+        assert!(e.text.contains("\n\tSome"));
+        e.command(crate::edit::cmd::BACKTAB);
+        assert!(e.text.contains("\nSome"));
+        // Back to the live view: still one change to undo (the typed x), text the same.
+        e.set_source_mode(false);
+        assert!(!e.source_view());
+        assert!(e.undo() && e.undo() && e.undo() && e.text == text, "{:?}", e.text);
+    }
+
+    #[test]
+    fn html_notes_are_source_only() {
+        let mut e = Engine::new(false, 15.0);
+        e.set_html_note(true);
+        e.set_text("<h1>T</h1>\n<p>**not bold**</p>\n".into());
+        e.layout(600.0);
+        assert!(e.source_view() && e.outline().is_empty());
+        e.set_source_mode(false);
+        assert!(e.source_view(), "an HTML note has no live view");
+        e.paint(0.0, 1e6);
+        assert!(e.paint_buf.cmds.iter().any(|c| c.kind == crate::paint::CMD_GLYPHS && c.color == e.theme.syntax[crate::highlight::Tok::Tag as usize]));
     }
 
     #[test]

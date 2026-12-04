@@ -135,3 +135,27 @@ keys: <Paste:a\nb>
 after:
 > a
 > b‸
+
+=== 选中后输入右引号 ”：用一对 “” 包起来
+ref: jasper 的 CodeMirror 设置（中文输入法在左右引号之间交替出字，打出的是右引号也按整对包）
+before:
+说⟦你好⟧了
+keys: <Commit:”>
+after:
+说“⟦你好⟧”了
+
+=== 选中后输入右单引号 ’：用一对 ‘’ 包起来
+ref: 同上
+before:
+⟦词⟧
+keys: <Commit:’>
+after:
+‘⟦词⟧’
+
+=== 选中后输入 【：包起来
+ref: jasper 的 CodeMirror 设置
+before:
+⟦标题⟧
+keys: <Commit:【>
+after:
+【⟦标题⟧】

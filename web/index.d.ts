@@ -9,10 +9,10 @@ export declare const EDIT: {
 export declare const THEME: {
   TEXT: 1; MUTED: 2; LINK: 3; MARKER: 4; CODE_BLOCK_BG: 5; CODE_BG: 6; QUOTE_BAR: 7; TABLE_BORDER: 8
   TABLE_HEADER_BG: 9; BACKGROUND: 10; ACCENT: 11; HIGHLIGHT_BG: 12; RULE: 13; ERROR: 14; FIND_BG: 15
-  TABLE_STRIPE: 16; HEADING_SCALE_1: 101; HEADING_GAP_1: 111; LIST_INDENT: 120
+  TABLE_STRIPE: 16; CURRENT_LINE: 17; HEADING_SCALE_1: 101; HEADING_GAP_1: 111; LIST_INDENT: 120
 }
 export declare const FAMILY: { BODY: 1; MONO: 2 }
-export declare const DIALECT: { OBSIDIAN: 0; JOPLIN: 1 }
+export declare const DIALECT: { OBSIDIAN: 0; JOPLIN: 1; HTML: 2 }
 /** Language under which attachments come as custom blocks. */
 export declare const ATTACHMENT: ' attachment'
 export declare const LINK: { URL: 1; WIKI: 2 }
@@ -135,9 +135,19 @@ export interface MarkdownViewOptions {
    * ![a|300] sizes) or 'joplin' (markdown-it with Joplin's defaults: none of those, task boxes only
    * in bullet lists, bare domains are links). Fixed for the view's life.
    */
-  dialect?: 'obsidian' | 'joplin'
+  dialect?: 'obsidian' | 'joplin' | 'html'
   /** Title of the properties panel (default: 属性 / Properties by the browser's language). */
   propertiesLabel?: string
+  /** 'live' (default) or 'source': the Markdown as written, coloured. setMode switches in place. */
+  mode?: 'live' | 'source'
+  /** Source mode's font (default 'mono'). */
+  sourceFont?: 'mono' | 'body'
+  /** Source mode: a faint background on the caret's line (default true). */
+  highlightCurrentLine?: boolean
+  /** Shown while the document is empty. */
+  placeholder?: string
+  /** Full-width brackets / quotes pair as you type (default true); with a selection they always wrap. */
+  autoPairFullWidth?: boolean
 }
 
 /** Loads the engine and fonts the first time, then makes a view filling `container`. */
@@ -172,6 +182,13 @@ export declare class MarkdownView {
   undo(): void
   redo(): void
   setEditable(editable: boolean): void
+  /** 'live' or 'source' (an HTML note is always 'source'). */
+  readonly mode: 'live' | 'source'
+  /** Switches in place: text, history, selection stay; the caret's line stays on screen; not a change. */
+  setMode(mode: 'live' | 'source'): void
+  setSourceOptions(options: { font?: 'mono' | 'body'; highlightCurrentLine?: boolean }): void
+  /** Shown while the document is empty. */
+  placeholder: string
   setDark(dark: boolean): void
   setFontSize(size: number): void
   setThemeColor(key: number, rgba: number): void
@@ -254,6 +271,9 @@ export declare class MdEngine {
   /** Source position of the heading a #fragment points to (heading text, GitHub / Joplin anchor, percent-encoded or not). */
   findHeading(fragment: string): number | null
   setDialect(dialect: number): void
+  setSourceMode(on: boolean): void
+  setSourceOptions(mono: boolean, currentLine: boolean): void
+  setAutoPairWide(on: boolean): void
   setAttachments(on: boolean): void
   setPropertiesLabel(label: string): void
   setFolds(positions: number[]): void

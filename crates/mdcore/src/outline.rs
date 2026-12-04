@@ -65,7 +65,7 @@ pub fn slug(text: &str) -> String {
 impl Engine {
     pub fn outline(&self) -> Vec<Heading> {
         let mut out = Vec::new();
-        collect(&self.text, &self.doc.blocks, &mut out);
+        self.with_markdown_doc(|doc| collect(&self.text, &doc.blocks, &mut out));
         out
     }
 

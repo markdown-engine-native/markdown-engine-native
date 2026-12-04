@@ -28,6 +28,8 @@ pub struct Theme {
     pub marker: u32,
     /// Find matches.
     pub find_bg: u32,
+    /// Source mode: the caret's line.
+    pub current_line: u32,
     /// Code colours, indexed by `highlight::Tok`.
     pub syntax: [u32; crate::highlight::TOK_KINDS],
     /// Heading sizes as multiples of the text size, levels 1–6.
@@ -56,6 +58,7 @@ pub mod keys {
     pub const ERROR: u32 = 14;
     pub const FIND_BG: u32 = 15;
     pub const TABLE_STRIPE: u32 = 16;
+    pub const CURRENT_LINE: u32 = 17;
     /// 101–106: heading size multiple, levels 1–6.
     pub const HEADING_SCALE_1: u32 = 101;
     /// 111–116: space above a heading (× text size), levels 1–6.
@@ -97,6 +100,7 @@ impl Theme {
                 accent: 0x4493_F8FF,
                 marker: 0x6E76_81FF,
                 find_bg: 0xD299_2266,
+                current_line: 0xFFFF_FF0C,
                 // keyword, string, number, comment, type, function, meta, tag, attr, variable, inserted, deleted
                 syntax: [
                     0xFF7B_72FF, 0xA5D6_FFFF, 0x79C0_FFFF, 0x8B94_9EFF, 0xFFA6_57FF, 0xD2A8_FFFF,
@@ -128,6 +132,7 @@ impl Theme {
                 accent: 0x0969_DAFF,
                 marker: 0x8C95_9FFF,
                 find_bg: 0xFFC1_0766,
+                current_line: 0x0000_0009,
                 syntax: [
                     0xCF22_2EFF, 0x0A30_69FF, 0x0550_AEFF, 0x6E77_81FF, 0x9538_00FF, 0x8250_DFFF,
                     0x6639_BAFF, 0x1163_29FF, 0x0550_AEFF, 0x9538_00FF, 0x1163_29FF, 0x8207_1EFF,
@@ -159,6 +164,7 @@ impl Theme {
                 keys::ERROR => &mut self.error,
                 keys::FIND_BG => &mut self.find_bg,
                 keys::TABLE_STRIPE => &mut self.table_stripe,
+                keys::CURRENT_LINE => &mut self.current_line,
                 _ => continue,
             };
             *slot = c;

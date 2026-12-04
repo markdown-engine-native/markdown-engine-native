@@ -355,7 +355,7 @@ enum {
     MD_THEME_TEXT = 1, MD_THEME_MUTED = 2, MD_THEME_LINK = 3, MD_THEME_MARKER = 4,
     MD_THEME_CODE_BLOCK_BG = 5, MD_THEME_CODE_BG = 6, MD_THEME_QUOTE_BAR = 7, MD_THEME_TABLE_BORDER = 8,
     MD_THEME_TABLE_HEADER_BG = 9, MD_THEME_BACKGROUND = 10, MD_THEME_ACCENT = 11, MD_THEME_HIGHLIGHT_BG = 12,
-    MD_THEME_RULE = 13, MD_THEME_ERROR = 14, MD_THEME_FIND_BG = 15, MD_THEME_TABLE_STRIPE = 16,
+    MD_THEME_RULE = 13, MD_THEME_ERROR = 14, MD_THEME_FIND_BG = 15, MD_THEME_TABLE_STRIPE = 16, MD_THEME_CURRENT_LINE = 17,
     MD_THEME_HEADING_SCALE_1 = 101, // ... 106 for level 6 (defaults 2.0 1.5 1.25 1.0 0.875 0.85)
     MD_THEME_HEADING_GAP_1 = 111,   // ... 116 for level 6 (defaults 1.5 1.5 1.2 1.2 1.2 1.2)
     MD_THEME_LIST_INDENT = 120,
@@ -391,7 +391,18 @@ void md_set_attachments(MdEngine *e, bool on);
 // none of those; task boxes only in bullet lists; bare domains (pan.baidu.com) and addresses after
 // quotes are links. Parses the document again: set it before md_set_text. md_to_html_dialect: md_to_html
 // in a dialect.
-enum { MD_DIALECT_OBSIDIAN = 0, MD_DIALECT_JOPLIN = 1 };
+// HTML: an HTML note (Joplin's markup_language 2), never read as Markdown, shown in source mode only.
+enum { MD_DIALECT_OBSIDIAN = 0, MD_DIALECT_JOPLIN = 1, MD_DIALECT_HTML = 2 };
+// Source mode: the Markdown as written — every marker shown, one line after another at the same height,
+// coloured by its syntax (fenced code by its language) — nothing typeset, no pictures, attachments or
+// custom blocks asked for. Selection, history and text stay; switching is not a change. Options: the
+// monospaced font (default) or the body font; a faint background on the caret's line (default on;
+// colour MD_THEME_CURRENT_LINE). Tab in source mode types a tab; Shift+Tab outdents the line; a
+// selection over several lines is indented / outdented by one tab in both modes.
+void md_set_source_mode(MdEngine *e, bool on);
+void md_set_source_options(MdEngine *e, bool mono, bool current_line);
+// Full-width brackets and quotes pair as you type (default on); with a selection they always wrap.
+void md_set_auto_pair_wide(MdEngine *e, bool on);
 void md_set_dialect(MdEngine *e, uint32_t dialect);
 void md_to_html_dialect(const uint8_t *utf8, size_t len, uint32_t dialect, const uint8_t **out, size_t *out_len);
 

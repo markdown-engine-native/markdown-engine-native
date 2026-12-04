@@ -82,6 +82,21 @@ const PAIRS: &[(char, char)] = &[
 /// With a selection, typing one of these wraps it (emphasis, strike, highlight, math).
 const WRAPPERS: &[char] = &['*', '_', '~', '=', '$'];
 
+/// Full-width pairs: they wrap a selection (typed with a selection only; no pairing as you type,
+/// which gets in the way of Chinese input). An input method alternating quotes may give the closing
+/// one (`”`, `’`): it wraps with the pair all the same.
+fn wide_pair(c: char) -> Option<(char, char)> {
+    Some(match c {
+        '（' => ('（', '）'),
+        '【' => ('【', '】'),
+        '「' => ('「', '」'),
+        '《' => ('《', '》'),
+        '“' | '”' => ('“', '”'),
+        '‘' | '’' => ('‘', '’'),
+        _ => return None,
+    })
+}
+
 fn closer_of(c: char) -> Option<char> {
     PAIRS.iter().find(|p| p.0 == c).map(|p| p.1)
 }
@@ -1139,7 +1154,7 @@ impl Engine {
     fn try_pair(&mut self, c: char) -> bool {
         let (lo, hi) = self.ed.range();
         if lo != hi {
-            let Some(cl) = closer_of(c).or_else(|| WRAPPERS.contains(&c).then_some(c)) else { return false };
+            let Some((c, cl)) = wide_pair(c).or_else(|| closer_of(c).or_else(|| WRAPPERS.contains(&c).then_some(c)).map(|cl| (c, cl))) else { return false };
             let inner = self.text[lo..hi].to_string();
             let open = c.len_utf8();
             self.replace(lo..hi, &format!("{c}{inner}{cl}"), lo + open, false);
@@ -1156,6 +1171,9 @@ impl Engine {
             return true;
         }
         let Some(cl) = closer_of(c) else { return false };
+        if !self.auto_pair_wide && wide_pair(c).is_some() {
+            return false;
+        }
         // Only before whitespace, a closer or punctuation; quotes not right after a letter (don't).
         let next_ok = next.is_none_or(|n| n.is_whitespace() || is_closer(n) || ",.;:!?，。；：！？、".contains(n));
         let prev_ok = cl != c || prev.is_none_or(|p| !(p.is_alphanumeric() || p == c));
@@ -1540,7 +1558,11 @@ impl Engine {
         if self.ed.marked.is_some() {
             return;
         }
-        let (lo, _) = self.ed.range();
+        let (lo, hi) = self.ed.range();
+        // A selection over several lines: indent / outdent them all by one tab.
+        if self.text[lo..hi].contains('\n') && self.table_at(lo).is_none() {
+            return self.indent_lines(lo, hi, back);
+        }
         if let Some((i, _)) = self.property_value_at(lo) {
             return self.next_property_value(i, back);
         }
@@ -1579,7 +1601,72 @@ impl Engine {
             // YAML does not allow tabs for indentation.
             let ins = if self.in_front_matter(lo) { "  " } else { "\t" };
             self.replace(lo..hi, ins, lo + ins.len(), false);
+            return;
         }
+        // Source mode: Tab types a tab; Shift+Tab takes one indent off the line.
+        if self.source_view() {
+            if back {
+                self.indent_lines(lo, hi, true);
+            } else {
+                self.replace(lo..hi, "\t", lo + 1, false);
+            }
+        }
+    }
+
+    /// Indents (one tab before each non-empty line) or outdents (one tab or up to 4 spaces off) the
+    /// lines lo..hi touch, as one step; the selection follows its text.
+    fn indent_lines(&mut self, lo: usize, hi: usize, back: bool) {
+        let (start, _) = self.line_bounds(lo);
+        // A selection ending at a line's start does not take that line.
+        let last = if hi > lo && self.text[..hi].ends_with('\n') { hi - 1 } else { hi };
+        let (_, end) = self.line_bounds(last.max(start));
+        let old = self.text[start..end].to_string();
+        let (mut new, mut shift_lo, mut shift_hi) = (String::with_capacity(old.len() + 16), 0isize, 0isize);
+        let mut at = start;
+        for (k, line) in old.split('\n').enumerate() {
+            if k > 0 {
+                new.push('\n');
+            }
+            let delta: isize = if back {
+                let cut = if line.starts_with('\t') { 1 } else { line.bytes().take(4).take_while(|&b| b == b' ').count() };
+                new.push_str(&line[cut..]);
+                -(cut as isize)
+            } else if line.trim().is_empty() {
+                new.push_str(line);
+                0
+            } else {
+                new.push('\t');
+                new.push_str(line);
+                1
+            };
+            // Positions after this line's start move by its change (one inside a removed indent
+            // goes to the line start).
+            // (A selection starting at a line start moves with its text, after the new tab: as
+            // CodeMirror maps a range's start.)
+            if at <= lo {
+                shift_lo += if delta < 0 && lo < at + (-delta) as usize { -((lo - at) as isize) } else { delta };
+            }
+            if at <= hi {
+                shift_hi += if delta < 0 && hi < at + (-delta) as usize { -((hi - at) as isize) } else { delta };
+            }
+            at += line.len() + 1;
+        }
+        if new == old {
+            return;
+        }
+        let (a, f) = (self.ed.anchor, self.ed.focus);
+        let forward = a <= f;
+        let nlo = (lo as isize + shift_lo).max(start as isize) as usize;
+        let nhi = (hi as isize + shift_hi).max(nlo as isize) as usize;
+        self.replace(start..end, &new, nhi, false);
+        if forward {
+            self.ed.anchor = nlo;
+            self.ed.focus = nhi;
+        } else {
+            self.ed.anchor = nhi;
+            self.ed.focus = nlo;
+        }
+        self.relayout();
     }
 
     /// From property value `i`: the next (or previous) value edited in the panel; past the last,

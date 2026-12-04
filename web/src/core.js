@@ -22,13 +22,13 @@ export const EDIT = {
 export const THEME = {
   TEXT: 1, MUTED: 2, LINK: 3, MARKER: 4, CODE_BLOCK_BG: 5, CODE_BG: 6, QUOTE_BAR: 7, TABLE_BORDER: 8,
   TABLE_HEADER_BG: 9, BACKGROUND: 10, ACCENT: 11, HIGHLIGHT_BG: 12, RULE: 13, ERROR: 14, FIND_BG: 15,
-  TABLE_STRIPE: 16, HEADING_SCALE_1: 101, HEADING_GAP_1: 111, LIST_INDENT: 120,
+  TABLE_STRIPE: 16, CURRENT_LINE: 17, HEADING_SCALE_1: 101, HEADING_GAP_1: 111, LIST_INDENT: 120,
 }
 
 export const FAMILY = { BODY: 1, MONO: 2 }
 
 /** Which Markdown the engine reads (MD_DIALECT_*). */
-export const DIALECT = { OBSIDIAN: 0, JOPLIN: 1 }
+export const DIALECT = { OBSIDIAN: 0, JOPLIN: 1, HTML: 2 }
 
 /** Language under which attachments come as custom blocks (a link alone on its line, <video> / <audio>). */
 export const ATTACHMENT = ' attachment'
@@ -225,6 +225,12 @@ export class MdEngine {
   setDialect(dialect) { this.x.md_set_dialect(this.e, dialect) }
   /** Offer links alone on their line and <video> / <audio> to the host (custom blocks of language ATTACHMENT). */
   setAttachments(on) { this.x.md_set_attachments(this.e, on) }
+  /** Source mode: the Markdown as written, coloured, line after line (selection and history stay). */
+  setSourceMode(on) { this.x.md_set_source_mode(this.e, on) }
+  /** Source mode options: monospaced font (else the body font), the caret line's background. */
+  setSourceOptions(mono, currentLine) { this.x.md_set_source_options(this.e, mono, currentLine) }
+  /** Full-width brackets and quotes pair as you type (default on; with a selection they always wrap). */
+  setAutoPairWide(on) { this.x.md_set_auto_pair_wide(this.e, on) }
   /** The properties panel's title (default "Properties"). */
   setPropertiesLabel(label) { this.core.withBytes(label, (p, n) => this.x.md_properties_set_label(this.e, p, n)) }
   setWikiImages(on) { this.x.md_set_wiki_images(this.e, on) }

@@ -131,14 +131,14 @@ const T = {
   },
 
   /** A view showing `url` (a Markdown file) at width × height, for screenshots. */
-  async show(url, { width = 860, height = 900, dark = false, editable = true, find, scrollTo } = {}) {
+  async show(url, { width = 860, height = 900, dark = false, editable = true, find, scrollTo, mode, sourceFont, dialect } = {}) {
     view?.destroy()
     const box = document.getElementById('box')
     box.style.width = width + 'px'
     box.style.height = height + 'px'
     document.body.style.background = dark ? '#0d1117' : '#fff'
     const text = await (await fetch(url)).text()
-    view = new MarkdownView(box, core, { dark, editable, baseUrl: new URL(url, location.href).href })
+    view = new MarkdownView(box, core, { dark, editable, mode, sourceFont, dialect, baseUrl: new URL(url, location.href).href })
     view.setText(text)
     if (find) {
       const i = text.indexOf(find)
@@ -455,6 +455,69 @@ const T = {
       jb.remove()
     }
     ok(core.toHtml('x #t %%c%%', 1).includes('%%c%%') && !core.toHtml('x #t %%c%%', 0).includes('%%c%%'), 'toHtml dialect')
+
+    // Source mode: switched in place, not a change; history and selection stay; lines same height.
+    {
+      const sb = document.createElement('div')
+      sb.style.cssText = 'position:absolute;left:0;top:0;width:700px;height:400px'
+      box.appendChild(sb)
+      const sv = new MarkdownView(sb, core, { fontSize: 16, placeholder: '开始写点什么…' })
+      let changed = 0
+      sv.onTextChange = () => changed++
+      const md = '# 标题\n\n正文 **粗体** ![图](a.png)\n\n' + 'line\n'.repeat(40) + '```js\nlet x = 1\n```\n'
+      sv.setText(md)
+      sv.focus()
+      sv.select(md.indexOf('line') + 20 * 5)
+      sv.insert('Q')
+      changed = 0
+      await frame()
+      const live = sv.engine.docHeight
+      const sel = sv.selection
+      sv.setMode('source')
+      await frame()
+      ok(sv.mode === 'source' && sv.engine.docHeight !== live, 'source mode laid out: ' + live + ' → ' + sv.engine.docHeight)
+      ok(changed === 0 && sv.text.includes('Q') && sv.selection.start === sel.start, 'switching is not a change and keeps the selection')
+      const cr = sv.engine.caretRect
+      ok(cr && cr.y - sv.scroller.scrollTop > -1 && cr.y - sv.scroller.scrollTop < 400, 'the caret line stays in view')
+      // ⌘B / Ctrl+B and ⌘I wrap the selection; without one they insert a pair.
+      const IS_MAC2 = /Mac/.test(navigator.platform)
+      const keyB = (k) => sv.input.dispatchEvent(new KeyboardEvent('keydown', { key: k, metaKey: IS_MAC2, ctrlKey: !IS_MAC2, bubbles: true, cancelable: true }))
+      const w = md.indexOf('正文')
+      sv.select(w, 2)
+      keyB('b')
+      ok(sv.text.includes('**正文**') && sv.selectedText === '正文', 'Cmd+B wraps: ' + sv.text.slice(0, 30))
+      keyB('i')
+      ok(sv.text.includes('***正文***'), 'Cmd+I wraps')
+      sv.select(0)
+      keyB('i')
+      ok(sv.text.startsWith('**#') && sv.selection.start === 1, 'Cmd+I without a selection: a pair, caret inside')
+      sv.undo(); sv.undo(); sv.undo()
+      sv.setMode('live')
+      ok(sv.mode === 'live' && Math.abs(sv.engine.docHeight - live) < 1, 'back to live: ' + sv.engine.docHeight + ' vs ' + live)
+      ok(sv.engine.undo() && !sv.text.includes('Q'), 'history kept across modes')
+      // Empty document with a placeholder: drawn without errors.
+      sv.setText('')
+      await frame()
+      sv.destroy()
+      // An HTML note: source only.
+      const hv = new MarkdownView(sb, core, { fontSize: 16, dialect: 'html' })
+      hv.setText('<p>**x**</p>')
+      hv.setMode('live')
+      ok(hv.mode === 'source' && hv.engine.outline.length === 0, 'an HTML note stays in source mode')
+      hv.destroy()
+      // Full-width pairing can be turned off; wrapping a selection still works.
+      const pv = new MarkdownView(sb, core, { fontSize: 16, autoPairFullWidth: false })
+      pv.setText('ab')
+      pv.focus()
+      pv.select(2)
+      pv.insert('（')
+      ok(pv.text === 'ab（', 'no full-width pairing when off: ' + pv.text)
+      pv.select(0, 2)
+      pv.insert('“')
+      ok(pv.text.startsWith('“ab”'), 'a selection is still wrapped: ' + pv.text)
+      pv.destroy()
+      sb.remove()
+    }
 
     // Fonts: another family list lays out again.
     const h1 = e.docHeight

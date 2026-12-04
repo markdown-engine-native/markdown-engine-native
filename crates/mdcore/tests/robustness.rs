@@ -66,6 +66,11 @@ fn random_markdown_never_panics() {
             if round % 500 == 0 {
                 e.set_cjk_spacing(round % 1000 == 0);
             }
+            // A sixth of the rounds in source mode (switched back and forth), some as HTML notes.
+            if round % 6 == 5 {
+                e.set_source_mode(round % 12 == 5);
+                e.set_html_note(round % 60 == 11);
+            }
             e.set_text(t.clone());
             if laid {
                 e.layout(300.0);
@@ -86,6 +91,7 @@ fn random_markdown_never_panics() {
                     e.command(cmd::DELETE_BACK);
                     e.command(cmd::NEWLINE);
                     e.command(cmd::TAB);
+                    e.command(cmd::BACKTAB);
                     e.command(cmd::LEFT | cmd::EXTEND);
                     e.command(cmd::DOWN);
                     e.fold_at_caret(a % 2 == 0);

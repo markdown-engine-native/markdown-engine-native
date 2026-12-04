@@ -32,6 +32,7 @@ pub mod paint;
 pub mod parse;
 pub mod properties;
 pub mod sample;
+pub mod source;
 pub mod testkit;
 pub mod text;
 pub mod theme;
