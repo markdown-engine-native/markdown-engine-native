@@ -7,7 +7,8 @@
 //   2. fonts installed on this computer, through the Local Font Access API (`queryLocalFonts`,
 //      Chrome / Edge only, the user grants it once);
 //   3. the open fonts that come with this package (`fonts/`, see scripts/fetch-web-fonts.sh).
-// TrueType / OpenType / collections and WOFF are accepted. WOFF2 is not (yet): convert it to TTF.
+// TrueType / OpenType / collections, WOFF (unpacked here by the browser) and WOFF2 (unpacked by the
+// engine) are accepted.
 
 const GENERIC_BODY = 'sans-serif'
 const GENERIC_MONO = 'monospace'
@@ -82,13 +83,11 @@ async function unwoff(src) {
   return out
 }
 
-/** Font file bytes in a form the engine reads (sfnt); throws for formats it cannot use. */
+/** Font file bytes in a form the engine reads: WOFF unwrapped, everything else (sfnt, WOFF2) as is. */
 export async function toSfnt(buf) {
   const b = bytesOf(buf)
   const sig = b.length >= 4 ? String.fromCharCode(b[0], b[1], b[2], b[3]) : ''
-  if (sig === 'wOFF') return unwoff(b)
-  if (sig === 'wOF2') throw new Error('WOFF2 fonts are not supported yet: use the TTF / OTF / WOFF file')
-  return b
+  return sig === 'wOFF' ? unwoff(b) : b
 }
 
 /**
@@ -136,7 +135,7 @@ export class MdFonts {
   async addData(buf) {
     const sfnt = await toSfnt(buf)
     const names = this.core.registerFont(sfnt)
-    if (!names.length) throw new Error('not a font file')
+    if (!names.length) throw new Error('not a font file (TTF / OTF / TTC / WOFF / WOFF2), or a damaged one')
     return names
   }
 
@@ -157,7 +156,7 @@ export class MdFonts {
 
   /**
    * Sets everything up. All parts are optional:
-   *   fonts:   web fonts of the host, [{ url } | { data: ArrayBuffer }, ...] (TTF / OTF / WOFF)
+   *   fonts:   web fonts of the host, [{ url } | { data: ArrayBuffer }, ...] (TTF / OTF / TTC / WOFF / WOFF2)
    *   body:    family names for body text, best first (default: the families of `fonts` not in `mono`)
    *   mono:    family names for code
    *   local:   'granted' (default: use this computer's fonts if the user allowed it before, without

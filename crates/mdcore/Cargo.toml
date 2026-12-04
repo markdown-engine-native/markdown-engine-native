@@ -1,6 +1,6 @@
 [package]
 name = "mdcore"
-version = "0.33.0"
+version = "0.33.1"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
@@ -26,6 +26,11 @@ ratex-katex-fonts = "=0.1.16"
 # Word boundaries for double-click / long press, with the dictionary for Chinese and Japanese
 # (already built for parley; `auto` adds the dictionary and the small Southeast Asian models).
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data", "auto"] }
+
+# The browser build: WOFF2 web fonts the host configures are unpacked here (pure Rust, a port of
+# Google's woff2; only its Brotli decoder, no zlib: WOFF 1 is unpacked by the browser).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wuff = { version = "0.2.10", default-features = false, features = ["brotli"] }
 
 # The Android binding (src/jni.rs): the raw JNI types only.
 [target.'cfg(target_os = "android")'.dependencies]

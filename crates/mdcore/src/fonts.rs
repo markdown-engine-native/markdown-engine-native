@@ -38,11 +38,28 @@ pub fn generation() -> u64 {
     GENERATION.load(Ordering::Relaxed)
 }
 
-/// Adds a font file (TrueType / OpenType, or a collection) for every engine of the process, on top
+/// A WOFF2 file unpacked to a plain font file in the browser build (web fonts); anything else as
+/// it is. None: a WOFF2 file that cannot be unpacked (or WOFF2 outside the browser build).
+fn unpack(data: Vec<u8>) -> Option<Vec<u8>> {
+    if !data.starts_with(b"wOF2") {
+        return Some(data);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        wuff::decompress_woff2(&data).ok()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+/// Adds a font file (TrueType / OpenType, or a collection; WOFF2 in the browser build) for every engine of the process, on top
 /// of the system fonts (in the browser, the only fonts there are). Returns the family names of the
 /// faces it holds (no duplicates); empty when the data is not a font. Engines pick the new faces up
 /// at their next layout: name the family in a family list (`md_theme_set_family`) to use it.
 pub fn register(data: Vec<u8>) -> Vec<String> {
+    let Some(data) = unpack(data) else { return Vec::new() };
     let blob = Blob::<u8>::new(Arc::new(data));
     let mut guard = base().lock().unwrap_or_else(|e| e.into_inner());
     let added = guard.0.register_fonts(blob, None);

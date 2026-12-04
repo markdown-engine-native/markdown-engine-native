@@ -1793,7 +1793,8 @@ thread_local! {
     static OUTLINE: std::cell::RefCell<(Vec<crate::paint::PathOp>, Vec<MdPathOp>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
-/// Registers a font file (TrueType / OpenType / collection) for every engine of the process. The
+/// Registers a font file (TrueType / OpenType / collection; WOFF2 too in the browser build) for
+/// every engine of the process. The
 /// family names it holds, one per line, go to `names` (valid until the next call on this thread);
 /// returns how many there are (0: not a font). Engines use it from their next layout on when a
 /// family list names it (`md_theme_set_family`). In the browser there are no system fonts: the web

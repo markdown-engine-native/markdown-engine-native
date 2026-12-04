@@ -172,12 +172,23 @@ const T = {
     const names1 = core.registerFont(ttf)
     const names2 = core.registerFont(back)
     if (!names1.length || names1.join() !== names2.join()) problems.push(`WOFF round trip: ${names1} vs ${names2}`)
-    try {
-      await toSfnt(new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0, 0, 0, 0]))
-      problems.push('WOFF2 should be refused with a message')
-    } catch (err) {
-      if (!/WOFF2/.test(err.message)) problems.push('WOFF2 message: ' + err.message)
+    // WOFF2: unpacked by the engine (wuff); a broken one is refused.
+    const fonts = fontsOf(core)
+    const woff2Names = await fonts.addUrl('/tests/fonts/inter-latin-400.woff2').catch((err) => problems.push('WOFF2: ' + err.message))
+    if (!Array.isArray(woff2Names) || woff2Names[0] !== 'Inter') problems.push('WOFF2 families: ' + JSON.stringify(woff2Names))
+    else {
+      const w = new MdEngine(core, { fontSize: 16 })
+      w.setThemeFamily(FAMILY.BODY, 'Inter')
+      w.setText('Woff two')
+      w.layout(400)
+      const l = w.paint(0, 100)
+      const f = core.u32(l.cmds + 8)
+      const g = core.dv.getUint16(l.glyphIds, true)
+      const o = l.glyphCount ? w.glyphOutline(f, g) : null
+      if (!o || o.count < 2) problems.push('WOFF2 font: no outline drawn')
+      w.free()
     }
+    if (core.registerFont(new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0, 0, 0, 0])).length) problems.push('a broken WOFF2 was registered')
     if (core.registerFont(new Uint8Array([1, 2, 3, 4])).length) problems.push('garbage registered as a font')
     // Family lists reach the engine: a document in that family uses its glyphs.
     const e = new MdEngine(core, { fontSize: 16 })

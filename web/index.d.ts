@@ -34,7 +34,7 @@ export declare class MdCore {
   htmlToMarkdown(html: string): string | null
   /** null when the formula is fine, otherwise the error message. */
   mathCheck(tex: string, display?: boolean): string | null
-  /** Registers a TrueType / OpenType file (sfnt) for every engine; returns its family names. */
+  /** Registers a font file (TrueType / OpenType / collection / WOFF2) for every engine; returns its family names. */
   registerFont(bytes: Uint8Array): string[]
 }
 
@@ -43,7 +43,7 @@ export declare function loadCore(wasm?: string | URL | Response | ArrayBuffer | 
 
 export interface FontSource { url?: string | URL; data?: ArrayBuffer | Uint8Array }
 export interface FontsConfig {
-  /** The host's web fonts: TTF / OTF / TTC / WOFF (WOFF2 not yet). Their families come first. */
+  /** The host's web fonts: TTF / OTF / TTC / WOFF / WOFF2. Their families come first. */
   fonts?: FontSource[]
   /** Family names for body text, best first (default: the families of `fonts` not in `mono`). */
   body?: string[]
@@ -86,7 +86,7 @@ export declare class MdFonts {
   onChange(listener: () => void): () => void
 }
 export declare function fontsOf(core: MdCore): MdFonts
-/** Font file bytes → sfnt (unwraps WOFF); throws for WOFF2. */
+/** Font file bytes in a form registerFont takes (unwraps WOFF; WOFF2 is unpacked by the engine). */
 export declare function toSfnt(data: ArrayBuffer | Uint8Array): Promise<Uint8Array>
 
 export interface Link { kind: 'url' | 'wiki'; target: string }

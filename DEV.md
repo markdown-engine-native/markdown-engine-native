@@ -163,7 +163,7 @@ import { createMarkdownView } from 'markdown-engine-native'
 
 const view = await createMarkdownView(document.getElementById('editor'), {
   fonts: {                                   // 第一次调用时配置整页的字体，之后的视图共用
-    fonts: [{ url: '/fonts/LXGWWenKai.ttf' }], // 宿主的网页字体（TTF / OTF / TTC / WOFF）
+    fonts: [{ url: '/fonts/LXGWWenKai.woff2' }], // 宿主的网页字体（TTF / OTF / TTC / WOFF / WOFF2）
     body: ['LXGW WenKai'], mono: [],          // 可选：正文 / 代码用哪些字体族，靠前的优先
     local: 'granted',                         // 用户允许过就读本机字体（Chrome / Edge）
     bundled: '/md-fonts/',                    // 随包字体放在哪（把 web/fonts/ 拷过去）；false 不用
@@ -188,7 +188,7 @@ view.resolveImage = (url) => url.startsWith(':/') ? resourceUrl(url.slice(2)) : 
 
 引擎自己排版，要拿到字体文件的原始数据；浏览器不给网页读系统字体和 CSS 字体的数据，所以字体都要注册给引擎（`md_fonts_register`，所有引擎共用）。来源按优先顺序（靠前的字体族排在前面）：
 
-1. **宿主配置的网页字体**：`fonts: [{ url } | { data }]`，支持 TTF、OTF、TTC 和 WOFF（浏览器自带的解压）；WOFF2 暂不支持（要另加解码器），请给 TTF。
+1. **宿主配置的网页字体**：`fonts: [{ url } | { data }]`，支持 TTF、OTF、TTC、WOFF（浏览器自带的解压）和 WOFF2（核心里用 [wuff](https://github.com/nicoburns/wuff) 解开，只在网页版里有；macOS / 安卓的 `md_fonts_register` 不收 WOFF2）。
 2. **本机字体**：Chrome / Edge 的 Local Font Access（`queryLocalFonts`）。`local: 'granted'` 只在用户以前允许过时直接用；第一次要在点击事件里调 `fonts.useLocalFonts({ prompt: true })`，浏览器会问一次。每种用途（英文、中文、等宽）各挑一个已安装的字体族，只读常规、粗体、斜体。
 3. **随包的开源字体**（`scripts/fetch-web-fonts.sh` 下载，SIL OFL 1.1）：Inter、JetBrains Mono、Noto Sans SC（默认是 GB 2312 常用字版，约 4~5 MB；`bundled: { cjkFull: true }` 用完整版约 17 MB）。只加载前两种来源没覆盖的用途。
 
@@ -202,14 +202,14 @@ view.resolveImage = (url) => url.startsWith(':/') ? resourceUrl(url.slice(2)) : 
 
 `scripts/test-web.sh`（`scripts/test.sh` 在装了 Chrome 时也会跑）：node 脚本（`web/test/run.mjs`，只用 node 自带的功能）在 127.0.0.1 上起静态服务、启动无界面 Chrome，经调试协议：
 
-- 浏览器里的单元检查：WOFF 解包、字体注册、字形轮廓、转 HTML、公式检查；
+- 浏览器里的单元检查：WOFF / WOFF2 解包、字体注册、字形轮廓、转 HTML、公式检查；
 - 宿主接口检查：设正文不算修改、插入 / 撤销 / 替换、复制剪切（三种格式）、粘贴 HTML / 原文 / 图片、⌘ 点击链接和 `[[…]]` 和标签、只读、`[[…]]` 解析、嵌入笔记、图片、自定义块和写回、查找替换、换字号重新排版；
 - `tests/editing/*.cases`：按键用 `Input.dispatchKeyEvent`（真实的 keydown → 视图的按键处理），打字是带文字的按键，`<Marked:…>` 用 `Input.imeSetComposition`（并检查引擎里确实是组字状态），`<Commit:…>` 用 `Input.insertText`，`<Paste:…>` 是粘贴事件；每步检查光标有位置，最后检查结果和撤销到底；
 - 截图：样张的浅色、深色、编辑时，和每帧的绘制耗时。
 
 ### 还没有做的（网页）
 
-触屏上的长按选词和选区把手、读屏、拼写检查、属性面板里直接改值、大图查看器、GIF 动图、彩色 emoji（emoji 字体没有轮廓，现在画不出来）、WOFF2。Firefox 和 Safari 没有自动测试（只在 Chrome 上跑），手动试过再说。
+触屏上的长按选词和选区把手、读屏、拼写检查、属性面板里直接改值、大图查看器、GIF 动图、彩色 emoji（emoji 字体没有轮廓，现在画不出来）。Firefox 和 Safari 没有自动测试（只在 Chrome 上跑），手动试过再说。
 
 ## 编译（macOS）
 

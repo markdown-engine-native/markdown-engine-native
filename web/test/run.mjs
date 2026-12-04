@@ -1,7 +1,7 @@
 // Web tests: serves the repository on 127.0.0.1, starts headless Chrome and drives web/test/index.html
 // through the DevTools protocol. No packages needed (Node 22+: fetch, WebSocket).
 //
-//   node web/test/run.mjs [--cases tests/editing] [--only <title part>] [--shots <dir>] [--headed]
+//   node web/test/run.mjs [--cases tests/editing] [--only <title part>] [--shots <dir>] [--headed] [--fonts local|bundled]
 //
 // Suites: browser unit checks (fonts, WOFF, HTML), the editing scenarios tests/editing/*.cases with
 // real key events / input method events into the view's textarea (as the macOS --cases and Android
@@ -28,7 +28,7 @@ const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/M
 
 // ---- static server (127.0.0.1 only) ----
 
-const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.otf': 'font/otf', '.ttc': 'font/collection', '.woff': 'font/woff' }
+const MIME = { '.woff2': 'font/woff2', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.wasm': 'application/wasm', '.json': 'application/json', '.md': 'text/markdown; charset=utf-8', '.png': 'image/png', '.jpg': 'image/jpeg', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.ttf': 'font/ttf', '.otf': 'font/otf', '.ttc': 'font/collection', '.woff': 'font/woff' }
 const server = createServer(async (req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
   const file = join(ROOT, path)
@@ -121,7 +121,10 @@ await mkdir(join(ROOT, 'target/web-test'), { recursive: true })
 const testTtf = ['/System/Library/Fonts/Supplemental/Arial.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'].find(existsSync)
 if (testTtf) await writeFile(join(ROOT, 'target/web-test/test.ttf'), await readFile(testTtf))
 
-const fonts = await evaluate(`T.init(${JSON.stringify({ local: 'granted', bundled: existsSync(join(ROOT, 'web/fonts/fonts.json')) ? undefined : false })})`)
+// --fonts bundled: only the fonts that come with the package (what a browser without local font access gets).
+const FONTS = opt('--fonts', 'local')
+const fontsConfig = FONTS === 'bundled' ? { local: 'never' } : { local: 'granted', bundled: existsSync(join(ROOT, 'web/fonts/fonts.json')) ? undefined : false }
+const fonts = await evaluate(`T.init(${JSON.stringify(fontsConfig)})`)
 console.log('fonts:', JSON.stringify(fonts))
 
 let failed = 0

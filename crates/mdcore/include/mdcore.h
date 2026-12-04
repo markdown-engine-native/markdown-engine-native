@@ -364,7 +364,8 @@ void md_theme_set_color(MdEngine *e, uint32_t key, uint32_t rgba);
 void md_theme_set_value(MdEngine *e, uint32_t key, float value);
 void md_theme_reset(MdEngine *e);
 
-// Fonts. md_fonts_register adds a font file (TrueType / OpenType / collection) for every engine of
+// Fonts. md_fonts_register adds a font file (TrueType / OpenType / collection; in the browser build
+// also WOFF2) for every engine of
 // the process; the family names it holds go to `names`, one per line (valid until the next call on
 // this thread); returns how many (0 = not a font). Engines pick it up at their next md_layout once
 // a family list names it. In the browser there are no system fonts: the web shell registers them all.
