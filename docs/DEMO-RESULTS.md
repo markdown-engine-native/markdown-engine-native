@@ -725,3 +725,6 @@ macOS 有、安卓没有的三样补上了。
 - **页内锚点**：`find_heading` 也认 Joplin 的锚点（uslug：连续的 `-` 合一、重复标题 `-1` `-2`）和百分号编码的锚点；网页视图点 `[x](#标题)` 直接滚过去。
 - **附件**（`md_set_attachments` / 网页 `resolveAttachment`）：单独一行的链接、`<video>` / `<audio>` 作为语言 `" attachment"` 的自定义块交给宿主，宿主给高度就在链接下面（`<video>` / `<audio>` 的位置）放播放器、PDF 查看器。网页的自定义块加 `ctx.setHeight`（mermaid 这类异步画完再改高度），`height` 可以返回 Promise；`setText` 时立即给出的回答当场排版（原来要等下一次排版）。属性面板标题按浏览器语言（`propertiesLabel`）。
 **测试**：单元测试 124（新加 Tab、Joplin 模式、CommonMark 细节、附件、宽表格横向滚动）、编辑场景 186、macOS 真实按键 186、Swift 包接口、网页（接口检查新加 Joplin 模式、附件、异步高度、锚点跳转）全部通过；安卓库编译通过。Swift 包的宽表格横扫检查中途连续失败过几次，用 v0.33.1 对照和逐步打印确认是窗口、鼠标在屏幕上的状态造成的偶发，和改动无关，之后稳定通过。暂不做：`[toc]`、HTML 表格格子里的 `<ul>`、脚注集中到文末，以及 Joplin 默认关的 `++插入++`、`~下标~`、`^上标^`、emoji 短代码、定义列表、缩写、多行表格、abc（等用户决定）。
+
+**v0.34.1（Joplin 的自动链接）**：jasper 复查 v0.34.0 后更正：Joplin 在 setupLinkify.ts 里关掉了 linkify 的模糊识别（fuzzyLink / fuzzyIP / fuzzyEmail），另加 `file:`。v0.34.0 按之前的说法识别裸域名，结果 `Node.js`、`Vue.js`、`buffer.js` 这类词（约 15 篇，标题里也有）都成了链接。现在 Joplin 模式只认带协议的网址（`http://` `https://` `ftp://` `file:` `mailto:`，没有 `www.`），引号、方括号后面的也认（`(标题)[https://…]`），方括号不配对时末尾的 `]` 不算网址。两种模式：链接文字里不再识别网址（`[https://x](https://x)` 原来输出嵌套的 `<a>`）。Joplin 模式：表格后面紧跟的不带 `|` 的行算表格的一行（GFM）。都和按 Joplin 设置的 markdown-it 对照过。
+**测试**：单元 124、编辑场景 186、macOS 真实按键 186、网页 186 通过。Swift 包接口的宽表格横扫检查时好时坏：这台 Mac 接着两块屏幕，合成滚轮事件换算窗口坐标时受屏幕状态影响（加一行打印就通过）；引擎的横向滚动用单元测试单独确认过，检查本身之后改稳。

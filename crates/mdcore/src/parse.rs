@@ -142,46 +142,6 @@ fn scan_entity(s: &str, i: usize) -> Option<usize> {
     entity_text(candidate).map(|_| i + semi + 1)
 }
 
-/// A bare domain at `i` (Joplin's linkify): `pan.baidu.com/s/1`, `duck.ai`, `HE.net`. Labels of
-/// letters, digits and `-`, the last one a common top-level domain or any two letters (linkify-it's
-/// rule), then an optional path. Its end.
-fn scan_bare_domain(s: &str, i: usize) -> Option<usize> {
-    const TLDS: &[&str] = &["com", "net", "org", "edu", "gov", "info", "biz", "pro", "web", "xxx", "aero", "asia", "coop", "museum", "name", "shop"];
-    let b = s.as_bytes();
-    let mut j = i;
-    let mut labels = 0;
-    let mut last = i..i;
-    loop {
-        let start = j;
-        while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'-') {
-            j += 1;
-        }
-        if j == start || b[start] == b'-' || b[j - 1] == b'-' {
-            return None;
-        }
-        labels += 1;
-        last = start..j;
-        if j + 1 < b.len() && b[j] == b'.' && b[j + 1].is_ascii_alphanumeric() {
-            j += 1;
-            continue;
-        }
-        break;
-    }
-    let tld = &s[last];
-    let tld_ok = TLDS.iter().any(|t| t.eq_ignore_ascii_case(tld)) || (tld.len() == 2 && tld.bytes().all(|c| c.is_ascii_alphabetic()));
-    // Not part of an e-mail address or a longer word (`a.b@c.d`, `file.md5`).
-    if labels < 2 || !tld_ok || matches!(b.get(j), Some(b'@' | b'_')) || b.get(j).is_some_and(|c| c.is_ascii_alphanumeric()) {
-        return None;
-    }
-    // A path, query or port, by the bare address rules.
-    if matches!(b.get(j), Some(b'/' | b':' | b'?' | b'#')) {
-        let tail = format!("http://{}", &s[j..]);
-        if let Some(end) = scan_bare_url(&tail, 0) {
-            return Some(j + end - 7);
-        }
-    }
-    Some(j)
-}
 
 /// The inline HTML elements the engine draws; any other tag stays text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -456,6 +416,19 @@ pub fn with_wiki_images<T>(on: bool, f: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore(WIKI_IMAGES.with(|w| w.replace(on)));
     f()
+}
+
+thread_local! {
+    /// Parsing a link's text: no bare addresses in it (a link in a link).
+    static NO_AUTOLINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Parses a link's text (no bare addresses inside: `[https://x](https://x)` is one link).
+fn parse_link_text(s: &str, base: usize) -> Vec<Inline> {
+    let before = NO_AUTOLINK.with(|n| n.replace(true));
+    let out = parse_inlines(s, base);
+    NO_AUTOLINK.with(|n| n.set(before));
+    out
 }
 
 thread_local! {
@@ -1500,7 +1473,10 @@ fn parse_blocks_from(lines: &[Line], top: bool, para_first: bool, unwrap: &mut V
                         let mut j = i + 2;
                         while j < lines.len() {
                             let lt = lines[j];
-                            if lt.is_blank() || !lt.text.contains('|') {
+                            // GFM (Joplin): any line goes on the table until a blank line or another
+                            // block; Obsidian's needs a `|`.
+                            let ends = if joplin() { starts_block(lt.text) } else { !lt.text.contains('|') };
+                            if lt.is_blank() || ends {
                                 break;
                             }
                             let mut row = row_of(lt);
@@ -2038,7 +2014,7 @@ fn scan_inline_html(s: &str, i: usize, base: usize) -> Option<(Inline, usize)> {
         return None;
     }
     let (cs, ce) = find_html_close(s, t.end, name)?;
-    let children = parse_inlines(&s[t.end..cs], base + t.end);
+    let children = if tag == HtmlTag::Link { parse_link_text(&s[t.end..cs], base + t.end) } else { parse_inlines(&s[t.end..cs], base + t.end) };
     Some((Inline { range: base + i..base + ce, kind: InlineKind::Html { tag, open, close: Some(base + cs..base + ce), children } }, ce))
 }
 
@@ -2087,14 +2063,18 @@ fn scan_angle_autolink(s: &str, i: usize) -> Option<(R, usize)> {
     (scheme_ok || email_ok).then_some((i + 1..i + 1 + close, i + close + 2))
 }
 
-/// A bare `http://`, `https://` or `www.` address starting at `i`: its end. It runs to a blank,
-/// `<` or a non-ASCII character (Chinese text right after an address is not part of it), minus
-/// trailing punctuation and unbalanced closing parentheses (GFM).
+/// A bare `http://`, `https://` or `www.` address starting at `i` (GFM; Joplin's linkify, which
+/// has its fuzzy matching turned off: `http://`, `https://`, `ftp://`, `file:`, `mailto:`, no
+/// `www.`): its end. It runs to a blank, `<` or a non-ASCII character (Chinese text right after an
+/// address is not part of it), minus trailing punctuation and unbalanced closing parentheses (and
+/// in Joplin's, brackets).
 fn scan_bare_url(s: &str, i: usize) -> Option<usize> {
     let rest = &s[i..];
+    let prefixes: &[&str] = if joplin() { &["https://", "http://", "ftp://", "file:", "mailto:"] } else { &["https://", "http://", "www."] };
     // Compare bytes: slicing `rest` at the prefix length could land inside a Chinese character.
-    let prefix = ["https://", "http://", "www."]
-        .into_iter()
+    let prefix = prefixes
+        .iter()
+        .copied()
         .find(|p| rest.len() > p.len() && rest.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes()))?;
     let b = rest.as_bytes();
     let mut end = b.iter().position(|&c| c.is_ascii_whitespace() || c == b'<' || c >= 0x80).unwrap_or(b.len());
@@ -2103,6 +2083,7 @@ fn scan_bare_url(s: &str, i: usize) -> Option<usize> {
         match last {
             Some(b'?' | b'!' | b'.' | b',' | b':' | b'*' | b'_' | b'~' | b'\'' | b'"' | b';') => end -= 1,
             Some(b')') if b[..end].iter().filter(|&&c| c == b'(').count() < b[..end].iter().filter(|&&c| c == b')').count() => end -= 1,
+            Some(b']') if joplin() && b[..end].iter().filter(|&&c| c == b'[').count() < b[..end].iter().filter(|&&c| c == b']').count() => end -= 1,
             _ => break,
         }
     }
@@ -2326,7 +2307,7 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                     })
                 } else if s[at..].starts_with('[') {
                     scan_link(s, at).or_else(|| scan_ref_link(s, at)).map(|(text_end, end)| {
-                        let children = parse_inlines(&s[at + 1..text_end], base + at + 1);
+                        let children = parse_link_text(&s[at + 1..text_end], base + at + 1);
                         (
                             Inline {
                                 range: base + i..base + end,
@@ -2349,11 +2330,9 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                 && (i == 0
                     || matches!(b[i - 1], b' ' | b'\t' | b'\n' | b'*' | b'_' | b'~' | b'(')
                     || b[i - 1] >= 0x80
-                    || (joplin() && matches!(b[i - 1], b'"' | b'\''))) =>
+                    || (joplin() && matches!(b[i - 1], b'"' | b'\'' | b'['))) =>
             {
-                let url = if matches!(c, b'h' | b'w' | b'H' | b'W') { scan_bare_url(s, i) } else { None };
-                // Joplin (linkify): a bare domain too, not inside a word.
-                let url = url.or_else(|| if joplin() && (i == 0 || !b[i - 1].is_ascii_alphanumeric()) { scan_bare_domain(s, i) } else { None });
+                let url = if NO_AUTOLINK.with(|n| n.get()) { None } else { scan_bare_url(s, i) };
                 url.map(|end| (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + i..base + end } }, end))
             }
             b'%' if s[i..].starts_with("%%") && !joplin() => s[i + 2..].find("%%").map(|close| {
@@ -2510,13 +2489,24 @@ mod tests {
         // Task boxes only in bullet lists.
         assert!(!joplin_html("1. [ ] x\n").contains("checkbox"), "{}", joplin_html("1. [ ] x\n"));
         assert!(joplin_html("- [ ] x\n").contains("checkbox"));
-        // Linkify: bare domains (two-letter or common top-level domains), addresses after quotes.
-        // markdown-it: pan.baidu.com/s/1, HE.net, duck.ai, c.md are links; a.b is not.
+        // Linkify as Joplin sets it up (setupLinkify.ts: fuzzyLink, fuzzyIP, fuzzyEmail off; `file:`
+        // added): only addresses with a scheme, also after quotes and brackets; no `www.`, bare
+        // domains (`Node.js`) or e-mail addresses.
         with_joplin(true, || {
-            let n = parse_inlines("see \"https://a.com/x\" and pan.baidu.com/s/1 HE.net duck.ai a.b c.md me@x.com", 0);
-            let links: Vec<&str> = n.iter().filter(|x| matches!(x.kind, InlineKind::AutoLink { .. })).map(|x| &"see \"https://a.com/x\" and pan.baidu.com/s/1 HE.net duck.ai a.b c.md me@x.com"[x.range.clone()]).collect();
-            assert_eq!(links, vec!["https://a.com/x", "pan.baidu.com/s/1", "HE.net", "duck.ai", "c.md"]);
+            let t = "see \"https://a.com/x\" Node.js pan.baidu.com www.example.com/a a@b.com ftp://x.org mailto:a@b.com (t)[https://c.com/d] file:///tmp/a";
+            let n = parse_inlines(t, 0);
+            let links: Vec<&str> = n.iter().filter(|x| matches!(x.kind, InlineKind::AutoLink { .. })).map(|x| &t[x.range.clone()]).collect();
+            assert_eq!(links, vec!["https://a.com/x", "ftp://x.org", "mailto:a@b.com", "https://c.com/d", "file:///tmp/a"]);
         });
+        // A table row needs no `|` in GFM (Joplin): the line after the table is its last row.
+        let t = joplin_html("| a | b |\n|---|---|\n| 1 | 2 |\n移除记录\n");
+        assert!(t.contains("移除记录") && !t.contains("<p>移除记录"), "{t}");
+        assert!(html("| a | b |\n|---|---|\n| 1 | 2 |\n移除记录\n").contains("<p>移除记录"), "Obsidian: a paragraph");
+        // No link inside a link's text (both dialects).
+        for j in [false, true] {
+            let h = with_joplin(j, || html("[https://x.com](https://x.com)"));
+            assert_eq!(h.matches("<a ").count(), 1, "{h}");
+        }
         // Obsidian (GFM) does not link bare domains.
         assert!(!kinds(&parse_inlines("pan.baidu.com", 0)).contains(&"auto"));
     }
