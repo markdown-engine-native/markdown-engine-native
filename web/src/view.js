@@ -76,6 +76,9 @@ export class MarkdownView {
    * @param {boolean} [o.highlightCurrentLine=true] source mode: a faint background on the caret's line
    * @param {string} [o.placeholder] shown while the document is empty
    * @param {boolean} [o.autoPairFullWidth=true] full-width brackets / quotes pair as you type (with a selection they always wrap)
+   * @param {'ltr'|'rtl'} [o.direction='ltr'] the document's own direction: that of empty lines and lines without
+   *   letters. Paragraphs, list items, quotes and tables read in the direction of their first letter anyway
+   *   (Arabic, Hebrew, Persian, Urdu: right to left, markers and the first table column on the right)
    */
   constructor(container, core, o = {}) {
     injectStyle()
@@ -140,6 +143,9 @@ export class MarkdownView {
     this._currentLine = o.highlightCurrentLine ?? true
     this.engine.setSourceOptions(this._sourceMono, this._currentLine)
     if (o.autoPairFullWidth === false) this.engine.setAutoPairWide(false)
+    if (o.direction === 'rtl') this.engine.setDefaultRtl(true)
+    this._direction = o.direction === 'rtl' ? 'rtl' : 'ltr'
+    this._coverTimer = 0
     this._html = o.dialect === 'html'
     this._mode = o.mode === 'source' || this._html ? 'source' : 'live'
     if (this._mode === 'source') this.engine.setSourceMode(true)
@@ -166,12 +172,24 @@ export class MarkdownView {
     return this.engine.text
   }
 
+  /** The document's own direction ('ltr' / 'rtl'): that of empty lines and lines without letters. */
+  get direction() {
+    return this._direction
+  }
+
+  set direction(dir) {
+    this._direction = dir === 'rtl' ? 'rtl' : 'ltr'
+    this.engine.setDefaultRtl(this._direction === 'rtl')
+    this._relayout(true)
+  }
+
   /** Replaces the document (not a user change: onTextChange is not called; undo starts over). */
   setText(text) {
     this._images = new Map()
     this.engine.resetImages()
     this.engine.setEmbeds(!!this.resolveEmbed)
     this.engine.setText(text ?? '')
+    this.fonts.coverText(text ?? '')
     // Answers given right away (custom block heights, [[…]], notes) need another layout.
     if (this._serve() && this._width > 0) this.engine.layout(this._width)
     this._lastRevision = this.engine.revision
@@ -437,6 +455,7 @@ export class MarkdownView {
     cancelAnimationFrame(this._frame)
     clearInterval(this._blink)
     clearInterval(this._autoScroll)
+    clearTimeout(this._coverTimer)
     this._resizeObserver.disconnect()
     this._offFonts()
     this._removeListeners()
@@ -783,7 +802,11 @@ export class MarkdownView {
       this._lastRevision = rev
       if (this._serve()) e.layout(this._width)
       this._afterLayout()
-      this.onTextChange?.(e.text)
+      const text = e.text
+      this.onTextChange?.(text)
+      // Typed Arabic, Thai, Hindi…: read a font for it (a moment later, not on every key).
+      clearTimeout(this._coverTimer)
+      this._coverTimer = setTimeout(() => !this._destroyed && this.fonts.coverText(text), 250)
     } else {
       this._afterLayout()
     }
@@ -1090,10 +1113,10 @@ export class MarkdownView {
     const word = IS_MAC ? ev.altKey : ev.ctrlKey
     switch (k) {
       case 'ArrowLeft':
-        cmd = (IS_MAC && ev.metaKey ? EDIT.LINE_START : word ? EDIT.WORD_LEFT : EDIT.LEFT) | X
+        cmd = (IS_MAC && ev.metaKey ? EDIT.LINE_LEFT : word ? EDIT.WORD_LEFT : EDIT.LEFT) | X
         break
       case 'ArrowRight':
-        cmd = (IS_MAC && ev.metaKey ? EDIT.LINE_END : word ? EDIT.WORD_RIGHT : EDIT.RIGHT) | X
+        cmd = (IS_MAC && ev.metaKey ? EDIT.LINE_RIGHT : word ? EDIT.WORD_RIGHT : EDIT.RIGHT) | X
         break
       case 'ArrowUp':
         cmd = (IS_MAC && ev.metaKey ? EDIT.DOC_START : EDIT.UP) | X

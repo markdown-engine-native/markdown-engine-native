@@ -370,6 +370,11 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setCj
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setDefaultRtl(_: *mut JNIEnv, _: jclass, h: jlong, rtl: jboolean) {
+    unsafe { md_set_default_rtl(e(h), rtl) }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_formatLists(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
     unsafe { md_format_lists(e(h)) }
 }

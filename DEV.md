@@ -192,6 +192,8 @@ view.resolveImage = (url) => url.startsWith(':/') ? resourceUrl(url.slice(2)) : 
 
 **Joplin 模式**（`dialect: 'joplin'`，C 接口 `md_set_dialect(e, MD_DIALECT_JOPLIN)`，各平台都能用，要在设正文之前设）：按 markdown-it 加 Joplin 默认插件的读法——不解析 Obsidian 的 `#标签`、`%%注释%%`、`[[双链]]` / `![[嵌入]]`、提示框、表格里的 `<` / `^` 合并、`![a|300]` 尺寸；任务方框只认无序列表；自动链接按 Joplin 的 linkify 设置（关掉了模糊识别）：只认带协议的网址（`http://`、`https://`、`ftp://`、`file:`、`mailto:`），也认引号、方括号后面的，`www.`、裸域名、裸邮箱不是链接；表格后面紧跟的不带 `|` 的行算表格的一行（GFM）。下面这些是 CommonMark 本来的规定，两种模式都照做：链接文字里不再识别网址（`[https://x](https://x)` 是一个链接）；引用块的懒续行、HTML 实体（`&nbsp;` `&lt;` `&#x4e2d;`，光标在上面时露出原文）、段首全角空格保留、顶层段落后面的空列表项不打断段落、`- [x] 1. 文字` 是方框加文字、标记后面多空格的列表项下面缩进 4 列的标记不算新项（照 markdown-it）。网址里百分号编码的 UTF-8 显示成文字（`%E7%8E%8B` → 王）。代码块和正文里的 Tab 按每 4 列一个制表位显示成空白（各平台都是），光标一步跨过。
 
+**从右往左的文字**（各平台都有，`bidi.rs`）：每个段落、标题、列表项、引用块、表格按自己第一个有方向的字母定方向（和 HTML 的 `dir="auto"`、GitHub、Obsidian 一样）：阿拉伯文、希伯来文、波斯文、乌尔都文从右往左，别的从左往右；段落里混排的英文、数字按 Unicode 双向算法排（parley 做）。从右往左的块：文字靠右，列表的圆点、编号（显示成 `.1`，和浏览器一样）、任务方框、引用块和提示框的竖条放右边，表格第一列在最右边（`:--` / `--:` 仍按页面的左右对齐），比版心宽的表格一开始显示最右边、往左滑看后面的列，标题的折叠箭头在右边距。代码块、公式始终从左往右。没有字母的行（空行、只有数字）跟着外面的方向，最外层是文档的默认方向：`direction: 'rtl'`（网页）、`setDefaultRightToLeft`（Swift / 安卓）、`md_set_default_rtl`，默认从左往右；源码模式每行按自己的字母定方向。←、→ 按屏幕上的方向走（阿拉伯文里 → 往回）；⌘← / ⌘→ 到这一行屏幕上的左端 / 右端（新命令 `MD_LINE_LEFT` / `MD_LINE_RIGHT`），Home / End 仍是行首 / 行尾。泰文、老挝文、高棉文、缅甸文不用空格分词，按 ICU4X 的词典在词之间断行（parley 的 `complex-scripts`，网页的 wasm 因此大了约 1.8 MB，gzip 后约 0.9 MB），双击选词、⌥← / ⌥→ 也按词。
+
 用 Vite 时：把这个包当本地依赖（`"markdown-engine-native": "file:<检出目录>/web"`），并在 `optimizeDeps.exclude` 里写上它（预打包会改掉 `import.meta.url`，找不到 wasm）；或者像上面一样显式给 `wasm` 和 `bundled` 的地址，把 `web/dist/mdcore.wasm`、`web/fonts/` 放进 `public/`。
 
 ### 字体
@@ -201,6 +203,8 @@ view.resolveImage = (url) => url.startsWith(':/') ? resourceUrl(url.slice(2)) : 
 1. **宿主配置的网页字体**：`fonts: [{ url } | { data }]`，支持 TTF、OTF、TTC、WOFF（浏览器自带的解压）和 WOFF2（核心里用 [wuff](https://github.com/nicoburns/wuff) 解开，只在网页版里有；macOS / 安卓的 `md_fonts_register` 不收 WOFF2）。
 2. **本机字体**：Chrome / Edge 的 Local Font Access（`queryLocalFonts`）。`local: 'granted'` 只在用户以前允许过时直接用；第一次要在点击事件里调 `fonts.useLocalFonts({ prompt: true })`，浏览器会问一次。每种用途（英文、中文、等宽）各挑一个已安装的字体族，只读常规、粗体、斜体。
 3. **随包的开源字体**（`scripts/fetch-web-fonts.sh` 下载，SIL OFL 1.1）：Inter、JetBrains Mono、Noto Sans SC（默认是 GB 2312 常用字版，约 4~5 MB；`bundled: { cjkFull: true }` 用完整版约 17 MB）、Noto Sans Symbols 2（符号）。只加载前两种来源没覆盖的用途。
+
+**其他文字的字体**（`scripts`，默认开）：阿拉伯文（也用于波斯文、乌尔都文）、希伯来文、泰文、老挝文、高棉文、缅甸文、天城文、孟加拉文、泰米尔文、格鲁吉亚文、亚美尼亚文，文档里用到才读（视图在 `setText` 和改动后调 `fonts.coverText(text)`）：先找本机装的（允许读本机字体时，如 Geeza Pro、Arial Hebrew、Thonburi、Segoe UI、Nirmala UI），没有就加载随包的 Noto Sans（每种 0.1~0.8 MB，共约 4.4 MB）。韩文只用本机字体（随包的太大）。`scripts: false` 关掉。
 
 浏览器里没有系统的缺字替换，所以每个字体族列表最后都接一个符号字体（本机的 Apple Symbols / Segoe UI Symbol，或随包的 Noto Sans Symbols 2），`▸`、`✓`、箭头这类正文字体没有的符号用它画。
 

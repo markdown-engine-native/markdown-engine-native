@@ -22,6 +22,27 @@ const LOCAL_CANDIDATES = {
   symbols: ['Apple Symbols', 'Segoe UI Symbol', 'Noto Sans Symbols 2', 'DejaVu Sans'],
 }
 
+/**
+ * Writing systems the Latin and Chinese fonts lack. Their fonts are read only once a document uses
+ * them (`coverText`): installed ones first (when local fonts are allowed), else the bundled Noto font.
+ * Arabic, Hebrew, Persian and Urdu read right to left (the engine mirrors those blocks).
+ */
+const SCRIPTS = {
+  arabic: { test: /[\u0600-\u06FF\u0750-\u077F\u0870-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]/, local: ['SF Arabic', 'Geeza Pro', 'Segoe UI', 'Noto Sans Arabic', 'Noto Naskh Arabic', 'Tahoma'] },
+  hebrew: { test: /[\u0590-\u05FF\uFB1D-\uFB4F]/, local: ['SF Hebrew', 'Arial Hebrew', 'Segoe UI', 'Noto Sans Hebrew', 'Arial'] },
+  thai: { test: /[\u0E00-\u0E7F]/, local: ['Thonburi', 'Leelawadee UI', 'Noto Sans Thai', 'Tahoma'] },
+  lao: { test: /[\u0E80-\u0EFF]/, local: ['Lao Sangam MN', 'Leelawadee UI', 'Lao UI', 'Noto Sans Lao'] },
+  khmer: { test: /[\u1780-\u17FF\u19E0-\u19FF]/, local: ['Khmer Sangam MN', 'Leelawadee UI', 'Khmer UI', 'Noto Sans Khmer'] },
+  myanmar: { test: /[\u1000-\u109F]/, local: ['Myanmar Sangam MN', 'Myanmar Text', 'Noto Sans Myanmar'] },
+  devanagari: { test: /[\u0900-\u097F\uA8E0-\uA8FF]/, local: ['Kohinoor Devanagari', 'Devanagari Sangam MN', 'Nirmala UI', 'Noto Sans Devanagari'] },
+  bengali: { test: /[\u0980-\u09FF]/, local: ['Kohinoor Bangla', 'Bangla Sangam MN', 'Nirmala UI', 'Noto Sans Bengali'] },
+  tamil: { test: /[\u0B80-\u0BFF]/, local: ['Tamil Sangam MN', 'Nirmala UI', 'Noto Sans Tamil'] },
+  georgian: { test: /[\u10A0-\u10FF\u1C90-\u1CBF]/, local: ['Noto Sans Georgian', 'Sylfaen'] },
+  armenian: { test: /[\u0530-\u058F]/, local: ['Mshtakan', 'Noto Sans Armenian', 'Sylfaen'] },
+  // Korean: installed fonts only (a bundled one would be several megabytes).
+  hangul: { test: /[\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]/, local: ['Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans KR', 'Noto Sans CJK KR', 'Source Han Sans K'] },
+}
+
 /** Faces read per local family: regular, bold, italic (a missing bold / italic is made by the engine). */
 const LOCAL_STYLES = /^(regular|normal|roman|book|w3|bold|w6|semibold|italic|oblique|bold italic)$/i
 
@@ -104,7 +125,14 @@ export class MdFonts {
       host: { body: [], mono: [] },
       local: { latin: [], cjk: [], mono: [], symbols: [] },
       bundled: { latin: [], cjk: [], mono: [], symbols: [] },
+      /** Fonts of other writing systems, read as documents need them (`coverText`). */
+      scripts: [],
     }
+    this._scriptLoads = new Map() // script → Promise
+    this._localByFamily = null // family → FontData[], once local fonts were read
+    this._bundledDir = null
+    this._bundledList = null
+    this._scriptsOn = true
     this.listeners = new Set()
     this._loaded = new Map() // url / key → Promise<string[]>
     this.localState = 'unknown' // 'unsupported' | 'prompt' | 'granted' | 'denied' | 'unknown'
@@ -124,13 +152,13 @@ export class MdFonts {
   /** CSS-style family list for body text. */
   get bodyFamily() {
     const f = this.families
-    return stack([...f.host.body, ...f.local.latin, ...f.bundled.latin, ...f.local.cjk, ...f.bundled.cjk, ...f.local.symbols, ...f.bundled.symbols], GENERIC_BODY)
+    return stack([...f.host.body, ...f.local.latin, ...f.bundled.latin, ...f.scripts, ...f.local.cjk, ...f.bundled.cjk, ...f.local.symbols, ...f.bundled.symbols], GENERIC_BODY)
   }
 
   /** Family list for code: monospaced first, then Chinese for Chinese in code. */
   get monoFamily() {
     const f = this.families
-    return stack([...f.host.mono, ...f.local.mono, ...f.bundled.mono, ...f.local.cjk, ...f.bundled.cjk, ...f.local.symbols, ...f.bundled.symbols], GENERIC_MONO)
+    return stack([...f.host.mono, ...f.local.mono, ...f.bundled.mono, ...f.local.cjk, ...f.bundled.cjk, ...f.scripts, ...f.local.symbols, ...f.bundled.symbols], GENERIC_MONO)
   }
 
   /** Registers font bytes; returns the family names in them. */
@@ -168,6 +196,8 @@ export class MdFonts {
    *            'cjk' when the host's body font has Chinese); cjkFull: the whole Chinese font (~17 MB)
    *            instead of the common-characters one (~4–5 MB, GB 2312). Each role is loaded only when
    *            the host's and local fonts do not cover it
+   *   scripts: true (default): fonts for Arabic, Hebrew, Thai, Devanagari… are read when a document
+   *            uses them (installed first, else bundled); false: never
    * Resolves when the fonts are registered; views lay out again by themselves.
    */
   configure(opts = {}) {
@@ -175,7 +205,8 @@ export class MdFonts {
     return this.ready
   }
 
-  async _configure({ fonts = [], body, mono, local = 'granted', bundled } = {}) {
+  async _configure({ fonts = [], body, mono, local = 'granted', bundled, scripts = true } = {}) {
+    this._scriptsOn = scripts !== false
     const hostNames = []
     for (const f of fonts) {
       try {
@@ -224,6 +255,7 @@ export class MdFonts {
       if (!byFamily.has(fd.family)) byFamily.set(fd.family, [])
       byFamily.get(fd.family).push(fd)
     }
+    this._localByFamily = byFamily
     const used = { latin: [], cjk: [], mono: [], symbols: [] }
     const files = new Map() // postscriptName → FontData (a collection may hold several faces: read once)
     for (const role of ['latin', 'cjk', 'mono', 'symbols']) {
@@ -262,6 +294,8 @@ export class MdFonts {
     const r = await fetch(new URL('fonts.json', dir))
     if (!r.ok) throw new Error(`fonts.json: ${r.status} (run scripts/fetch-web-fonts.sh)`)
     const list = await r.json()
+    this._bundledDir = dir
+    this._bundledList = list
     const f = this.families
     const have = {
       latin: f.host.body.length > 0 || f.local.latin.length > 0,
@@ -276,6 +310,60 @@ export class MdFonts {
     }))
     this.families.bundled = used
     this._changed()
+  }
+
+  /**
+   * Reads fonts for the writing systems `text` uses that no font covers yet (Arabic, Hebrew, Thai,
+   * Devanagari…). Views call it with their text. Resolves when they are read: true when `text` uses
+   * such a writing system and a font covers it (views lay out again by themselves).
+   */
+  coverText(text) {
+    if (!this._scriptsOn || !text) return Promise.resolve(false)
+    const used = Object.keys(SCRIPTS).filter((k) => SCRIPTS[k].test.test(text))
+    for (const k of used) {
+      if (this._scriptLoads.has(k)) continue
+      this._scriptLoads.set(k, this._loadScript(k).then(
+        (names) => {
+          const added = names.filter((n) => !this.families.scripts.includes(n))
+          if (added.length) {
+            this.families.scripts.push(...added)
+            this._changed()
+          }
+          return names
+        },
+        (err) => {
+          console.warn(`[markdown-engine] no font for ${k}:`, err.message)
+          return []
+        },
+      ))
+    }
+    // Loads already under way (an earlier call) are waited for too.
+    return Promise.all(used.map((k) => this._scriptLoads.get(k))).then((lists) => lists.some((l) => l.length > 0))
+  }
+
+  /** Family names now covering script `k`: an installed font if allowed and present, else the bundled one. */
+  async _loadScript(k) {
+    await this.ready
+    const used = new Set([...this.families.host.body, ...this.families.local.latin, ...this.families.local.cjk])
+    const byFamily = this._localByFamily
+    if (byFamily) {
+      const family = SCRIPTS[k].local.find((f) => byFamily.has(f))
+      if (family) {
+        if (used.has(family)) return [family]
+        const seen = new Set()
+        for (const fd of byFamily.get(family)) {
+          if (!LOCAL_STYLES.test(fd.style)) continue
+          const blob = await fd.blob()
+          if (seen.has(blob.size)) continue
+          seen.add(blob.size)
+          this.core.registerFont(new Uint8Array(await blob.arrayBuffer()))
+        }
+        return [family]
+      }
+    }
+    const entry = this._bundledList?.fonts.find((e) => e.role === 'script' && e.script === k)
+    if (!entry) return []
+    return this.addUrl(new URL(entry.file, this._bundledDir))
   }
 }
 

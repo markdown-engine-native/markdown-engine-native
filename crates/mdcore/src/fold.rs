@@ -236,6 +236,12 @@ impl Engine {
         self.content_x >= self.theme.base_size * 1.2
     }
 
+    /// Whether the heading reads right to left (bidi.rs).
+    fn heading_rtl(&self, s: &Section) -> bool {
+        let end = s.line_end.min(self.text.len());
+        crate::bidi::first_strong(&self.text[s.text_start.min(end)..end]).unwrap_or(self.default_rtl)
+    }
+
     /// The heading's first line: (top, height) in document coordinates.
     fn heading_line(&mut self, s: &Section) -> Option<(f32, f32)> {
         self.caret_rect(s.text_start, Affinity::Downstream).map(|r| (r.1, r.3))
@@ -256,12 +262,19 @@ impl Engine {
             if y < top - 2.0 || y > top + h + 2.0 {
                 continue;
             }
-            if x >= self.content_x - base * 1.7 && x < self.content_x - 1.0 {
+            let rtl = self.heading_rtl(&s);
+            let (g0, g1) = if rtl {
+                let right = self.content_x + self.column_w;
+                (right + 1.0, right + base * 1.7)
+            } else {
+                (self.content_x - base * 1.7, self.content_x - 1.0)
+            };
+            if x >= g0 && x < g1 {
                 return Some(s.start);
             }
             if self.folds.contains(&s.start) {
                 if let Some(end) = self.caret_rect(s.line_end, Affinity::Upstream) {
-                    let cx = end.0 + base * 0.4;
+                    let cx = if rtl { end.0 - base * 0.4 - base * 1.8 } else { end.0 + base * 0.4 };
                     if x >= cx && x <= cx + base * 1.8 {
                         return Some(s.start);
                     }
@@ -303,8 +316,12 @@ impl Engine {
             let Some((top, h)) = self.heading_line(&s) else { continue };
             let cy = top + h / 2.0;
             let a = base * 0.32;
-            let ax = self.content_x - base * 0.95;
-            let ops = if folded {
+            // A right-to-left heading: the arrow in the right margin, pointing left when folded.
+            let rtl = self.heading_rtl(&s);
+            let ax = if rtl { self.content_x + self.column_w + base * 0.95 } else { self.content_x - base * 0.95 };
+            let ops = if folded && rtl {
+                vec![PathOp::Move(ax + a * 0.45, cy - a), PathOp::Line(ax - a * 0.75, cy), PathOp::Line(ax + a * 0.45, cy + a), PathOp::Close]
+            } else if folded {
                 vec![PathOp::Move(ax - a * 0.45, cy - a), PathOp::Line(ax + a * 0.75, cy), PathOp::Line(ax - a * 0.45, cy + a), PathOp::Close]
             } else {
                 vec![PathOp::Move(ax - a, cy - a * 0.45), PathOp::Line(ax + a, cy - a * 0.45), PathOp::Line(ax, cy + a * 0.75), PathOp::Close]
@@ -313,7 +330,7 @@ impl Engine {
             if folded {
                 if let Some(end) = self.caret_rect(s.line_end, Affinity::Upstream) {
                     let (w, hh) = (base * 1.8, base * 0.95);
-                    let x = end.0 + base * 0.4;
+                    let x = if rtl { end.0 - base * 0.4 - w } else { end.0 + base * 0.4 };
                     self.paint_buf.push(&Item::Rect { x, y: cy - hh / 2.0, w, h: hh, color: self.theme.code_bg, radius: hh / 2.0 }, 0.0, 0.0);
                     let r = base * 0.085;
                     for i in 0..3 {

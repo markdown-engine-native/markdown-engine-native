@@ -32,7 +32,13 @@ impl Engine {
         self.table_scroll.iter().find(|(p, _)| *p == at).map_or(0.0, |(_, o)| *o)
     }
 
+    /// `off`: how far the table is shifted left. A right-to-left table keeps how far it is from
+    /// its right end (it starts there).
     fn set_table_offset(&mut self, at: usize, off: f32) {
+        let off = match self.wide_table(at) {
+            Some(s) if s.rtl => (s.max_offset() - off).max(0.0),
+            _ => off,
+        };
         self.table_scroll.retain(|(p, _)| *p != at);
         if off > 0.0 {
             self.table_scroll.push((at, off));

@@ -297,6 +297,17 @@ public final class MDEngine {
 
     public private(set) var cjkLatinSpacing = false
 
+    /// The document's own direction (off: left to right). Each paragraph, heading, list item,
+    /// quote and table still reads in the direction of its first strong letter (Arabic, Hebrew,
+    /// Persian, Urdu: right to left, markers and first table column on the right); this is the
+    /// direction of lines without one (empty lines, digits only) and of source-mode lines.
+    public func setDefaultRightToLeft(_ rtl: Bool) {
+        defaultRightToLeft = rtl
+        md_set_default_rtl(raw, rtl)
+    }
+
+    public private(set) var defaultRightToLeft = false
+
     /// Markdown → HTML (the clipboard's second flavour: tables paste as tables in Numbers / Word).
     public static func html(_ markdown: String) -> String {
         var m = markdown

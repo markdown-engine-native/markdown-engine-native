@@ -12,7 +12,7 @@ export const CMD = { GLYPHS: 1, FILL_RECT: 2, STROKE_RECT: 3, LINE: 4, FILL_PATH
 
 /** Editing commands for MdEngine.command (MD_*); OR EXTEND to extend the selection. */
 export const EDIT = {
-  LEFT: 1, RIGHT: 2, UP: 3, DOWN: 4, WORD_LEFT: 5, WORD_RIGHT: 6, LINE_START: 7, LINE_END: 8,
+  LEFT: 1, RIGHT: 2, UP: 3, DOWN: 4, WORD_LEFT: 5, WORD_RIGHT: 6, LINE_START: 7, LINE_END: 8, LINE_LEFT: 11, LINE_RIGHT: 12,
   DOC_START: 9, DOC_END: 10, DELETE_BACK: 20, DELETE_FORWARD: 21, DELETE_WORD_BACK: 22,
   DELETE_TO_LINE_START: 23, NEWLINE: 30, TAB: 31, BACKTAB: 32, SOFT_NEWLINE: 33, SELECT_ALL: 40,
   EXTEND: 0x100,
@@ -221,6 +221,7 @@ export class MdEngine {
   setThemeFamily(key, families) { this.core.withBytes(families ?? '', (p, n) => this.x.md_theme_set_family(this.e, key, p, n)) }
   resetTheme() { this.x.md_theme_reset(this.e) }
   setCjkSpacing(on) { this.x.md_set_cjk_spacing(this.e, on) }
+  setDefaultRtl(rtl) { this.x.md_set_default_rtl(this.e, rtl) }
   /** DIALECT.OBSIDIAN (default) or DIALECT.JOPLIN; parses again — set before setText. */
   setDialect(dialect) { this.x.md_set_dialect(this.e, dialect) }
   /** Offer links alone on their line and <video> / <audio> to the host (custom blocks of language ATTACHMENT). */

@@ -2,7 +2,7 @@
 
 export declare const CMD: { GLYPHS: 1; FILL_RECT: 2; STROKE_RECT: 3; LINE: 4; FILL_PATH: 5; STROKE_PATH: 6; IMAGE: 7; CUSTOM: 8; CLIP: 9; UNCLIP: 10 }
 export declare const EDIT: {
-  LEFT: 1; RIGHT: 2; UP: 3; DOWN: 4; WORD_LEFT: 5; WORD_RIGHT: 6; LINE_START: 7; LINE_END: 8; DOC_START: 9; DOC_END: 10
+  LEFT: 1; RIGHT: 2; UP: 3; DOWN: 4; WORD_LEFT: 5; WORD_RIGHT: 6; LINE_START: 7; LINE_END: 8; DOC_START: 9; DOC_END: 10; LINE_LEFT: 11; LINE_RIGHT: 12
   DELETE_BACK: 20; DELETE_FORWARD: 21; DELETE_WORD_BACK: 22; DELETE_TO_LINE_START: 23
   NEWLINE: 30; TAB: 31; BACKTAB: 32; SOFT_NEWLINE: 33; SELECT_ALL: 40; EXTEND: 0x100
 }
@@ -64,6 +64,12 @@ export interface FontsConfig {
    * fonts do not cover it. cjkFull: the whole Chinese font (~17 MB) instead of common characters.
    */
   bundled?: false | string | URL | { url?: string | URL; roles?: Array<'latin' | 'cjk' | 'mono' | 'symbols'>; cjkFull?: boolean }
+  /**
+   * Fonts for other writing systems (Arabic, Hebrew, Thai, Lao, Khmer, Burmese, Devanagari, Bengali,
+   * Tamil, Georgian, Armenian; Korean from installed fonts only), read when a document uses them:
+   * installed ones first (if local fonts are allowed), else the bundled Noto font. Default true.
+   */
+  scripts?: boolean
 }
 
 export declare class MdFonts {
@@ -78,6 +84,8 @@ export declare class MdFonts {
     host: { body: string[]; mono: string[] }
     local: { latin: string[]; cjk: string[]; mono: string[]; symbols: string[] }
     bundled: { latin: string[]; cjk: string[]; mono: string[]; symbols: string[] }
+    /** Fonts of other writing systems, read as documents need them. */
+    scripts: string[]
   }
   configure(config?: FontsConfig): Promise<void>
   addUrl(url: string | URL): Promise<string[]>
@@ -87,6 +95,8 @@ export declare class MdFonts {
   useLocalFonts(opts?: { prompt?: boolean }): Promise<string[]>
   useBundledFonts(base?: string | URL, roles?: Array<'latin' | 'cjk' | 'mono' | 'symbols'>, cjkFull?: boolean): Promise<void>
   onChange(listener: () => void): () => void
+  /** Reads fonts for the writing systems `text` uses that nothing covers yet (views call it). True when `text` uses one and a font covers it. */
+  coverText(text: string): Promise<boolean>
 }
 export declare function fontsOf(core: MdCore): MdFonts
 /** Font file bytes in a form registerFont takes (unwraps WOFF; WOFF2 is unpacked by the engine). */
@@ -148,6 +158,12 @@ export interface MarkdownViewOptions {
   placeholder?: string
   /** Full-width brackets / quotes pair as you type (default true); with a selection they always wrap. */
   autoPairFullWidth?: boolean
+  /**
+   * The document's own direction (default 'ltr'): that of empty lines and lines without letters.
+   * Paragraphs, list items, quotes and tables read in the direction of their first letter anyway
+   * (Arabic, Hebrew, Persian, Urdu: right to left, markers and the first table column on the right).
+   */
+  direction?: 'ltr' | 'rtl'
 }
 
 /** Loads the engine and fonts the first time, then makes a view filling `container`. */
@@ -189,6 +205,8 @@ export declare class MarkdownView {
   setSourceOptions(options: { font?: 'mono' | 'body'; highlightCurrentLine?: boolean }): void
   /** Shown while the document is empty. */
   placeholder: string
+  /** The document's own direction: that of empty lines and lines without letters. */
+  direction: 'ltr' | 'rtl'
   setDark(dark: boolean): void
   setFontSize(size: number): void
   setThemeColor(key: number, rgba: number): void
@@ -287,6 +305,7 @@ export declare class MdEngine {
   setThemeFamily(key: number, families: string): void
   resetTheme(): void
   setCjkSpacing(on: boolean): void
+  setDefaultRtl(rtl: boolean): void
   setWikiImages(on: boolean): void
   setAutoPair(on: boolean): void
   setHighlights(ranges: Array<{ start: number; length: number; color: number }>): void

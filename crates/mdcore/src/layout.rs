@@ -20,7 +20,7 @@ use crate::clock::Instant;
 
 use parley::setting::Tag;
 use parley::{
-    Affinity, Alignment, AlignmentOptions, ContentWidths, Cursor, FontContext, FontFamily, FontFeature,
+    Affinity, Alignment, AlignmentOptions, BaseDirection, ContentWidths, Cursor, FontContext, FontFamily, FontFeature,
     FontFeatures, FontStyle, FontVariation, FontVariations, FontWeight, InlineBox, InlineBoxKind, Layout,
     LayoutContext, LineHeight, PositionedLayoutItem, Selection, StyleProperty, VerticalAlign,
 };
@@ -154,6 +154,9 @@ pub struct HScroll {
     /// The whole table's width.
     pub content_w: f32,
     pub offset: f32,
+    /// A right-to-left table: it starts scrolled to its right end (its first column), and the
+    /// offset kept for it counts from there.
+    pub rtl: bool,
 }
 
 impl HScroll {
@@ -190,6 +193,16 @@ struct ParaStyle {
     mono: bool,
     line_height: f32,
     align: Align,
+    dir: Dir,
+}
+
+/// A paragraph's direction (bidi.rs).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Dir {
+    /// From its first strong letter; without one, right to left when true (the direction around it).
+    Auto(bool),
+    /// Always left to right: code, formulas' source, markers.
+    Ltr,
 }
 
 impl ParaStyle {
@@ -199,6 +212,7 @@ impl ParaStyle {
         self.bold.hash(h);
         self.mono.hash(h);
         self.line_height.to_bits().hash(h);
+        self.dir.hash(h);
     }
 }
 
@@ -247,6 +261,9 @@ struct Ctx {
     depth: u32,
     /// Paragraphs and headings inside centred HTML (aligned.rs).
     align: Align,
+    /// The direction around: lists, quotes and tables right to left put their markers, bars and
+    /// first column on the right; paragraphs without a strong letter read this way (bidi.rs).
+    rtl: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -463,6 +480,8 @@ pub struct Engine {
     pub(crate) source_spans: Vec<(R, crate::source::Look)>,
     generation: u64,
     pub(crate) content_x: f32,
+    /// The text column's width (last layout).
+    pub(crate) column_w: f32,
     doc_height: f32,
     pub(crate) last_width: f32,
     pub paint_buf: PaintBuffer,
@@ -525,6 +544,8 @@ pub struct Engine {
     pub fold_revision: u64,
     /// A quarter-em gap between CJK and Latin text next to each other (display only).
     pub(crate) cjk_spacing: bool,
+    /// Empty lines and blocks without a strong letter read right to left (`set_default_rtl`).
+    pub(crate) default_rtl: bool,
     /// How far each wide table is scrolled sideways: (its start in the source, offset).
     pub(crate) table_scroll: Vec<(usize, f32)>,
     /// The caret (and text revision) a wide table was last scrolled to show.
@@ -587,6 +608,7 @@ impl Engine {
             source_spans: Vec::new(),
             generation: 0,
             content_x: 0.0,
+            column_w: 0.0,
             doc_height: 0.0,
             last_width: 0.0,
             paint_buf: PaintBuffer::default(),
@@ -621,6 +643,7 @@ impl Engine {
             fold_arrows: false,
             fold_revision: 0,
             cjk_spacing: false,
+            default_rtl: false,
             table_scroll: Vec::new(),
             table_caret_seen: (usize::MAX, 0),
         };
@@ -648,6 +671,18 @@ impl Engine {
         if self.cjk_spacing != on {
             self.cjk_spacing = on;
             // Every shaped paragraph and laid-out block changes.
+            self.theme_version += 1;
+            self.relayout();
+        }
+    }
+
+    /// The document's own direction (off: left to right). Every paragraph, heading, list item,
+    /// quote and table still reads in the direction of its first strong letter (bidi.rs); this is
+    /// the direction of those without one — empty lines, digits only — and of source-mode lines.
+    /// For a right-to-left interface (Arabic, Hebrew, Persian, Urdu) or such notes.
+    pub fn set_default_rtl(&mut self, on: bool) {
+        if self.default_rtl != on {
+            self.default_rtl = on;
             self.theme_version += 1;
             self.relayout();
         }
@@ -944,6 +979,7 @@ impl Engine {
         let content_w = if pg.max_width > 0.0 { avail.min(pg.max_width) } else { avail };
         // A capped column is centred in the space between the margins.
         self.content_x = left + (avail - content_w) / 2.0;
+        self.column_w = content_w;
         let base = self.theme.base_size;
         let line_h = base * 1.65;
         let rv = Reveal { caret: self.editable.then_some(self.ed.focus), markers: self.reveal_markers };
@@ -957,7 +993,7 @@ impl Engine {
         // (`blocks` holds the document's blocks here: `self.doc.blocks` was moved out above.)
         if self.properties_bar && self.editable && !matches!(blocks.first().map(|b| &b.kind), Some(BlockKind::FrontMatter { .. })) {
             let mut lx = Lx::new(0, Reveal { caret: None, markers: false });
-            let ctx = Ctx { color: self.theme.text, depth: 0, align: Align::None };
+            let ctx = Ctx { color: self.theme.text, depth: 0, align: Align::None, rtl: self.default_rtl };
             let h = self.properties_header(0.0, 0.0, content_w, ctx, true, true, false, &mut lx);
             let h = h + base * 0.7 * 2.0;
             lx.items.insert(0, Item::Rect { x: 0.0, y: 0.0, w: content_w, h, color: self.theme.code_block_bg, radius: 6.0 });
@@ -1031,6 +1067,7 @@ impl Engine {
                         self.details_state_at(b.range.start).hash(&mut h);
                     }
                     self.span_align(&b.range).hash(&mut h);
+                    self.default_rtl.hash(&mut h);
                     if self.source_view() {
                         (self.source_mono, self.source_sig(&b.range)).hash(&mut h);
                     }
@@ -1056,7 +1093,7 @@ impl Engine {
                     None => {
                         let mut lx = Lx::new(b.range.start, rv);
                         lx.own = true;
-                        let ctx = Ctx { color: self.theme.text, depth: 0, align: self.span_align(&b.range) };
+                        let ctx = Ctx { color: self.theme.text, depth: 0, align: self.span_align(&b.range), rtl: self.default_rtl };
                         self.block_images.clear();
                         self.block_customs.clear();
                         self.block_wikis.clear();
@@ -1139,7 +1176,14 @@ impl Engine {
         if lb.scrolls.is_empty() {
             return lb;
         }
-        let offs: Vec<f32> = lb.scrolls.iter().map(|s| self.table_offset(start + s.rel).clamp(0.0, s.max_offset())).collect();
+        let offs: Vec<f32> = lb
+            .scrolls
+            .iter()
+            .map(|s| {
+                let kept = self.table_offset(start + s.rel).clamp(0.0, s.max_offset());
+                if s.rtl { s.max_offset() - kept } else { kept }
+            })
+            .collect();
         if offs.iter().all(|o| *o == 0.0) {
             return lb;
         }
@@ -1297,7 +1341,7 @@ impl Engine {
     }
 
     fn body(&self, ctx: Ctx) -> ParaStyle {
-        ParaStyle { size: self.theme.base_size, color: ctx.color, bold: false, mono: false, line_height: 1.65, align: ctx.align }
+        ParaStyle { size: self.theme.base_size, color: ctx.color, bold: false, mono: false, line_height: 1.65, align: ctx.align, dir: Dir::Auto(ctx.rtl) }
     }
 
     fn marker_span(&self) -> SpanState {
@@ -1392,7 +1436,7 @@ impl Engine {
             BlockKind::Heading { level, marker, content, setext } => {
                 let scale = self.theme.heading_scale[(*level as usize).clamp(1, 6) - 1];
                 let color = if *level == 6 { self.theme.muted } else { ctx.color };
-                let st = ParaStyle { size: base * scale, color, bold: true, mono: false, line_height: 1.3, align: ctx.align };
+                let st = ParaStyle { size: base * scale, color, bold: true, mono: false, line_height: 1.3, align: ctx.align, dir: Dir::Auto(ctx.rtl) };
                 let mut f = Flat::new(w);
                 if rv.marks(&b.range) && !setext {
                     f.src(src, marker.clone(), self.marker_span());
@@ -1419,7 +1463,7 @@ impl Engine {
             }
             BlockKind::Code { lang, open, close, body } => {
                 let pad = base * 0.9;
-                let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
+                let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None, dir: Dir::Ltr };
                 let reveal = rv.at(&b.range);
                 let mut lines: Vec<(R, bool)> = Vec::new();
                 if reveal {
@@ -1438,7 +1482,7 @@ impl Engine {
                 let pad = base * 0.3;
                 if rv.at(&b.range) {
                     // Source box, rendered preview below.
-                    let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
+                    let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None, dir: Dir::Ltr };
                     let mut f = Flat::default();
                     for (k, l) in lines.iter().enumerate() {
                         if k > 0 {
@@ -1487,7 +1531,7 @@ impl Engine {
             }
             BlockKind::Rule { line } => {
                 if rv.at(line) {
-                    let st = ParaStyle { size: base, color: self.theme.marker, bold: false, mono: true, line_height: 1.5, align: Align::None };
+                    let st = ParaStyle { size: base, color: self.theme.marker, bold: false, mono: true, line_height: 1.5, align: Align::None, dir: Dir::Ltr };
                     let mut f = Flat::default();
                     f.src(src, line.clone(), SpanState::default());
                     let r = self.place(f, &st, w, x, y, lx, true);
@@ -1502,9 +1546,13 @@ impl Engine {
             }
             BlockKind::Quote { children } => {
                 let indent = base * 1.0;
-                let inner = Ctx { color: self.theme.muted, depth: ctx.depth, align: Align::None };
-                let (h, fb) = self.layout_blocks(src, children, x + indent, y, w - indent, inner, lx);
-                lx.items.push(Item::Rect { x, y, w: 3.0, h, color: self.theme.quote_bar, radius: 1.5 });
+                // Right to left: the bar on the right.
+                let rtl = crate::bidi::source_dir(&src[b.range.clone()]).unwrap_or(ctx.rtl);
+                let inner = Ctx { color: self.theme.muted, depth: ctx.depth, align: Align::None, rtl };
+                let cx = if rtl { x } else { x + indent };
+                let (h, fb) = self.layout_blocks(src, children, cx, y, w - indent, inner, lx);
+                let bar_x = if rtl { x + w - 3.0 } else { x };
+                lx.items.push(Item::Rect { x: bar_x, y, w: 3.0, h, color: self.theme.quote_bar, radius: 1.5 });
                 (h, fb)
             }
             BlockKind::Callout { kind, header, title, line, children } => {
@@ -1519,7 +1567,7 @@ impl Engine {
                     return (0.0, None);
                 }
                 // While editing: the source, small and muted (it is not part of the text read).
-                let st = ParaStyle { size: base * 0.85, color: self.theme.muted, bold: false, mono: false, line_height: 1.5, align: Align::None };
+                let st = ParaStyle { size: base * 0.85, color: self.theme.muted, bold: false, mono: false, line_height: 1.5, align: Align::None, dir: Dir::Auto(false) };
                 let mut f = Flat::new(w);
                 f.src(src, b.range.clone(), SpanState::default());
                 let r = self.place(f, &st, w, x, y, lx, true);
@@ -1531,7 +1579,7 @@ impl Engine {
                     return (0.0, None);
                 }
                 // While editing: the source, muted (a note to oneself, not part of the text read).
-                let st = ParaStyle { size: base * 0.9, color: self.theme.muted, bold: false, mono: false, line_height: 1.5, align: Align::None };
+                let st = ParaStyle { size: base * 0.9, color: self.theme.muted, bold: false, mono: false, line_height: 1.5, align: Align::None, dir: Dir::Auto(false) };
                 let mut f = Flat::new(w);
                 for (k, l) in lines.iter().enumerate() {
                     if k > 0 {
@@ -1552,7 +1600,7 @@ impl Engine {
     fn footnote(&mut self, src: &str, b: &Block, label: &R, marker: &R, children: &[Block], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
         let base = self.theme.base_size;
         let rv = lx.rv;
-        let inner = Ctx { color: self.theme.muted, depth: ctx.depth, align: Align::None };
+        let inner = Ctx { color: self.theme.muted, depth: ctx.depth, align: Align::None, rtl: ctx.rtl };
         let st = self.body(inner);
         let mut f = Flat::new(w);
         if rv.marks(&b.range) {
@@ -1596,7 +1644,7 @@ impl Engine {
         let (name, fragment) = target.split_once('#').unwrap_or((target, ""));
         let title = if fragment.is_empty() { name.to_string() } else { format!("{name} › {}", fragment.trim_start_matches('^')) };
         let missing = matches!(state, Some(crate::embed::EmbedState::Missing));
-        let st = ParaStyle { size: base * 0.8, color: self.theme.muted, bold: true, mono: false, line_height: 1.4, align: Align::None };
+        let st = ParaStyle { size: base * 0.8, color: self.theme.muted, bold: true, mono: false, line_height: 1.4, align: Align::None, dir: Dir::Auto(false) };
         let mut f = Flat::new(inner_w);
         f.atomic(&title, 0..0, SpanState { strike: missing, ..SpanState::default() });
         let r = self.place(f, &st, inner_w, inner_x, y + pad_y, lx, false);
@@ -1645,7 +1693,7 @@ impl Engine {
             }
         }
         if lx.rv.at(&b.range) {
-            let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
+            let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None, dir: Dir::Ltr };
             let ls: Vec<(R, bool)> = lines.iter().map(|l| (l.clone(), false)).collect();
             return self.source_box(src, &ls, "html", lines[0].start, &st, base * 0.9, x, y, w, lx);
         }
@@ -1663,7 +1711,7 @@ impl Engine {
             if !self.editable {
                 return (0.0, None);
             }
-            let st = ParaStyle { size: base * 0.85, color: self.theme.muted, bold: false, mono: true, line_height: 1.5, align: Align::None };
+            let st = ParaStyle { size: base * 0.85, color: self.theme.muted, bold: false, mono: true, line_height: 1.5, align: Align::None, dir: Dir::Ltr };
             let mut f = Flat::new(w);
             for (k, l) in lines.iter().enumerate() {
                 if k > 0 {
@@ -1740,8 +1788,8 @@ impl Engine {
     fn error_box(&mut self, tex: &str, msg: &str, x: f32, y: f32, w: f32, lx: &mut Lx) -> (f32, Option<f32>) {
         let base = self.theme.base_size;
         let pad = base * 0.6;
-        let st1 = ParaStyle { size: base * 0.85, color: self.theme.error, bold: false, mono: true, line_height: 1.4, align: Align::None };
-        let st2 = ParaStyle { size: base * 0.75, color: self.theme.muted, bold: false, mono: false, line_height: 1.4, align: Align::None };
+        let st1 = ParaStyle { size: base * 0.85, color: self.theme.error, bold: false, mono: true, line_height: 1.4, align: Align::None, dir: Dir::Ltr };
+        let st2 = ParaStyle { size: base * 0.75, color: self.theme.muted, bold: false, mono: false, line_height: 1.4, align: Align::None, dir: Dir::Auto(false) };
         let mark = lx.items.len();
         let mut f1 = Flat::default();
         f1.atomic(tex, 0..0, SpanState::default());
@@ -1773,8 +1821,13 @@ impl Engine {
         let base = self.theme.base_size;
         let color = self.theme.callout_color(kind);
         let (pad_x, pad_y) = (base * 1.0, base * 0.7);
-        let st = ParaStyle { size: base, color, bold: true, mono: false, line_height: 1.5, align: Align::None };
-        let tx = x + pad_x + 4.0;
+        let rtl = crate::bidi::source_dir(&src[header.start..line.end]).or_else(|| {
+            children.iter().find_map(|c| crate::bidi::source_dir(&src[c.range.clone()]))
+        });
+        let rtl = rtl.unwrap_or(ctx.rtl);
+        let ctx = Ctx { rtl, ..ctx };
+        let st = ParaStyle { size: base, color, bold: true, mono: false, line_height: 1.5, align: Align::None, dir: Dir::Auto(rtl) };
+        let tx = x + pad_x + if rtl { 0.0 } else { 4.0 };
         let tw = w - 2.0 * pad_x - 4.0;
         let rv = lx.rv;
         let mut f = Flat::new(tw);
@@ -1799,7 +1852,7 @@ impl Engine {
             h += ch;
         }
         h += pad_y;
-        lx.items.insert(mark, Item::Rect { x, y, w: 4.0, h, color, radius: 2.0 });
+        lx.items.insert(mark, Item::Rect { x: if rtl { x + w - 4.0 } else { x }, y, w: 4.0, h, color, radius: 2.0 });
         lx.items.insert(mark, Item::Rect { x, y, w, h, color: with_alpha(color, 0x1C), radius: 6.0 });
         (h, Some(y + pad_y + r.first_baseline))
     }
@@ -1817,21 +1870,26 @@ impl Engine {
         } else {
             base * 1.4
         };
-        let inner = Ctx { color: ctx.color, depth: ctx.depth + 1, align: Align::None };
         let mut cy = y;
         let mut first = None;
         for (k, item) in items.iter().enumerate() {
             if k > 0 {
                 cy += base * 0.3;
             }
+            // Each item reads in its own direction: right to left, its marker on the right.
+            let rtl = crate::bidi::source_dir(&src[item.content_start.min(item.range.end)..item.range.end]).unwrap_or(ctx.rtl);
+            let inner = Ctx { color: ctx.color, depth: ctx.depth + 1, align: Align::None, rtl };
+            let tx = if rtl { x } else { x + indent };
+            // A marker box `[left, left + width)` measured from the left edge, mirrored for right to left.
+            let side = |left: f32, width: f32| if rtl { x + w - (left - x) - width } else { left };
             let (h, fb) = if item.children.is_empty() {
                 let mut f = Flat::default();
                 f.placeholder(item.content_start);
                 let st = self.body(inner);
-                let r = self.place(f, &st, w - indent, x + indent, cy, lx, true);
+                let r = self.place(f, &st, w - indent, tx, cy, lx, true);
                 (r.height, Some(cy + r.first_baseline))
             } else {
-                self.layout_blocks(src, &item.children, x + indent, cy, w - indent, inner, lx)
+                self.layout_blocks(src, &item.children, tx, cy, w - indent, inner, lx)
             };
             let h = h.max(base * 1.65);
             let baseline = fb.unwrap_or(cy + base * 1.2);
@@ -1840,7 +1898,7 @@ impl Engine {
             }
             if let Some((done, boxr)) = &item.task {
                 let s = base * 0.95;
-                let bx = x + indent - s - base * 0.45;
+                let bx = side(x + indent - s - base * 0.45, s);
                 let by = baseline - s * 0.85;
                 if *done {
                     lx.items.push(Item::Rect { x: bx, y: by, w: s, h: s, color: self.theme.accent, radius: 3.0 });
@@ -1862,16 +1920,19 @@ impl Engine {
             } else if ordered {
                 let mut f = Flat::default();
                 f.atomic(&format!("{}.", start + k as u64), 0..0, SpanState::default());
-                let st = ParaStyle { align: Align::Right, ..self.body(ctx) };
+                // Right to left the number hugs the text on its left (and reads `.1`, as browsers show it).
+                let st = ParaStyle { align: if rtl { Align::Left } else { Align::Right }, color: ctx.color, ..self.body(inner) };
                 let mark = lx.items.len();
-                let r = self.place(f, &st, indent - base * 0.45, 0.0, 0.0, lx, false);
+                let mw = indent - base * 0.45;
+                let r = self.place(f, &st, mw, 0.0, 0.0, lx, false);
                 let dy = baseline - r.first_baseline;
+                let dx = side(x, mw);
                 for it in lx.items.iter_mut().skip(mark) {
-                    *it = it.translated(x, dy);
+                    *it = it.translated(dx, dy);
                 }
             } else {
                 let r = base * 0.17;
-                let cx = x + indent * 0.5;
+                let cx = side(x + indent * 0.5, 0.0);
                 let cy_dot = baseline - base * 0.33;
                 lx.items.push(match ctx.depth % 3 {
                     0 => Item::Rect { x: cx - r, y: cy_dot - r, w: 2.0 * r, h: 2.0 * r, color: ctx.color, radius: r },
@@ -1891,6 +1952,13 @@ impl Engine {
         let n = aligns.len().max(1);
         let (pad_x, pad_y) = (base * 0.75, base * 0.45);
         let rv = lx.rv;
+        // A table whose header reads right to left has its first column on the right (as HTML's
+        // `dir="rtl"` table); its cells read in their own direction, by default the table's.
+        let rtl = rows
+            .first()
+            .and_then(|h| h.cells.iter().find_map(|c| crate::bidi::source_dir(&src[c.content.clone()])))
+            .unwrap_or(ctx.rtl);
+        let ctx = Ctx { rtl, ..ctx };
         let cell_style = |row: usize, col: usize, me: &Self| ParaStyle {
             bold: row == 0,
             line_height: 1.5,
@@ -1993,6 +2061,12 @@ impl Engine {
         for cw in &col_w {
             col_x.push(col_x[col_x.len() - 1] + cw);
         }
+        // Right to left: the table against the right edge (a wide one fills the scrolled area from
+        // its right end), the columns mirrored. `span(c0, c1)`: left and right edge of columns c0..c1.
+        let left = if rtl && !wide { x + (w - table_w).max(0.0) } else { x };
+        let span = |c0: usize, c1: usize| -> (f32, f32) {
+            if rtl { (left + table_w - (col_x[c1] - x), left + table_w - (col_x[c0] - x)) } else { (col_x[c0], col_x[c1]) }
+        };
 
         // 3. Lay out each row; row height = tallest cell. A cell over several rows makes its
         // last row taller when the rows are too short for it.
@@ -2013,8 +2087,8 @@ impl Engine {
                 let cell = row.cells.get(ci).unwrap_or(&empty);
                 let st = cell_style(ri, ci, &*self);
                 let f = cell_flat(&mut *self, cell, &st);
-                let cw = col_x[ci + cs as usize] - col_x[ci];
-                let r = self.place(f, &st, cw - 2.0 * pad_x, col_x[ci] + pad_x, cy + pad_y, lx, ci < row.cells.len());
+                let (x0, x1) = span(ci, ci + cs as usize);
+                let r = self.place(f, &st, x1 - x0 - 2.0 * pad_x, x0 + pad_x, cy + pad_y, lx, ci < row.cells.len());
                 if first.is_none() {
                     first = Some(cy + pad_y + r.first_baseline);
                 }
@@ -2038,22 +2112,23 @@ impl Engine {
                 if cs == 0 {
                     continue;
                 }
-                let (x0, x1, y0, y1) = (col_x[ci], col_x[ci + cs as usize], row_y[ri], row_y[ri + rs as usize]);
+                let ((x0, x1), y0, y1) = (span(ci, ci + cs as usize), row_y[ri], row_y[ri + rs as usize]);
                 lx.targets.push(Target { src: lx.rel(&cell.content), x: x0, y: y0, w: x1 - x0, h: y1 - y0, kind: TargetKind::Cell });
             }
         }
 
         // Header and stripe backgrounds: a merged cell takes its first row's colour.
-        backgrounds.push(top_rounded_rect(x, y, table_w, row_y[1] - y, 6.0, self.theme.table_header_bg));
+        backgrounds.push(top_rounded_rect(left, y, table_w, row_y[1] - y, 6.0, self.theme.table_header_bg));
         let mut stripes: Vec<(f32, f32, f32, f32)> = Vec::new();
         for (ri, sp) in spans.iter().enumerate().skip(2).step_by(2) {
             for (ci, &(cs, rs)) in sp.iter().enumerate() {
                 if cs == 0 {
                     continue;
                 }
-                let (x0, x1, y0, y1) = (col_x[ci], col_x[ci + cs as usize], row_y[ri], row_y[ri + rs as usize]);
+                let ((x0, x1), y0, y1) = (span(ci, ci + cs as usize), row_y[ri], row_y[ri + rs as usize]);
                 match stripes.last_mut() {
                     Some(l) if l.1 == x0 && l.2 == y0 && l.3 == y1 => l.1 = x1,
+                    Some(l) if l.0 == x1 && l.2 == y0 && l.3 == y1 => l.0 = x0,
                     _ => stripes.push((x0, x1, y0, y1)),
                 }
             }
@@ -2075,7 +2150,8 @@ impl Engine {
                 while c < n && owner[ri][c].0 == ri {
                     c += 1;
                 }
-                backgrounds.push(Item::Rect { x: col_x[c0], y: *ry - 0.5, w: col_x[c] - col_x[c0], h: 1.0, color: line, radius: 0.0 });
+                let (x0, x1) = span(c0, c);
+                backgrounds.push(Item::Rect { x: x0, y: *ry - 0.5, w: x1 - x0, h: 1.0, color: line, radius: 0.0 });
             }
         }
         for ci in 1..n {
@@ -2089,12 +2165,18 @@ impl Engine {
                 while r < rows.len() && owner[r][ci].1 == ci {
                     r += 1;
                 }
-                backgrounds.push(Item::Rect { x: col_x[ci] - 0.5, y: row_y[r0], w: 1.0, h: row_y[r] - row_y[r0], color: line, radius: 0.0 });
+                let edge = if rtl { span(ci, ci).0 } else { col_x[ci] };
+                backgrounds.push(Item::Rect { x: edge - 0.5, y: row_y[r0], w: 1.0, h: row_y[r] - row_y[r0], color: line, radius: 0.0 });
             }
         }
         lx.items.splice(mark..mark, backgrounds);
-        lx.items.push(Item::StrokeRect { x: x + 0.5, y: y + 0.5, w: table_w - 1.0, h: h - 1.0, color: line, radius: 6.0, width: 1.0 });
+        lx.items.push(Item::StrokeRect { x: left + 0.5, y: y + 0.5, w: table_w - 1.0, h: h - 1.0, color: line, radius: 6.0, width: 1.0 });
         let bar = if wide { self.scroll_box(lx, mark, at, x, y, w, h, table_w) } else { 0.0 };
+        if wide && rtl {
+            if let Some(s) = lx.scrolls.last_mut() {
+                s.rtl = true;
+            }
+        }
         (h + bar, first)
     }
 
@@ -2108,7 +2190,7 @@ impl Engine {
         }
         lx.items.insert(mark, Item::Clip { x, y: y - 1.0, w, h: h + 2.0 });
         lx.items.push(Item::Unclip);
-        lx.scrolls.push(HScroll { rel: at - lx.base, x, y, w, h, content_w, offset: 0.0 });
+        lx.scrolls.push(HScroll { rel: at - lx.base, x, y, w, h, content_w, offset: 0.0, rtl: false });
         crate::hscroll::BAR_GAP
     }
 
@@ -2177,7 +2259,7 @@ impl Engine {
         let at = body.first().map_or(open.end, |l| l.start);
         let (mut cy, mut first) = (y, None);
         if reveal {
-            let st = ParaStyle { size: base * 0.88, color: self.theme.text, bold: false, mono: true, line_height: 1.5, align: Align::None };
+            let st = ParaStyle { size: base * 0.88, color: self.theme.text, bold: false, mono: true, line_height: 1.5, align: Align::None, dir: Dir::Ltr };
             let mut lines = vec![(open.clone(), true)];
             lines.extend(body.iter().map(|l| (l.clone(), false)));
             if let Some(c) = close {
@@ -2197,7 +2279,7 @@ impl Engine {
             None => {
                 let (ph, pad) = (base * 3.0, base * 0.75);
                 let mark = lx.items.len();
-                let st = ParaStyle { size: base * 0.85, color: self.theme.muted, bold: false, mono: true, line_height: 1.4, align: Align::None };
+                let st = ParaStyle { size: base * 0.85, color: self.theme.muted, bold: false, mono: true, line_height: 1.4, align: Align::None, dir: Dir::Ltr };
                 let mut f = Flat::default();
                 f.atomic(lang, 0..0, SpanState::default());
                 self.place(f, &st, w - 2.0 * pad, x + pad, cy + pad, lx, false);
@@ -2217,7 +2299,7 @@ impl Engine {
         use crate::source::Look;
         let base = self.theme.base_size;
         let size = if self.source_mono { base * 0.92 } else { base };
-        let st = ParaStyle { size, color: self.theme.text, bold: false, mono: self.source_mono, line_height: base * 1.65 / size, align: Align::None };
+        let st = ParaStyle { size, color: self.theme.text, bold: false, mono: self.source_mono, line_height: base * 1.65 / size, align: Align::None, dir: Dir::Auto(self.default_rtl) };
         let r = b.range.clone();
         // The last look over each byte wins (inner constructs are listed after outer ones).
         let mut by: Vec<Option<Look>> = vec![None; r.len()];
@@ -2319,7 +2401,7 @@ impl Engine {
         // A caret in a value edits it in the panel; anywhere else in the block opens the YAML.
         let in_value = lx.rv.caret.is_some_and(|c| !collapsed && rows.iter().any(|r| r.value_src.as_ref().is_some_and(|v| v.start <= c && c <= v.end)));
         if lx.rv.at(&b.range) && !in_value {
-            let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
+            let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None, dir: Dir::Ltr };
             let mut lines = vec![(open.clone(), true)];
             lines.extend(body.iter().map(|l| (l.clone(), false)));
             lines.push((close.clone(), true));
@@ -2328,7 +2410,7 @@ impl Engine {
         let editable = self.editable;
         let (pad, gap, row_gap) = (base * 0.7, base * 1.2, base * 0.35);
         let icon = base * 0.62;
-        let key_st = ParaStyle { size: base * 0.88, color: self.theme.muted, bold: false, mono: false, line_height: 1.45, align: Align::None };
+        let key_st = ParaStyle { size: base * 0.88, color: self.theme.muted, bold: false, mono: false, line_height: 1.45, align: Align::None, dir: Dir::Auto(false) };
         let val_st = ParaStyle { color: ctx.color, ..key_st };
         let flat = |t: &str| {
             let mut f = Flat::default();
@@ -2393,7 +2475,7 @@ impl Engine {
         use crate::properties::button;
         let base = self.theme.base_size;
         let icon = base * 0.62;
-        let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: true, mono: false, line_height: 1.45, align: Align::None };
+        let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: true, mono: false, line_height: 1.45, align: Align::None, dir: Dir::Auto(false) };
         let mut f = Flat::default();
         let label = self.properties_label.clone();
         f.atomic(&label, 0..0, SpanState::default());
@@ -2736,6 +2818,13 @@ impl Engine {
         let (body, mono) = (self.theme.body_family.clone(), self.theme.mono_family.clone());
         let text = &f.text;
         let mut b = self.lcx.ranged_builder(&mut self.fcx, text, 1.0, false);
+        b.set_base_direction(match st.dir {
+            Dir::Ltr => BaseDirection::Ltr,
+            Dir::Auto(rtl) => match crate::bidi::first_strong(text).unwrap_or(rtl) {
+                true => BaseDirection::Rtl,
+                false => BaseDirection::Ltr,
+            },
+        });
         if !f.boxes.is_empty() {
             b.set_line_break_override(Some(&inline_box_breaks));
         }
@@ -2885,7 +2974,9 @@ impl Engine {
             return Some((cx + place.x + bb.x0 as f32, by + place.y + top, 1.5, h));
         }
         let t = block.targets.iter().find(|t| t.kind == TargetKind::Line && t.src.start <= rel && rel <= t.src.end)?;
-        Some((cx + t.x, by + t.y, 1.5, t.h))
+        // An empty line of a right-to-left document: the caret at its right end, where typing starts.
+        let x = if self.default_rtl && t.src.start == t.src.end { t.x + (t.w - 1.5).max(0.0) } else { t.x };
+        Some((cx + x, by + t.y, 1.5, t.h))
     }
 
     /// What is wrong with the caret's geometry, if anything: no rectangle, a rectangle too short
@@ -3102,6 +3193,37 @@ impl Engine {
         target.map(|ti| (base + block.targets[ti].src.start, top, bottom))
     }
 
+    /// ← / → at `p` in a paragraph holding right-to-left text: whether the key (`right`: →) moves
+    /// to later offsets, following the text on screen (as macOS and Obsidian do: in Arabic → goes
+    /// back). None in a paragraph without any (← back, → forward, as always).
+    pub(crate) fn arrow_forward(&mut self, p: usize, affinity: Affinity, right: bool) -> Option<bool> {
+        let bi = self.block_index(p)?;
+        let (base, block) = (self.placed[bi].src.start, self.placed[bi].block.clone());
+        let rel = p.checked_sub(base)?;
+        let place = block.places.iter().find(|pl| src_to_disp(&pl.runs, rel).is_some())?;
+        let d = src_to_disp(&place.runs, rel)?;
+        self.with_layout(place, |l| {
+            let any_rtl = l.is_rtl()
+                || l.lines().any(|ln| ln.items().any(|it| matches!(it, PositionedLayoutItem::GlyphRun(g) if g.run().is_rtl())));
+            if !any_rtl {
+                return None;
+            }
+            let c = Cursor::from_byte_index(l, d, affinity);
+            let n = if right { c.next_visual(l) } else { c.previous_visual(l) };
+            Some(if n.index() != d { n.index() > d } else { right != l.is_rtl() })
+        })
+        .flatten()
+    }
+
+    /// Whether the paragraph holding `p` reads right to left.
+    pub(crate) fn para_rtl(&mut self, p: usize) -> Option<bool> {
+        let bi = self.block_index(p)?;
+        let (base, block) = (self.placed[bi].src.start, self.placed[bi].block.clone());
+        let rel = p.checked_sub(base)?;
+        let place = block.places.iter().find(|pl| src_to_disp(&pl.runs, rel).is_some())?;
+        self.with_layout(place, |l| l.is_rtl())
+    }
+
     /// Source range of the visual line holding `p` (for Home / End).
     pub(crate) fn visual_line(&mut self, p: usize, affinity: Affinity) -> Option<(usize, usize)> {
         let bi = self.block_index(p)?;
@@ -3139,10 +3261,12 @@ fn break_entry(e: &mut ParaEntry, w: f32, align: Align) {
     if e.broken == Some((w.to_bits(), align)) {
         return;
     }
+    // `:--` / `--:` / `align="right"` are sides of the page whatever the text's direction.
     let a = match align {
         Align::Center => Alignment::Center,
-        Align::Right => Alignment::End,
-        _ => Alignment::Start,
+        Align::Right => Alignment::Right,
+        Align::Left => Alignment::Left,
+        Align::None => Alignment::Start,
     };
     e.layout.set_alignment(a, AlignmentOptions::default());
     e.layout.break_all_lines(Some(w.max(1.0)));
@@ -3962,6 +4086,123 @@ mod tests {
         assert!(!shown(&mut e), "the last column starts hidden");
         assert!(e.scroll_table_at(200.0, h / 2.0, 3000.0), "the swipe is taken");
         assert!(shown(&mut e), "the last column shows after the swipe");
+    }
+
+    fn flat_engine(md: &str, width: f32) -> Engine {
+        let mut e = Engine::new(false, 15.0);
+        e.page = Page { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0, max_width: 0.0 };
+        e.set_text(md.into());
+        e.layout(width);
+        e
+    }
+
+    #[test]
+    fn right_to_left_blocks_put_markers_bars_and_first_columns_on_the_right() {
+        let md = "- عنصر أول\n- item\n\n> اقتباس\n\n> quote\n\n1. أولا\n\n| الاسم | العمر |\n|---|---|\n| أحمد | 30 |\n\n- [ ] مهمة\n";
+        let mut e = flat_engine(md, 600.0);
+        e.ed.focus = md.len();
+        e.relayout();
+        let caret_x = |e: &mut Engine, s: &str| e.caret_rect(md.find(s).unwrap(), Affinity::Downstream).unwrap().0;
+        // Text starts on the right in right-to-left blocks, on the left otherwise.
+        assert!(caret_x(&mut e, "عنصر") > 500.0, "{}", caret_x(&mut e, "عنصر"));
+        assert!(caret_x(&mut e, "item") < 100.0);
+        assert!(caret_x(&mut e, "اقتباس") > 500.0 && caret_x(&mut e, "quote") < 100.0);
+        // Bullets, the quote bar, the task box: on the right of right-to-left items.
+        let items = |e: &Engine, s: &str| {
+            let i = e.block_index(md.find(s).unwrap()).unwrap();
+            e.placed[i].block.items.clone()
+        };
+        let bullet = |e: &Engine, s: &str| {
+            items(e, s).iter().find_map(|it| match it {
+                Item::Rect { x, w, radius, .. } if *radius > 0.0 && (*w - 2.0 * *radius).abs() < 0.01 && *w < 10.0 => Some(*x),
+                _ => None,
+            })
+        };
+        let first_bullet = bullet(&e, "عنصر").unwrap();
+        assert!(first_bullet > 560.0, "bullet at {first_bullet}");
+        let bars: Vec<f32> = ["اقتباس", "quote"]
+            .iter()
+            .map(|s| items(&e, s).iter().find_map(|it| if let Item::Rect { x, w, .. } = it { (*w == 3.0).then_some(*x) } else { None }).unwrap())
+            .collect();
+        assert!(bars[0] > 590.0 && bars[1] < 1.0, "{bars:?}");
+        let task = e.placed[e.block_index(md.find("مهمة").unwrap()).unwrap()].block.targets.iter().find(|t| t.kind == TargetKind::Checkbox).map(|t| t.x).unwrap();
+        assert!(task > 560.0, "task box at {task}");
+        // The number of a right-to-left item: right of its text.
+        let num = items(&e, "أولا").iter().rev().find_map(|it| if let Item::Glyphs { glyphs, .. } = it { glyphs.first().map(|g| g.x) } else { None }).unwrap();
+        assert!(num > caret_x(&mut e, "أولا") - 5.0, "number at {num}");
+        // The table: its first column on the right, against the right edge.
+        assert!(caret_x(&mut e, "الاسم") > caret_x(&mut e, "العمر"));
+        assert!(caret_x(&mut e, "الاسم") > 560.0);
+    }
+
+    #[test]
+    fn the_documents_default_direction_rules_lines_without_letters() {
+        let md = "123\n\nabc\n";
+        let mut e = flat_engine(md, 600.0);
+        let x = |e: &mut Engine, p: usize| e.caret_rect(p, Affinity::Downstream).unwrap().0;
+        assert!(x(&mut e, 0) < 10.0);
+        e.set_default_rtl(true);
+        e.layout(600.0);
+        assert!(x(&mut e, 0) > 560.0, "digits only: right to left in such a document");
+        assert!(x(&mut e, md.find("abc").unwrap()) < 10.0, "a Latin paragraph still left to right");
+    }
+
+    #[test]
+    fn arrows_follow_right_to_left_text_on_screen() {
+        let md = "مرحبا بالعالم\n\nhello\n";
+        let mut e = flat_engine(md, 600.0);
+        e.editable = true;
+        let start = 0;
+        e.ed.anchor = start;
+        e.ed.focus = start;
+        e.relayout();
+        // → in Arabic goes back (to the right); ← goes forward (further left on screen).
+        e.command(crate::edit::cmd::LEFT);
+        assert_eq!(e.ed.focus, "م".len());
+        let x1 = e.caret_rect(e.ed.focus, Affinity::Downstream).unwrap().0;
+        e.command(crate::edit::cmd::LEFT);
+        let x2 = e.caret_rect(e.ed.focus, Affinity::Downstream).unwrap().0;
+        assert!(x2 < x1, "← moves left on screen: {x1} → {x2}");
+        e.command(crate::edit::cmd::RIGHT);
+        e.command(crate::edit::cmd::RIGHT);
+        assert_eq!(e.ed.focus, 0);
+        // A Latin paragraph: as always.
+        let h = md.find("hello").unwrap();
+        e.ed.anchor = h;
+        e.ed.focus = h;
+        e.relayout();
+        e.command(crate::edit::cmd::RIGHT);
+        assert_eq!(e.ed.focus, h + 1);
+    }
+
+    #[test]
+    fn a_wide_right_to_left_table_starts_at_its_first_column() {
+        let cells: Vec<String> = (1..=8).map(|i| format!("خلية فيها نص طويل نوعا ما {i}")).collect();
+        let md = format!("| {} |\n|{}\n| {} |\n", (1..=8).map(|i| format!("عمود {i}")).collect::<Vec<_>>().join(" | "), "---|".repeat(8), cells.join(" | "));
+        let mut e = Engine::new(false, 15.0);
+        e.editable = false;
+        e.reveal_markers = false;
+        e.page = Page { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0, max_width: 0.0 };
+        e.set_text(md.clone());
+        let h = e.layout(500.0);
+        let shown = |e: &mut Engine, s: &str| {
+            let i = md.find(s).unwrap();
+            e.range_rects(i, i + s.len(), -1e6, 1e6).iter().any(|r| r.0 >= 0.0 && r.0 + r.2 <= 500.5)
+        };
+        assert!(shown(&mut e, &cells[0]) && !shown(&mut e, &cells[7]), "the first column (on the right) shows first");
+        assert!(e.scroll_table_at(200.0, h / 2.0, -3000.0), "a swipe to the left side is taken");
+        assert!(shown(&mut e, &cells[7]), "the last column shows after it");
+        assert!(!e.scroll_table_at(200.0, h / 2.0, -10.0), "already at the left end");
+    }
+
+    #[test]
+    fn thai_lines_break_between_words() {
+        let md = "ภาษาไทยไม่มีการเว้นวรรคระหว่างคำดังนั้นการตัดบรรทัดต้องใช้พจนานุกรมเพื่อหาขอบเขตของคำ\n";
+        let mut e = flat_engine(md, 300.0);
+        let first = e.caret_rect(0, Affinity::Downstream).unwrap();
+        let last = e.caret_rect(md.len() - 1, Affinity::Upstream).unwrap();
+        assert!(last.1 > first.1 + first.3 * 0.5, "the paragraph wraps: {first:?} {last:?}");
+        assert!(e.range_rects(0, md.len() - 1, -1e6, 1e6).iter().all(|r| r.0 + r.2 <= 300.5), "nothing runs past the column");
     }
 
     #[test]

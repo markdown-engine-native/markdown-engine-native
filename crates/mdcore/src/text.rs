@@ -114,7 +114,10 @@ enum Class {
 fn class(c: char) -> Class {
     if c.is_whitespace() {
         Class::Space
-    } else if matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F) {
+    } else if matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0x20000..=0x2FA1F)
+        // Thai, Lao, Burmese, Khmer: also written without spaces between words.
+        || matches!(c as u32, 0x0E00..=0x0EFF | 0x1000..=0x109F | 0x1780..=0x17FF | 0x19E0..=0x19FF)
+    {
         Class::Cjk
     } else if c.is_alphanumeric() || c == '_' {
         Class::Word
@@ -143,7 +146,8 @@ fn run_around(s: &str, p: usize, k: Class) -> (usize, usize) {
     (start, end.max(start))
 }
 
-/// Word boundaries in a run of Chinese / Japanese characters (byte offsets in the run, 0 and its
+/// Word boundaries in a run of Chinese / Japanese characters (also Thai, Lao, Burmese, Khmer: ICU4X's
+/// small models for those) (byte offsets in the run, 0 and its
 /// length included), from ICU4X's dictionary (as Android's own text fields have it): 「社会主义初级
 /// 阶段」 → 社会 / 主义 / 初级 / 阶段.
 fn cjk_breaks(run: &str) -> Vec<usize> {
@@ -260,6 +264,14 @@ mod tests {
         assert_eq!(next_word(s, 5), 13);
         assert_eq!(prev_word(s, s.len()), 14);
         assert_eq!(word_at(s, 8), (7, 13));
+    }
+
+    #[test]
+    fn thai_words_from_the_model() {
+        let s = "ภาษาไทยไม่มีการเว้นวรรค";
+        let (a, b) = word_at(s, 0);
+        assert!(a == 0 && b > 0 && b < s.len(), "one word, not the whole run: {}", &s[a..b]);
+        assert!(next_word(s, 0) < s.len());
     }
 
     #[test]

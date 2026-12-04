@@ -101,6 +101,9 @@ typedef struct MdRect {
 enum {
     MD_LEFT = 1, MD_RIGHT = 2, MD_UP = 3, MD_DOWN = 4,
     MD_WORD_LEFT = 5, MD_WORD_RIGHT = 6, MD_LINE_START = 7, MD_LINE_END = 8,
+    // The left / right end of the visual line (Cmd+Left / Cmd+Right): start and end swap in
+    // right-to-left text. LINE_START / LINE_END (Home / End) follow the text's order.
+    MD_LINE_LEFT = 11, MD_LINE_RIGHT = 12,
     MD_DOC_START = 9, MD_DOC_END = 10,
     MD_DELETE_BACK = 20, MD_DELETE_FORWARD = 21, MD_DELETE_WORD_BACK = 22, MD_DELETE_TO_LINE_START = 23,
     MD_NEWLINE = 30, MD_TAB = 31, MD_BACKTAB = 32, MD_SOFT_NEWLINE = 33,
@@ -298,6 +301,13 @@ void md_set_embeds(MdEngine *e, bool on);
 // them, as Word and CSS text-autospace add (off by default). Display only: the text, copying and
 // the caret stops stay as written.
 void md_set_cjk_spacing(MdEngine *e, bool on);
+
+// The document's own direction (false: left to right). Every paragraph, heading, list item, quote
+// and table reads in the direction of its first strong letter anyway (Arabic, Hebrew, Persian, Urdu:
+// right to left, with list markers, quote bars and the first table column on the right); this is the
+// direction of lines without one (empty lines, digits only) and of source-mode lines. For a
+// right-to-left interface or such notes.
+void md_set_default_rtl(MdEngine *e, bool rtl);
 
 // The document as text to read aloud (screen readers): what is shown, without Markdown's markers; one
 // line per paragraph, heading, list item (with its bullet or number) or table row (cells separated by

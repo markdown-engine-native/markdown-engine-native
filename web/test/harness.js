@@ -519,6 +519,31 @@ const T = {
       sb.remove()
     }
 
+    // Right to left: Arabic blocks start on the right, ← moves forward in them, its font is read.
+    {
+      const rb = document.createElement('div')
+      rb.style.cssText = 'position:absolute;left:0;top:0;width:700px;height:400px'
+      box.appendChild(rb)
+      const rv = new MarkdownView(rb, core, { fontSize: 16, page: { left: 0, right: 0, top: 0, bottom: 0 } })
+      const md = 'مرحبا بالعالم\n\n- عنصر\n\nhello\n'
+      rv.setText(md)
+      await core.fonts.ready
+      const covered = await core.fonts.coverText(md).then(() => core.fonts.families.scripts)
+      const bundled = core.fonts.families.bundled.latin.length > 0
+      ok(!bundled || covered.length > 0, 'no font read for Arabic: ' + JSON.stringify(core.fonts.families))
+      await frame()
+      const x = (s) => rv.engine.firstRect(md.indexOf(s), 1).x
+      ok(x('مرحبا') > 600 && x('عنصر') > 600 && x('hello') < 50, 'directions: ' + [x('مرحبا'), x('عنصر'), x('hello')])
+      rv.focus()
+      rv.select(0)
+      rv.input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, cancelable: true }))
+      ok(rv.selection.start === 'م'.length, '← in Arabic moves forward: ' + rv.selection.start)
+      rv.direction = 'rtl'
+      ok(rv.direction === 'rtl', 'direction option')
+      rv.destroy()
+      rb.remove()
+    }
+
     // Fonts: another family list lays out again.
     const h1 = e.docHeight
     v.setFontSize(24)

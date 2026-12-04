@@ -1421,6 +1421,15 @@ pub unsafe extern "C" fn md_set_cjk_spacing(e: *mut Engine, on: bool) {
     })
 }
 
+/// The document's own direction: that of lines without a strong letter (bidi.rs).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_default_rtl(e: *mut Engine, rtl: bool) {
+    guard(move || unsafe { &mut *e }.set_default_rtl(rtl))
+}
+
 /// Whether the host gives notes for `![[note]]` alone on its line (off by default: those stay
 /// links, as before).
 ///

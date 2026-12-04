@@ -25,6 +25,10 @@ pub mod cmd {
     pub const LINE_END: u32 = 8;
     pub const DOC_START: u32 = 9;
     pub const DOC_END: u32 = 10;
+    /// The left / right end of the visual line (⌘← / ⌘→ on a Mac): its start / end, swapped in
+    /// right-to-left text. LINE_START / LINE_END (Home / End) go by the text's order.
+    pub const LINE_LEFT: u32 = 11;
+    pub const LINE_RIGHT: u32 = 12;
     pub const DELETE_BACK: u32 = 20;
     pub const DELETE_FORWARD: u32 = 21;
     pub const DELETE_WORD_BACK: u32 = 22;
@@ -637,6 +641,10 @@ impl Engine {
             cmd::WORD_RIGHT => self.move_h(1, extend, true),
             cmd::LINE_START => self.move_line_edge(false, extend),
             cmd::LINE_END => self.move_line_edge(true, extend),
+            cmd::LINE_LEFT | cmd::LINE_RIGHT => {
+                let rtl = self.para_rtl(self.caret_pos()).unwrap_or(false);
+                self.move_line_edge((code & 0xFF == cmd::LINE_LEFT) == rtl, extend)
+            }
             cmd::DOC_START => {
                 let p = self.doc_start();
                 self.move_to(p, extend, Affinity::Downstream);
@@ -697,6 +705,11 @@ impl Engine {
     }
 
     fn move_h(&mut self, dir: i32, extend: bool, word: bool) {
+        // `dir`: the key (← -1, → 1); in right-to-left text the screen direction decides.
+        let dir = match self.arrow_forward(self.caret_pos(), self.ed.affinity, dir > 0) {
+            Some(forward) => if forward { 1 } else { -1 },
+            None => dir,
+        };
         let (lo, hi) = self.ed.range();
         if !extend && lo != hi {
             return self.move_to(if dir < 0 { self.snap(lo, 1) } else { self.snap(hi, -1) }, false, Affinity::Downstream);

@@ -45,6 +45,7 @@ internal object MdNative {
     @JvmStatic external fun linkAt(h: Long, x: Float, y: Float): ByteArray?
     @JvmStatic external fun scrollTable(h: Long, x: Float, y: Float, dx: Float): Boolean
     @JvmStatic external fun setCjkSpacing(h: Long, on: Boolean)
+    @JvmStatic external fun setDefaultRtl(h: Long, rtl: Boolean)
     @JvmStatic external fun formatLists(h: Long): Boolean
     @JvmStatic external fun setAutoPair(h: Long, on: Boolean)
     @JvmStatic external fun imageNextRequest(h: Long): ByteArray?

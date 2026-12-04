@@ -259,6 +259,10 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** A quarter-em gap between Chinese and Latin letters or digits next to each other (display only). */
     fun setCjkLatinSpacing(on: Boolean) = MdNative.setCjkSpacing(h(), on)
 
+    /** The document's own direction: that of lines without a strong letter (empty lines, digits only).
+     *  Each paragraph, list item, quote and table still reads in the direction of its first letter. */
+    fun setDefaultRightToLeft(rtl: Boolean) = MdNative.setDefaultRtl(h(), rtl)
+
     /** Rewrites tab-indented lists from other editors with standard indentation (one undoable change). */
     fun formatLists(): Boolean = MdNative.formatLists(h())
 
