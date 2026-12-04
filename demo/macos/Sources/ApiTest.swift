@@ -316,14 +316,22 @@ enum ApiTest {
         let at = win.convertPoint(toScreen: view.convert(NSPoint(x: 200, y: h / 2), to: nil))
         let screenH = NSScreen.screens.first?.frame.height ?? 0
         var moved = false
+        var landed = CGPoint.zero
         if let cg = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: -3000, wheel3: 0) {
             cg.location = CGPoint(x: at.x, y: screenH - at.y)
             if let ev = NSEvent(cgEvent: cg) {
+                // Where AppKit puts the synthetic event depends on the displays (several screens,
+                // which one is main): check it lands on the table before judging the view.
+                landed = view.convert(ev.locationInWindow, from: nil)
                 view.scrollWheel(with: ev)
                 moved = !view.engine.rangeRects(last).isEmpty
             }
         }
-        check(hidden && moved, "a horizontal swipe scrolls a wide table to its last column (hidden before: \(hidden), shown after: \(moved))")
+        if abs(landed.x - 200) > 2 || abs(landed.y - h / 2) > 2 {
+            print("- skipped: the synthetic swipe landed at \(landed), not on the table (display setup)")
+        } else {
+            check(hidden && moved, "a horizontal swipe scrolls a wide table to its last column (hidden before: \(hidden), shown after: \(moved))")
+        }
         // A vertical scroll is not taken (it scrolls whatever holds the view).
         let vertical = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: -40, wheel2: 0, wheel3: 0).flatMap { NSEvent(cgEvent: $0) }
         check(vertical.map { !view.engine.scrollTable(with: $0, in: view) } ?? false, "vertical scrolling over a wide table is passed on")

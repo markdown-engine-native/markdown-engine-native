@@ -1405,7 +1405,10 @@ fn parse_blocks_from(lines: &[Line], top: bool, para_first: bool, unwrap: &mut V
                     if c2 >= 4 || !tt.text.starts_with('>') {
                         // Lazy continuation (CommonMark): a line without `>` that would go on the
                         // quote's last paragraph still belongs to the quote.
-                        if !lt.is_blank() && !starts_block(lt.text) && ends_in_paragraph(&inner) {
+                        // (Any list item ends a quote, also one not starting at 1, which would
+                        // not interrupt a plain paragraph: markdown-it.)
+                        let item = c2 < 4 && list_marker(lt.text).is_some();
+                        if !lt.is_blank() && !starts_block(lt.text) && !item && ends_in_paragraph(&inner) {
                             inner.push(if c2 >= 4 { lt } else { lt.trim_start() });
                             j += 1;
                             continue;
@@ -2445,6 +2448,10 @@ mod tests {
         // …but not of a quote ending in something else, nor across a blank line.
         assert!(html("> ```\nb\n").contains("</blockquote><p>b</p>"), "{}", html("> ```\nb\n"));
         assert!(html("> a\n\nb\n").ends_with("</blockquote><p>b</p>"));
+        // Any list item ends the quote. markdown-it: `> q\n4. four` → quote, then <ol start="4">.
+        assert!(html("> q\n4. four\n").contains("</blockquote><ol start=\"4\">"), "{}", html("> q\n4. four\n"));
+        assert!(html("- item\n> q\n2. two\n").matches("<li>").count() >= 2, "{}", html("- item\n> q\n2. two\n"));
+        assert!(html("para\n4. four\n").starts_with("<p>para<br>4. four"), "a plain paragraph goes on");
         // An empty list item does not interrupt a paragraph. markdown-it: <p>27:<br>1.<br>2. X</p>
         assert_eq!(html("27:\n1.\n2. X\n"), "<p>27:<br>1.<br>2. X</p>");
         assert!(html("a\n- b\n").contains("<ul>"), "an item with text still interrupts");
