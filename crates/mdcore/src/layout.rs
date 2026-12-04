@@ -98,6 +98,9 @@ pub enum TargetKind {
     Button(u32),
     /// The ▸ / ▾ of a `<details>` (details.rs); `src` is the block's start.
     Details,
+    /// A table cell's whole area (its row's height, or its rows' when merged, × its columns'
+    /// width); `src` is its content. A press there puts the caret in that cell.
+    Cell,
 }
 
 #[derive(Clone)]
@@ -1795,6 +1798,16 @@ impl Engine {
         }
         row_y.push(cy);
         let h = cy - y;
+        for (ri, row) in rows.iter().enumerate() {
+            for (ci, cell) in row.cells.iter().enumerate().take(n) {
+                let (cs, rs) = spans[ri][ci];
+                if cs == 0 {
+                    continue;
+                }
+                let (x0, x1, y0, y1) = (col_x[ci], col_x[ci + cs as usize], row_y[ri], row_y[ri + rs as usize]);
+                lx.targets.push(Target { src: lx.rel(&cell.content), x: x0, y: y0, w: x1 - x0, h: y1 - y0, kind: TargetKind::Cell });
+            }
+        }
 
         // Header and stripe backgrounds: a merged cell takes its first row's colour.
         backgrounds.push(top_rounded_rect(x, y, table_w, row_y[1] - y, 6.0, self.theme.table_header_bg));
@@ -2672,11 +2685,17 @@ impl Engine {
             let dy = (y0 - py).max(py - (y0 + h)).max(0.0);
             dy * 1000.0 + dx
         };
-        let best_place = block.places.iter().map(|p| (dist(p.x, p.y, p.w, p.h), p)).min_by(|a, b| a.0.total_cmp(&b.0));
+        // In a table cell (also below a short cell's text, beside a taller one): only that cell's text.
+        let cell = block.targets.iter().find(|t| t.kind == TargetKind::Cell && px >= t.x && px < t.x + t.w && py >= t.y && py < t.y + t.h);
+        let in_cell = |p: &&ParaPlace| cell.is_none_or(|c| p.x >= c.x && p.x < c.x + c.w && p.y >= c.y && p.y < c.y + c.h);
+        let best_place = block.places.iter().filter(in_cell).map(|p| (dist(p.x, p.y, p.w, p.h), p)).min_by(|a, b| a.0.total_cmp(&b.0));
+        if let (Some(c), None) = (cell, &best_place) {
+            return (base + c.src.end, Affinity::Downstream, None);
+        }
         let best_target = block
             .targets
             .iter()
-            .filter(|t| t.kind == TargetKind::Line)
+            .filter(|t| t.kind == TargetKind::Line && cell.is_none())
             .map(|t| (dist(t.x, t.y, t.w, t.h), t))
             .min_by(|a, b| a.0.total_cmp(&b.0));
         let use_place = match (&best_place, &best_target) {
@@ -3306,6 +3325,36 @@ mod tests {
         assert_eq!(src_to_disp(&f, 9), Some(5));
         assert_eq!(disp_to_src(&f, 5), 9);
         assert_eq!(disp_to_src(&f, 2), 2);
+    }
+
+    /// A press anywhere in a cell's area puts the caret in that cell, also below a short cell's
+    /// text when another cell of the row wraps to several lines (Perch, v0.32.0: it went into the tall one).
+    #[test]
+    fn a_press_in_a_cell_stays_in_that_cell() {
+        let long = "很长很长的一段文字，在窄的宽度下会折成好几行，一直写下去，再写一些，还要更长一些才行";
+        let src = format!("| a | b | c |\n|---|---|---|\n|   | {long} | x |\n| 1 | 2 | 3 |\n");
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.set_text(src.clone());
+        e.layout(320.0);
+        let p = e.placed.iter().find(|p| p.block.targets.iter().any(|t| t.kind == TargetKind::Cell)).expect("a table");
+        let (py, cells): (f32, Vec<Target>) = (p.y, p.block.targets.iter().filter(|t| t.kind == TargetKind::Cell).cloned().collect());
+        assert_eq!(cells.len(), 9);
+        let (empty, tall, x) = (&cells[3], &cells[4], &cells[5]);
+        assert!(tall.h > 60.0 && (empty.h - tall.h).abs() < 0.5, "the row is as tall as its tallest cell: {} / {}", empty.h, tall.h);
+        let cx = e.content_x;
+        let at = |t: &Target, fx: f32, fy: f32| (cx + t.x + t.w * fx, py + t.y + t.h * fy);
+        let empty_at = src.find("|   |").unwrap() + 2;
+        for (fx, fy) in [(0.5, 0.9), (0.1, 0.5), (0.9, 0.98), (0.5, 0.1)] {
+            let (hx, hy) = at(empty, fx, fy);
+            assert_eq!(e.hit(hx, hy).0, empty_at, "the empty cell at ({fx}, {fy})");
+        }
+        let (hx, hy) = at(x, 0.5, 0.9);
+        assert_eq!(e.hit(hx, hy).0, src.find(" x ").unwrap() + 2, "below the short text of the last cell: its end");
+        let (hx, hy) = at(tall, 0.5, 0.9);
+        let p = e.hit(hx, hy).0;
+        let start = src.find(long).unwrap();
+        assert!(p > start + long.len() / 2 && p <= start + long.len(), "near the bottom of the tall cell: its last lines ({p})");
     }
 
     fn image_cmds(e: &mut Engine) -> Vec<crate::paint::MdCmd> {
