@@ -45,7 +45,8 @@ for n in os.listdir(src):
     if n.startswith('OFL-'):
         shutil.copy(os.path.join(src, n), dst)
 PY
-# 文件时间和属主固定，同一个 tag 打出来的包每次都一样。
+# 文件时间、权限和属主固定，谁在哪份检出里打都一样（检出里文件的权限可能被改过）。
+chmod -R u=rwX,go=rX "$STAGE"
 find "$STAGE" -exec touch -t 202601010000 {} +
 COPYFILE_DISABLE=1 tar -C "$STAGE" --no-xattrs --no-acls --no-mac-metadata --uid 0 --gid 0 --uname root --gname root -cf - . | gzip -9n > "$OUT/$NAME.tar.gz"
 ( cd "$OUT" && shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256" )
