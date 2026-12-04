@@ -32,6 +32,7 @@ enum ApiTest {
         backgroundPattern()
         contentInsets()
         vaultAndSVG()
+        wikiImages()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -418,6 +419,58 @@ enum ApiTest {
                 try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: out))
             }
         }
+    }
+
+    /// Hosts whose `![[…]]` always name pictures by an id (Perch: `![[name|uuid]]`, `![[name|uuid|300]]`).
+    private static func wikiImages() {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("md-api-wiki-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: dir) }
+        func png(_ name: String, _ w: Int, _ h: Int) {
+            let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(CGColor(red: 0.8, green: 0.3, blue: 0.2, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            if let dest = CGImageDestinationCreateWithURL(dir.appendingPathComponent(name) as CFURL, UTType.png.identifier as CFString, 1, nil) {
+                CGImageDestinationAddImage(dest, ctx.makeImage()!, nil)
+                CGImageDestinationFinalize(dest)
+            }
+        }
+        png("A1.png", 30, 20)
+        png("B2.png", 200, 40)
+        let view = MarkdownStaticView()
+        view.engine.wikiEmbedsAreImages = true
+        let loader = MDImageLoader(engine: view.engine)
+        var asked: [String] = []
+        loader.resolve = { source, _ in
+            asked.append(source)
+            let id = source.split(separator: "|").last.map(String.init) ?? ""
+            return dir.appendingPathComponent("\(id).png")
+        }
+        view.images = loader
+        view.markdown = "![[image.png|A1]]\n\n![[image.png|B2|100]]\n\n![[Demo image|C3]]\n"
+        func sizes() -> [String: CGSize] {
+            let h = view.height(forWidth: 400)
+            var out: [String: CGSize] = [:]
+            for y in stride(from: 0.0, to: h, by: 2) {
+                if let hit = view.engine.image(at: CGPoint(x: 5, y: y)), let src = view.engine.imageSource(hit.id) {
+                    out[src] = hit.rect.size
+                }
+            }
+            return out
+        }
+        var got = sizes()
+        check(asked == ["image.png|A1", "image.png|B2", "Demo image|C3"], "wikiEmbedsAreImages: resolve gets name|id, one per id (\(asked))")
+        check(got["image.png|A1"] == CGSize(width: 30, height: 20) && got["image.png|B2"] == CGSize(width: 100, height: 20),
+              "two pictures with one name are two images; a last |100 is the width (\(got))")
+        check(got["Demo image|C3"] == nil, "a picture not there yet is a placeholder")
+        // It arrives later (synced): only that one is asked again.
+        png("C3.png", 60, 30)
+        asked = []
+        loader.reload(["Demo image|C3"])
+        view.refresh()
+        got = sizes()
+        check(asked == ["Demo image|C3"] && got["Demo image|C3"] == CGSize(width: 60, height: 30), "MDImageLoader.reload asks again for that picture alone (\(asked), \(got))")
     }
 
     /// Pictures found anywhere in the notes folder by name; SVG drawn.

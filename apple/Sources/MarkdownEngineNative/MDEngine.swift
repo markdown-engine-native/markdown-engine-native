@@ -465,6 +465,26 @@ public final class MDEngine {
 
     public func imageReset() { md_image_reset(raw) }
 
+    /// Asks again for image `source` (its picture changed or arrived late): `nextImageRequest`
+    /// hands it out again under the same id. Returns that id, nil when no image shows `source`.
+    /// Lay out again afterwards (`MDImageLoader.reload` does both halves).
+    @discardableResult public func imageReload(_ source: String) -> UInt32? {
+        var s = source
+        let id = s.withUTF8 { md_image_reload(raw, $0.baseAddress, $0.count) }
+        return id > 0 ? id - 1 : nil
+    }
+
+    /// Every `![[…]]` is a picture, whatever its extension (off by default), for hosts whose
+    /// `![[…]]` always name pictures and carry more than the name: `![[name|id|300]]` asks for
+    /// `name|id` (`nextImageRequest`, `MDImageLoader.resolve`), a last part that is a size (`300`,
+    /// `300x200`) is the size, `name` shows while it loads. Two pictures with the same name and
+    /// different ids are two images. Set it before the text (it parses the document again).
+    public var wikiEmbedsAreImages = false {
+        didSet {
+            if wikiEmbedsAreImages != oldValue { md_set_wiki_images(raw, wikiEmbedsAreImages) }
+        }
+    }
+
     // MARK: Tables
 
     public struct TableState {

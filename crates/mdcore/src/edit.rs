@@ -195,6 +195,9 @@ impl EditState {
 /// merged cells (`parse::table_spans`).
 struct TablePos {
     rows: Vec<(Range<usize>, Vec<Range<usize>>)>,
+    /// The end of the table's last line (the delimiter row when there are no data rows: `rows`
+    /// leaves it out).
+    end: usize,
     ri: usize,
     ci: usize,
     spans: Vec<Vec<(u16, u16)>>,
@@ -1570,7 +1573,7 @@ impl Engine {
                 cells.iter().rposition(|c| c.end < p).unwrap_or(0)
             });
             let spans = crate::parse::table_spans(parsed, aligns.len(), None);
-            return Some(TablePos { rows, ri, ci, spans });
+            return Some(TablePos { rows, end: b.range.end, ri, ci, spans });
         }
         None
     }
@@ -1604,7 +1607,8 @@ impl Engine {
         }
         let (ri, ci) = (ri as usize, ci as usize);
         if ri >= t.rows.len() {
-            let at = t.rows[t.rows.len() - 1].0.end;
+            // After the last line: below the delimiter row in a table of only a header.
+            let at = t.end;
             let row = format!("\n|{}", "   |".repeat(n));
             let caret = at + 3 + 4 * ci;
             return self.replace(at..at, &row, caret, false);

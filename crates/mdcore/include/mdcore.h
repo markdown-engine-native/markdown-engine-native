@@ -215,6 +215,14 @@ bool md_image_url(const MdEngine *e, uint32_t id, const uint8_t **url, size_t *u
 uint32_t md_image_at(const MdEngine *e, float x, float y, MdRect *out);
 void md_image_set_size(MdEngine *e, uint32_t id, float width, float height);
 void md_image_reset(MdEngine *e);
+// Ask again for one source (its picture changed or arrived late): handed out again by
+// md_image_next_request under the same id, a placeholder until answered. Returns id + 1, 0 when no
+// image shows it. Lay out again afterwards.
+uint32_t md_image_reload(MdEngine *e, const uint8_t *url, size_t len);
+// Every ![[...]] is a picture whatever its extension (off by default; for hosts whose ![[...]]
+// always name pictures, e.g. ![[name|id]]): a last |300 or |300x200 is the size, the rest
+// (name|id) the source handed to the host, name the alternative text. Parses again.
+void md_set_wiki_images(MdEngine *e, bool on);
 
 // Links. The link drawn at a document point (on its text, not just its line); the host opens it.
 // kind 1 = web address or path as written ([t](dest), bare https:// / www. address, <...>),

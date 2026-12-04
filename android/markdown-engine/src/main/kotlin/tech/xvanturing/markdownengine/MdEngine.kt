@@ -342,6 +342,13 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** A block's view writes its source back (one undo step; the block gets a new id). */
     fun replaceCustomSource(id: Int, source: String): Boolean = MdNative.customReplaceSource(h(), id, source.toByteArray())
 
+    /**
+     * Every `![[…]]` is a picture, whatever its extension (off by default), for hosts whose `![[…]]`
+     * always name pictures: `![[name|id|300]]` asks for `name|id` ([nextImageRequest]), `300` is the
+     * size (`300x200` too), `name` shows while it loads. Parses the document again.
+     */
+    fun setWikiImages(on: Boolean) = MdNative.setWikiImages(h(), on)
+
     /** `![[note]]` alone on its line is shown as the note ([nextEmbedRequest] asks for it). Off by default. */
     fun setEmbedsEnabled(on: Boolean) = MdNative.setEmbeds(h(), on)
 

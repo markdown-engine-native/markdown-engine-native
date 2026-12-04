@@ -854,6 +854,31 @@ pub unsafe extern "C" fn md_image_set_size(e: *mut Engine, id: u32, width: f32, 
     })
 }
 
+/// Asks the host again for image `url` (its picture changed or arrived late): md_image_next_request
+/// hands it out again under the same id, drawn as a placeholder until answered. Returns its id + 1,
+/// or 0 when no image shows `url`. Lay out again afterwards.
+///
+/// # Safety
+/// `e` valid; `url` readable for `len` bytes (may be null when 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_image_reload(e: *mut Engine, url: *const u8, len: usize) -> u32 {
+    guard(move || {
+        let url = String::from_utf8_lossy(unsafe { bytes(url, len) }).into_owned();
+        unsafe { &mut *e }.images.reload(&url).map_or(0, |id| id + 1)
+    })
+}
+
+/// Every `![[…]]` is a picture, whatever its extension (off by default), for hosts whose `![[…]]`
+/// always name pictures and carry more than the name: `![[name|id|300]]` asks for `name|id` (a last
+/// part that is a size, `300` / `300x200`, is the size), `name` is its alternative text.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_wiki_images(e: *mut Engine, on: bool) {
+    guard(move || unsafe { &mut *e }.set_wiki_images(on))
+}
+
 /// Forgets every image source (call when another document is opened: relative paths change
 /// meaning). Ids handed out before are no longer valid.
 ///

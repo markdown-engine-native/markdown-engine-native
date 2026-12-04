@@ -58,6 +58,7 @@ internal object MdNative {
     @JvmStatic external fun setFolds(h: Long, positions: IntArray)
     @JvmStatic external fun outline(h: Long): IntArray
     @JvmStatic external fun setEmbeds(h: Long, on: Boolean)
+    @JvmStatic external fun setWikiImages(h: Long, on: Boolean)
     @JvmStatic external fun embedNextRequest(h: Long): ByteArray?
     @JvmStatic external fun embedSet(h: Long, id: Int, utf8: ByteArray?)
     @JvmStatic external fun embedReset(h: Long)

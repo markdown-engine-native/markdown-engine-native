@@ -316,6 +316,27 @@ thread_local! {
     static REFS: RefCell<Refs> = RefCell::new(Refs::default());
 }
 
+thread_local! {
+    /// Every `![[…]]` is a picture (see `with_wiki_images`).
+    static WIKI_IMAGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` (parsing) with every `![[…]]` read as a picture, whatever its extension, or as
+/// usual. For hosts whose `![[…]]` always name pictures and carry more than the name
+/// (`![[name|id]]`, `![[name|id|300]]`): a last part that is a size (`300`, `300x200`) is the
+/// size, the rest (`name|id`) the picture's source, as the host gets it, and `name` its
+/// alternative text. Engines set it around their own parses (`Engine::wiki_images`).
+pub fn with_wiki_images<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WIKI_IMAGES.with(|w| w.set(self.0));
+        }
+    }
+    let _restore = Restore(WIKI_IMAGES.with(|w| w.replace(on)));
+    f()
+}
+
 /// Clears the labels when parsing ends, also when it fails.
 struct RefsScope;
 
@@ -2073,7 +2094,16 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                             None => inner.clone(),
                         };
                         let end = inner.end + 2;
-                        let kind = if embed && is_image_path(&s[target.clone()]) {
+                        let kind = if embed && WIKI_IMAGES.with(|w| w.get()) && !s[target.clone()].trim().is_empty() {
+                            // `![[name|id|300]]`: source `name|id`, size 300, alternative text `name`.
+                            let last = s[inner.clone()].rfind('|').map(|p| inner.start + p);
+                            let size = last.and_then(|p| parse_size(&s[p + 1..inner.end]));
+                            let src_end = match (last, size) {
+                                (Some(p), Some(_)) => p,
+                                _ => inner.end,
+                            };
+                            InlineKind::Image { alt: base + target.start..base + target.end, src: base + inner.start..base + src_end, size: size.unwrap_or((0, 0)) }
+                        } else if embed && is_image_path(&s[target.clone()]) {
                             // `![[a.png|300]]` is a size, `![[a.png|caption]]` alternative text.
                             let size = bar.and_then(|p| parse_size(&s[p + 1..inner.end]));
                             let alt = if bar.is_some() && size.is_none() { display } else { target.clone() };
@@ -2409,6 +2439,26 @@ mod tests {
         let n = parse_inlines("[![x](a.png)](https://e.com)", 0);
         let InlineKind::Link { children, .. } = &n[0].kind else { panic!() };
         assert_eq!(kinds(children), ["image"]);
+    }
+
+    #[test]
+    fn wiki_embeds_as_images() {
+        let src = "![[image.png|8C1F-A]] ![[截图.jpg|8C1F-B|300]] ![[Demo image|8C1F-C]] ![[d.png|40x30]] ![[e.png|caption]] ![[|300]] [[Note]]";
+        let img = |n: &[Inline], k: usize| match &n[k].kind {
+            InlineKind::Image { alt, src: s, size } => (src[alt.clone()].to_string(), src[s.clone()].to_string(), *size),
+            other => panic!("{other:?}"),
+        };
+        let n = with_wiki_images(true, || parse_inlines(src, 0));
+        assert_eq!(kinds(&n), ["image", "text", "image", "text", "image", "text", "image", "text", "image", "text", "wiki", "text", "wiki"]);
+        assert_eq!(img(&n, 0), ("image.png".into(), "image.png|8C1F-A".into(), (0, 0)));
+        assert_eq!(img(&n, 2), ("截图.jpg".into(), "截图.jpg|8C1F-B".into(), (300, 0)));
+        assert_eq!(img(&n, 4), ("Demo image".into(), "Demo image|8C1F-C".into(), (0, 0)));
+        assert_eq!(img(&n, 6), ("d.png".into(), "d.png".into(), (40, 30)));
+        assert_eq!(img(&n, 8), ("e.png".into(), "e.png|caption".into(), (0, 0)));
+        // Off (the default, and again after the scope): as before.
+        let n = parse_inlines(src, 0);
+        assert_eq!(kinds(&n)[4], "wiki");
+        assert_eq!(img(&n, 2), ("8C1F-B|300".into(), "截图.jpg".into(), (0, 0)));
     }
 
     #[test]

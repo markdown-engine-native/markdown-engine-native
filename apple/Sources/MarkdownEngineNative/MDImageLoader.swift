@@ -94,6 +94,20 @@ public final class MDImageLoader {
         generation += 1
     }
 
+    /// Asks again for these sources (their pictures changed or arrived late), forgetting what was
+    /// loaded for them; the other pictures stay. Then lay out again (the views' `refresh()`).
+    public func reload(_ sources: [String]) {
+        for source in sources {
+            guard let id = engine.imageReload(source) else { continue }
+            files[id] = nil
+            pictures[id] = nil
+            failedDecode.remove(id)
+            webData[id] = nil
+            vectors[id] = nil
+            animations[id] = nil
+        }
+    }
+
     /// Answers the engine's new requests. Returns true when a size was reported, i.e. the
     /// document must be laid out again before drawing.
     @discardableResult

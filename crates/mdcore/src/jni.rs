@@ -459,6 +459,12 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_outli
     unsafe { ints_out(env, &v) }
 }
 
+/// Every `![[…]]` is a picture, its source `name|id` (see `md_set_wiki_images`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setWikiImages(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean) {
+    unsafe { md_set_wiki_images(e(h), on) }
+}
+
 /// `![[note]]` alone on its line is shown as the note (the host answers [`embedNextRequest`]).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setEmbeds(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean) {

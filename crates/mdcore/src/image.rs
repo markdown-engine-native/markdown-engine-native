@@ -79,6 +79,16 @@ impl ImageStore {
         }
     }
 
+    /// Asks the host again for `url` (its picture changed or has arrived): drawn as a placeholder
+    /// until answered, keeping its id. None when no image shows `url`.
+    pub fn reload(&mut self, url: &str) -> Option<u32> {
+        let id = *self.ids.get(url)?;
+        let e = &mut self.entries[id as usize];
+        e.state = ImageState::Pending;
+        e.requested = false;
+        Some(id)
+    }
+
     /// Forgets every source (another document, whose relative paths mean something else).
     pub fn reset(&mut self) {
         self.entries.clear();
@@ -155,6 +165,73 @@ mod tests {
         assert_eq!(got, id);
         assert!((r.2 - 200.0).abs() < 0.5 && (r.3 - 100.0).abs() < 0.5, "{r:?}");
         assert_eq!(e.image_at(e.content_x + 400.0, py), None, "beside it");
+    }
+
+    /// Hosts whose `![[…]]` always name pictures (Perch: `![[name|uuid]]`, `![[name|uuid|300]]`).
+    #[test]
+    fn wiki_embeds_as_images() {
+        let src = "![[image.png|A1]]\n\n![[image.png|B2|120]]\n\n![[Demo image|C3]]\n\n文字\n";
+        let mut e = crate::layout::Engine::new(false, 15.0);
+        e.editable = true;
+        e.set_text(src.into());
+        e.layout(600.0);
+        assert_eq!(e.images.next_request().map(|(i, u)| (i, u.to_string())), Some((0, "image.png".into())), "off: as before");
+        e.set_wiki_images(true);
+        e.images.reset();
+        e.layout(600.0);
+        let mut asked = Vec::new();
+        while let Some((id, u)) = e.images.next_request() {
+            asked.push((id, u.to_string()));
+        }
+        assert_eq!(asked.iter().map(|(_, u)| u.as_str()).collect::<Vec<_>>(), ["image.png|A1", "image.png|B2", "Demo image|C3"]);
+        for (id, _) in &asked {
+            e.images.set_size(*id, 400.0, 200.0);
+        }
+        e.layout(600.0);
+        let drawn: Vec<(u32, f32)> = e
+            .placed
+            .iter()
+            .flat_map(|p| p.block.items.iter())
+            .filter_map(|it| match *it {
+                crate::paint::Item::Image { id, w, .. } => Some((id, w)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(drawn.len(), 3, "{drawn:?}");
+        assert!(drawn.iter().any(|&(id, w)| id == asked[1].0 && (w - 120.0).abs() < 0.5), "the width written: {drawn:?}");
+        assert!(drawn.iter().any(|&(id, w)| id == asked[2].0 && (w - 400.0).abs() < 0.5), "no extension: {drawn:?}");
+
+        // One picture arrives late: asked again alone, under the same id.
+        assert_eq!(e.images.reload("Demo image|C3"), Some(asked[2].0));
+        assert_eq!(e.images.reload("nothing"), None);
+        assert_eq!(e.images.next_request().map(|(i, u)| (i, u.to_string())), Some((asked[2].0, "Demo image|C3".into())));
+        assert_eq!(e.images.next_request(), None);
+        e.images.set_size(asked[2].0, 300.0, 100.0);
+        e.layout(600.0);
+        let w = e.placed.iter().flat_map(|p| p.block.items.iter()).find_map(|it| match *it {
+            crate::paint::Item::Image { id, w, .. } if id == asked[2].0 => Some(w),
+            _ => None,
+        });
+        assert_eq!(w, Some(300.0));
+
+        // Typing in a paragraph (parsed again on its own) keeps reading them as pictures; debug
+        // builds check that against a whole parse.
+        let at = src.find("文字").unwrap();
+        e.set_selection(at, at);
+        e.insert_text("新", None);
+        let at = src.find("C3").unwrap();
+        e.set_selection(at, at);
+        e.insert_text("x", None);
+        // (The caret on it shows its source; elsewhere it is a picture again.)
+        let end = e.text.len();
+        e.set_selection(end, end);
+        e.layout(600.0);
+        assert_eq!(e.images.next_request().map(|(_, u)| u.to_string()), Some("Demo image|xC3".into()));
+        e.set_wiki_images(false);
+        e.layout(600.0);
+        // Off again: as before (`image.png` by its extension; `Demo image` is a link).
+        assert_eq!(e.images.next_request().map(|(_, u)| u.to_string()), Some("image.png".into()));
+        assert!(e.images.next_request().is_none());
     }
 
     #[test]

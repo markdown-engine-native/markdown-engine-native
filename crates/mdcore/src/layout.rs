@@ -407,6 +407,8 @@ pub struct Engine {
     embed_depth: u32,
     /// The host gives notes for `![[note]]` (otherwise those stay links, as before).
     pub embeds_on: bool,
+    /// Every `![[…]]` is a picture, its source `name|id` (parse.rs `with_wiki_images`).
+    pub(crate) wiki_images: bool,
     generation: u64,
     pub(crate) content_x: f32,
     doc_height: f32,
@@ -517,6 +519,7 @@ impl Engine {
             block_embeds: Vec::new(),
             embed_depth: 0,
             embeds_on: false,
+            wiki_images: false,
             generation: 0,
             content_x: 0.0,
             doc_height: 0.0,
@@ -581,6 +584,22 @@ impl Engine {
         }
     }
 
+    /// Every `![[…]]` is a picture, whatever its extension (off by default), for hosts whose
+    /// `![[…]]` always name pictures: `![[name|id|300]]` asks the host for `name|id` (a last part
+    /// that is a size is the size), shows `name` while it loads. Parses the document again.
+    pub fn set_wiki_images(&mut self, on: bool) {
+        if self.wiki_images != on {
+            self.wiki_images = on;
+            self.reparse();
+            self.relayout();
+        }
+    }
+
+    /// Parses `text` as this engine reads Markdown (`wiki_images`).
+    pub(crate) fn parse(&self, text: &str) -> Doc {
+        crate::parse::with_wiki_images(self.wiki_images, || parse_document(text))
+    }
+
     /// Overrides one colour of the theme (`theme::keys`); kept across `set_theme`.
     pub fn set_theme_color(&mut self, key: u32, rgba: u32) {
         self.theme_colors.retain(|(k, _)| *k != key);
@@ -628,8 +647,8 @@ impl Engine {
         self.revision += 1;
         let t0 = Instant::now();
         // A parser bug must not take the host down: show the text plainly instead.
-        let text = &self.text;
-        self.doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parse_document(text)))
+        let (text, wiki_images) = (&self.text, self.wiki_images);
+        self.doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::parse::with_wiki_images(wiki_images, || parse_document(text))))
             .unwrap_or_else(|_| crate::parse::plain_document(text));
         self.block_info = self.doc.blocks.iter().map(|b| BlockInfo::of(&self.text, b)).collect();
         self.stats.chars = self.text.chars().count() as u32;
@@ -641,14 +660,15 @@ impl Engine {
     /// when that is enough (typing in a paragraph: parse.rs `reparse_edit`), else the whole document.
     pub(crate) fn reparse_edit(&mut self, at: usize, removed: &str, inserted: &str) {
         let t0 = Instant::now();
-        let Some(k) = crate::parse::reparse_edit(&mut self.doc, &self.text, at, removed, inserted) else {
+        let wiki_images = self.wiki_images;
+        let Some(k) = crate::parse::with_wiki_images(wiki_images, || crate::parse::reparse_edit(&mut self.doc, &self.text, at, removed, inserted)) else {
             self.reparse();
             return;
         };
         // Debug builds and tests check it against a whole parse.
         #[cfg(debug_assertions)]
         {
-            let whole = parse_document(&self.text);
+            let whole = self.parse(&self.text);
             assert!(crate::parse::same_doc(&self.doc, &whole), "incremental parse differs after replacing {removed:?} by {inserted:?} at {at}");
         }
         self.revision += 1;
@@ -806,7 +826,7 @@ impl Engine {
                     reveal_sig(&text, b, rv, self.properties_collapsed, self.embeds_on).hash(&mut h);
                     // Read-only views hide link definitions and empty HTML.
                     self.editable.hash(&mut h);
-                    self.embeds_on.hash(&mut h);
+                    (self.embeds_on, self.wiki_images).hash(&mut h);
                     // `[x]` / `[^x]` are references only while something defines them.
                     if info.bracket {
                         self.doc.refs_sig.hash(&mut h);
@@ -1356,7 +1376,7 @@ impl Engine {
         let mut h = pad_y + r.height;
         if let Some(crate::embed::EmbedState::Found(md)) = state {
             let part = crate::embed::section(&md, fragment);
-            let doc = parse_document(&part);
+            let doc = self.parse(&part);
             h += base * 0.35;
             let mut sub = Lx::new(0, Reveal { caret: None, markers: lx.rv.markers });
             self.embed_depth += 1;
@@ -1418,7 +1438,7 @@ impl Engine {
             let r = self.place(f, &st, w, x, y, lx, true);
             return (r.height, Some(y + r.first_baseline));
         }
-        let doc = parse_document(&md);
+        let doc = self.parse(&md);
         let mut sub = Lx::new(0, Reveal { caret: None, markers: lx.rv.markers });
         // `<p align="center">` …: centred (aligned.rs).
         let ctx = match crate::html_in::html_block_align(&html).0 {
