@@ -81,6 +81,16 @@ impl Item {
 }
 
 impl PathOp {
+    pub fn to_c(self) -> MdPathOp {
+        match self {
+            PathOp::Move(x, y) => MdPathOp { op: PATH_MOVE, x, y, ..Default::default() },
+            PathOp::Line(x, y) => MdPathOp { op: PATH_LINE, x, y, ..Default::default() },
+            PathOp::Quad(x1, y1, x, y) => MdPathOp { op: PATH_QUAD, x, y, x1, y1, ..Default::default() },
+            PathOp::Cubic(x1, y1, x2, y2, x, y) => MdPathOp { op: PATH_CUBIC, x, y, x1, y1, x2, y2 },
+            PathOp::Close => MdPathOp { op: PATH_CLOSE, ..Default::default() },
+        }
+    }
+
     pub fn translated(&self, dx: f32, dy: f32) -> PathOp {
         match *self {
             PathOp::Move(x, y) => PathOp::Move(x + dx, y + dy),
@@ -194,14 +204,7 @@ impl PaintBuffer {
                 cmd.color = *color;
                 cmd.size = *width;
                 for op in ops {
-                    let o = match op.translated(dx, dy) {
-                        PathOp::Move(x, y) => MdPathOp { op: PATH_MOVE, x, y, ..Default::default() },
-                        PathOp::Line(x, y) => MdPathOp { op: PATH_LINE, x, y, ..Default::default() },
-                        PathOp::Quad(x1, y1, x, y) => MdPathOp { op: PATH_QUAD, x, y, x1, y1, ..Default::default() },
-                        PathOp::Cubic(x1, y1, x2, y2, x, y) => MdPathOp { op: PATH_CUBIC, x, y, x1, y1, x2, y2 },
-                        PathOp::Close => MdPathOp { op: PATH_CLOSE, ..Default::default() },
-                    };
-                    self.path_ops.push(o);
+                    self.path_ops.push(op.translated(dx, dy).to_c());
                 }
             }
             Item::Image { id, x, y, w, h } => {

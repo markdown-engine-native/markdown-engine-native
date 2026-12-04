@@ -16,7 +16,7 @@ use std::hash::{Hash, Hasher};
 use crate::fasthash::{FastBuild, FastHasher};
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Instant;
+use crate::clock::Instant;
 
 use parley::setting::Tag;
 use parley::{
@@ -436,6 +436,10 @@ pub struct Engine {
     /// Host theme overrides, applied on top of the light / dark theme.
     theme_colors: Vec<(u32, u32)>,
     theme_values: Vec<(u32, f32)>,
+    theme_families: Vec<(u32, Arc<str>)>,
+    /// `fonts::generation()` when this engine last laid out: fonts the host registered since
+    /// then may change every paragraph.
+    font_generation: u64,
     /// Host highlights drawn under the text: (source range, colour).
     pub underlays: Vec<(R, u32)>,
     /// Properties panel (front matter): collapsed to its header (the host keeps the state).
@@ -539,6 +543,8 @@ impl Engine {
             page: Page::default(),
             theme_colors: Vec::new(),
             theme_values: Vec::new(),
+            theme_families: Vec::new(),
+            font_generation: crate::fonts::generation(),
             underlays: Vec::new(),
             properties_collapsed: false,
             properties_label: "Properties".to_string(),
@@ -572,6 +578,7 @@ impl Engine {
     fn rebuild_theme(&mut self, dark: bool, base_size: f32) {
         self.theme = Theme::new(dark, base_size);
         self.theme.apply(&self.theme_colors, &self.theme_values);
+        self.theme.apply_families(&self.theme_families);
         self.theme_version += 1;
     }
 
@@ -617,10 +624,35 @@ impl Engine {
         self.rebuild_theme(self.theme.dark, self.theme.base_size);
     }
 
+    /// Replaces the body or code font family list (`theme::keys::FAMILY_*`, CSS-style:
+    /// `"Inter", "Noto Sans SC", sans-serif`); empty goes back to the built-in list. Kept across
+    /// `set_theme`.
+    pub fn set_theme_family(&mut self, key: u32, families: &str) {
+        self.theme_families.retain(|(k, _)| *k != key);
+        if !families.trim().is_empty() {
+            self.theme_families.push((key, Arc::from(families)));
+        }
+        self.rebuild_theme(self.theme.dark, self.theme.base_size);
+        self.fonts_changed();
+    }
+
+    /// Fonts changed (registered, or another family list): formulas and their fallback fonts are
+    /// worked out again, every paragraph is shaped again.
+    fn fonts_changed(&mut self) {
+        self.font_generation = crate::fonts::generation();
+        self.math_cache = HashMap::new();
+        self.math_fonts = MathFonts::default();
+        self.theme_version += 1;
+    }
+
     /// Back to the built-in light / dark theme.
     pub fn reset_theme_overrides(&mut self) {
         self.theme_colors.clear();
         self.theme_values.clear();
+        if !self.theme_families.is_empty() {
+            self.theme_families.clear();
+            self.fonts_changed();
+        }
         self.rebuild_theme(self.theme.dark, self.theme.base_size);
     }
 
@@ -739,6 +771,9 @@ impl Engine {
             return self.doc_height;
         }
         let t0 = Instant::now();
+        if self.font_generation != crate::fonts::generation() {
+            self.fonts_changed();
+        }
         self.last_width = width;
         self.generation += 1;
         self.unfold_selection();
@@ -2136,7 +2171,8 @@ impl Engine {
             return r.clone().map(|m| (key, m));
         }
         self.stats.maths_typeset += 1;
-        let r = typeset(tex, display, size, color, &mut self.fonts, &mut self.math_fonts, &mut self.fcx).map(Arc::new);
+        let body = self.theme.body_family.clone();
+        let r = typeset(tex, display, size, color, &mut self.fonts, &mut self.math_fonts, &mut self.fcx, &body).map(Arc::new);
         self.math_cache.insert(key, r.clone());
         r.map(|m| (key, m))
     }
@@ -2402,13 +2438,13 @@ impl Engine {
             return key;
         }
         self.stats.paras_shaped += 1;
-        let (body, mono) = (self.theme.body_family, self.theme.mono_family);
+        let (body, mono) = (self.theme.body_family.clone(), self.theme.mono_family.clone());
         let text = &f.text;
         let mut b = self.lcx.ranged_builder(&mut self.fcx, text, 1.0, false);
         if !f.boxes.is_empty() {
             b.set_line_break_override(Some(&inline_box_breaks));
         }
-        b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(if st.mono { mono } else { body }))));
+        b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(if st.mono { &*mono } else { &*body }))));
         b.push_default(StyleProperty::FontSize(st.size));
         // Optical size follows the point size, as CoreText does for SF (CSS `font-optical-sizing: auto`).
         b.push_default(optical_size(st.size));
@@ -2428,7 +2464,7 @@ impl Engine {
                 b.push(StyleProperty::FontStyle(FontStyle::Italic), r.clone());
             }
             if s.mono && !st.mono {
-                b.push(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(mono))), r.clone());
+                b.push(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(&*mono))), r.clone());
                 b.push(StyleProperty::FontSize(st.size * 0.88), r.clone());
                 b.push(optical_size(st.size * 0.88), r.clone());
             }
@@ -3571,6 +3607,37 @@ mod tests {
         e.reset_theme_overrides();
         assert_eq!(e.theme.heading_scale[0], 2.0);
         assert_ne!(e.theme.text, 0x1F1F_21FF);
+    }
+
+    #[test]
+    fn family_lists_survive_theme_changes_and_fonts_register() {
+        use crate::theme::keys;
+        let mut e = Engine::new(false, 15.0);
+        e.set_text("Hello `code`\n".into());
+        e.layout(600.0);
+        e.set_theme_family(keys::FAMILY_BODY, "\"No Such Family\", sans-serif");
+        e.set_theme_family(keys::FAMILY_MONO, "Menlo, monospace");
+        e.layout(600.0);
+        e.paint(0.0, 1e6);
+        assert!(e.paint_buf.cmds.iter().any(|c| c.kind == crate::paint::CMD_GLYPHS), "text still drawn with an unknown family first");
+        e.set_theme(true, 15.0);
+        assert_eq!(&*e.theme.body_family, "\"No Such Family\", sans-serif");
+        assert_eq!(&*e.theme.mono_family, "Menlo, monospace");
+        // An empty list goes back to the built-in one; reset drops them all.
+        e.set_theme_family(keys::FAMILY_MONO, "");
+        assert!(e.theme.mono_family.contains("SF Mono"));
+        e.reset_theme_overrides();
+        assert!(e.theme.body_family.contains("system-ui"));
+        // Not a font: nothing registered, nothing laid out again.
+        let g = crate::fonts::generation();
+        assert!(crate::fonts::register(vec![1, 2, 3, 4]).is_empty());
+        assert_eq!(crate::fonts::generation(), g);
+        // Every drawn glyph of a run has an outline (except spaces): what the web shell draws.
+        let mut ops = Vec::new();
+        let run = e.paint_buf.cmds.iter().find(|c| c.kind == crate::paint::CMD_GLYPHS).unwrap();
+        let gid = e.paint_buf.glyph_ids[run.start as usize];
+        assert!(crate::fonts::glyph_outline(e.fonts.get(run.font).unwrap(), gid, &mut ops), "glyph {gid} has no outline");
+        assert!(matches!(ops[0], crate::paint::PathOp::Move(..)));
     }
 
     #[test]

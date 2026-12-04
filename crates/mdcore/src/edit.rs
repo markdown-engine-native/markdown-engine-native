@@ -5,7 +5,7 @@
 //! bytes; the `*_u16` methods are the input-method-facing variants the C interface uses.
 
 use std::ops::Range;
-use std::time::Instant;
+use crate::clock::Instant;
 
 use parley::Affinity;
 

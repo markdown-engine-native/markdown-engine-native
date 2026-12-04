@@ -1787,3 +1787,76 @@ pub unsafe extern "C" fn md_properties_set_bar(e: *mut Engine, show: bool) {
 pub unsafe extern "C" fn md_properties_add(e: *mut Engine) -> bool {
     guard(move || unsafe { &mut *e }.add_property())
 }
+
+thread_local! {
+    static FONT_NAMES: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+    static OUTLINE: std::cell::RefCell<(Vec<crate::paint::PathOp>, Vec<MdPathOp>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
+}
+
+/// Registers a font file (TrueType / OpenType / collection) for every engine of the process. The
+/// family names it holds, one per line, go to `names` (valid until the next call on this thread);
+/// returns how many there are (0: not a font). Engines use it from their next layout on when a
+/// family list names it (`md_theme_set_family`). In the browser there are no system fonts: the web
+/// shell registers all of them.
+///
+/// # Safety
+/// `data` readable for `len` bytes; out pointers writable or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_fonts_register(data: *const u8, len: usize, names: *mut *const u8, names_len: *mut usize) -> u32 {
+    guard(move || {
+        let found = crate::fonts::register(unsafe { bytes(data, len) }.to_vec());
+        FONT_NAMES.with(|n| {
+            let mut n = n.borrow_mut();
+            *n = found.join("\n");
+            if !names.is_null() && !names_len.is_null() {
+                unsafe {
+                    *names = n.as_ptr();
+                    *names_len = n.len();
+                }
+            }
+        });
+        found.len() as u32
+    })
+}
+
+/// Replaces the body (`MD_FAMILY_BODY`) or code (`MD_FAMILY_MONO`) font family list, CSS-style
+/// (`"Inter", "Noto Sans SC", sans-serif`); empty goes back to the built-in list. Kept across
+/// md_set_theme, dropped by md_theme_reset. Takes effect at the next md_layout.
+///
+/// # Safety
+/// `e` valid; `utf8` readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_theme_set_family(e: *mut Engine, key: u32, utf8: *const u8, len: usize) {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.set_theme_family(key, &String::from_utf8_lossy(unsafe { bytes(utf8, len) }));
+    })
+}
+
+/// The outline of glyph `glyph` of font `font` (an id from the draw commands), in ems: multiply
+/// by the run's size; y grows downward from the baseline. For shells that cannot draw a glyph by
+/// its id (the browser's canvas): build a path once per (font, glyph) and reuse it. False when
+/// the glyph has no outline (a space; a bitmap emoji). Valid until the next call on this thread.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_glyph_outline(e: *const Engine, font: u32, glyph: u32, ops: *mut *const MdPathOp, count: *mut usize) -> bool {
+    guard(move || {
+        let e = unsafe { &*e };
+        let Some(entry) = e.fonts.get(font) else { return false };
+        OUTLINE.with(|o| {
+            let mut o = o.borrow_mut();
+            let (raw, c) = &mut *o;
+            raw.clear();
+            c.clear();
+            let ok = crate::fonts::glyph_outline(entry, glyph.min(u16::MAX as u32) as u16, raw);
+            c.extend(raw.iter().map(|op| op.to_c()));
+            unsafe {
+                *ops = c.as_ptr();
+                *count = c.len();
+            }
+            ok
+        })
+    })
+}

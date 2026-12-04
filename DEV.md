@@ -11,7 +11,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 - **Rust 核心 `crates/mdcore`**：解析、排版、编辑逻辑、生成绘制命令，平台无关。
   文字排版用 [parley](https://github.com/linebender/parley)（字体查找 fontique，整形 harfrust），公式用 [RaTeX](https://github.com/erweixin/RaTeX)。
 - **C 接口**：`crates/mdcore/include/mdcore.h`（手写，和 `ffi.rs` 保持一致）。文字位置一律用 UTF-16，和各平台的文本接口一致。
-- **平台外壳**：只负责把绘制命令画出来（字形、矩形、路径、图片）、转发按键和输入法、读图片。macOS（Swift + Core Text，`apple/`、`demo/macos`）和安卓（Kotlin + `Canvas.drawGlyphs`，`android/`；JNI 在 `crates/mdcore/src/jni.rs`）。
+- **平台外壳**：只负责把绘制命令画出来（字形、矩形、路径、图片）、转发按键和输入法、读图片。macOS（Swift + Core Text，`apple/`、`demo/macos`）、安卓（Kotlin + `Canvas.drawGlyphs`，`android/`；JNI 在 `crates/mdcore/src/jni.rs`）和网页（JavaScript + canvas，`web/`；核心编成 WebAssembly，导出的就是同一套 C 接口）。
 - **图片**：核心不读文件、不解码，只把遇到的图片地址交给外壳，外壳读出原始大小告诉核心，再按编号画图（`md_image_*`、`MD_CMD_IMAGE`）。
 - **自定义块**：外壳注册围栏语言（```anim 等），核心留出矩形、问外壳要高度，外壳在那里放自己的视图（`md_custom_*`、`MD_CMD_CUSTOM`；macOS 的写法见 `demo/macos/Sources/CustomBlocks.swift`）。
 - **链接、目录**：核心只回答「点到的是什么链接」（`md_link_at`）和「有哪些标题、在哪」（`md_outline`、`md_find_heading`、`md_y_of`），打开、跳转由外壳决定。
@@ -33,9 +33,10 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 | `demo/macos` | macOS 演示 App（xcodegen 生成工程，用上面的 Swift 包） |
 | `android/markdown-engine` | 安卓库 `tech.xvanturing.markdownengine`：`MarkdownView`（编辑视图，自己滚动）、`MarkdownStaticView`（列表里的只读视图，按内容定高）、`MdEngine`（引擎包装）、`MdPainter`（画绘制命令）、`MdInputConnection`（输入法） |
 | `android/demo` | 安卓演示 App，也是安卓上的测试入口（用 adb 启动测试模式） |
+| `web/` | 网页库（ES 模块，不用打包工具也能用）：`src/core.js` 加载 WASM、包装 C 接口，`src/fonts.js` 字体，`src/painter.js` 在 canvas 上画绘制命令，`src/view.js` 编辑视图；`index.d.ts` 类型；`demo/` 演示页；`test/` 浏览器测试 |
 | `samples/` | 样张 `demo.md` 和它用到的图片 |
 | `tests/editing/*.cases` | 编辑场景测试 |
-| `scripts/` | `fetch-deps.sh` 下载依赖、`build-macos.sh` 编译、`test.sh` 跑全部测试、`build-android.sh` / `test-android.sh` 安卓的编译和测试 |
+| `scripts/` | `fetch-deps.sh` 下载依赖、`build-macos.sh` 编译、`test.sh` 跑全部测试、`build-android.sh` / `test-android.sh` 安卓的编译和测试、`build-web.sh` / `test-web.sh` / `fetch-web-fonts.sh` 网页的编译、测试和随包字体 |
 | `docs/` | 调研报告、实测结果、测试说明、README 里的预览图 |
 
 ## 在 App 里使用（Swift 包）
@@ -142,6 +143,73 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 窗口边缘：从安卓 15 起，App 默认画到状态栏、标题栏和键盘底下，要宿主自己留出位置（演示 App 用 `setOnApplyWindowInsetsListener` 按 `systemBars | displayCutout | ime` 设内边距，视图尊重内边距）。不留的话，文档开头会被标题栏挡住，键盘弹起时光标可能在键盘后面。
 
 读屏（TalkBack）：编辑视图报成可编辑的多行文本框，内容是 Markdown 原文，光标位置就是原文的位置；只读视图报成文本，内容是去掉标记的正文（`engine.readableText`，C 接口 `md_readable_text`：一段、一个标题、一个列表项（带「•」或编号、任务 ☐ / ☑）、一行表格（格子用「, 」隔开）各占一行，代码和公式照原文）。都支持按字 / 词 / 行 / 段移动并报出走过的文字（词按 ICU 分词）、设选区、复制，编辑视图还有剪切、粘贴、整段替换，长文档有翻页；编辑时把文字和选区的变化告诉读屏。
+
+## 网页
+
+`web/` 是一个不依赖任何 npm 包的 ES 模块库（包名 `markdown-engine-native`，`web/package.json`），Rust 核心编成 `web/dist/mdcore.wasm`（约 9 MB，gzip 后约 4 MB）。和 macOS、安卓一样是所见即所得编辑：排版、编辑逻辑都在核心里，网页这层只画 canvas、转发按键 / 输入法 / 鼠标 / 剪贴板。
+
+```bash
+bash scripts/build-web.sh        # 离线编出 web/dist/mdcore.wasm（要 rustup target add wasm32-unknown-unknown；有 wasm-opt 时再压一遍）
+bash scripts/fetch-web-fonts.sh  # 第一次：下载随包的开源字体到 web/fonts/（要联网，用 uvx 运行 fonttools 裁出常用字版）
+bash scripts/test-web.sh         # 用本机 Chrome（无界面）跑浏览器测试，截图在 target/web-test/
+```
+
+试用：在仓库根目录起任意静态服务（如 `python3 -m http.server`），打开 `/web/demo/`。
+
+### 在网页里使用
+
+```js
+import { createMarkdownView } from 'markdown-engine-native'
+
+const view = await createMarkdownView(document.getElementById('editor'), {
+  fonts: {                                   // 第一次调用时配置整页的字体，之后的视图共用
+    fonts: [{ url: '/fonts/LXGWWenKai.ttf' }], // 宿主的网页字体（TTF / OTF / TTC / WOFF）
+    body: ['LXGW WenKai'], mono: [],          // 可选：正文 / 代码用哪些字体族，靠前的优先
+    local: 'granted',                         // 用户允许过就读本机字体（Chrome / Edge）
+    bundled: '/md-fonts/',                    // 随包字体放在哪（把 web/fonts/ 拷过去）；false 不用
+  },
+  wasm: '/md/mdcore.wasm',                   // 可选：默认是 src/ 旁边的 ../dist/mdcore.wasm
+  dark: false, fontSize: 16, editable: true,
+})
+view.setText(markdown)                       // 不算用户修改
+view.onTextChange = (text) => save(text)     // 用户改了：给出新全文
+view.resolveImage = (url) => url.startsWith(':/') ? resourceUrl(url.slice(2)) : url
+```
+
+视图铺满容器（容器要有高度），自己滚动。宿主接口和 macOS / 安卓的对应：`text` / `setText`、`selection` / `select`、`replace`（一步撤销，工具栏按钮用）、`insert`、`undo` / `redo`、`setEditable`、`setDark`、`setFontSize`、`setThemeColor`、`setPage`、`scrollToPosition`、
+`onTextChange`、`onSelectionChange`、`onLinkClick`（⌘ / Ctrl 点击，只读时普通点击；返回 true 表示处理了，没处理的网址在新标签页打开）、`onTagClick`、`onImageClick`、`onFoldChange`、`onFind`（⌘/Ctrl+F、G、E）、`keyInterceptor`、
+`resolveImage`（图片从哪里读：返回网址、`Blob`、`HTMLImageElement`、`ImageBitmap` 或 canvas，可以是 Promise；不设时按 `baseUrl` 解析相对地址）、`resolveWiki`、`resolveEmbed`（在 `setText` 之前设）、`onPasteImage`（粘贴 / 拖入的图片交给宿主存，返回写进 `![](…)` 的路径）、
+`registerCustomBlock(lang, { height, render })`（自定义块：`render` 返回的元素盖在块上、跟着文字滚动，`ctx.replaceSource` 写回源码）、`tableOp`、`find` / `findNext` / `replaceFound` / `endFind`、`reloadWiki` / `reloadEmbeds` / `reloadImages`、`destroy`。更多功能在 `view.engine`（`MdEngine`：目录、折叠、表格状态、中英文间距……）。
+不需要视图的工具函数在 `loadCore()` 返回的对象上：`toHtml`、`htmlToMarkdown`、`mathCheck`。
+
+用 Vite 时：把这个包当本地依赖（`"markdown-engine-native": "file:<检出目录>/web"`），并在 `optimizeDeps.exclude` 里写上它（预打包会改掉 `import.meta.url`，找不到 wasm）；或者像上面一样显式给 `wasm` 和 `bundled` 的地址，把 `web/dist/mdcore.wasm`、`web/fonts/` 放进 `public/`。
+
+### 字体
+
+引擎自己排版，要拿到字体文件的原始数据；浏览器不给网页读系统字体和 CSS 字体的数据，所以字体都要注册给引擎（`md_fonts_register`，所有引擎共用）。来源按优先顺序（靠前的字体族排在前面）：
+
+1. **宿主配置的网页字体**：`fonts: [{ url } | { data }]`，支持 TTF、OTF、TTC 和 WOFF（浏览器自带的解压）；WOFF2 暂不支持（要另加解码器），请给 TTF。
+2. **本机字体**：Chrome / Edge 的 Local Font Access（`queryLocalFonts`）。`local: 'granted'` 只在用户以前允许过时直接用；第一次要在点击事件里调 `fonts.useLocalFonts({ prompt: true })`，浏览器会问一次。每种用途（英文、中文、等宽）各挑一个已安装的字体族，只读常规、粗体、斜体。
+3. **随包的开源字体**（`scripts/fetch-web-fonts.sh` 下载，SIL OFL 1.1）：Inter、JetBrains Mono、Noto Sans SC（默认是 GB 2312 常用字版，约 4~5 MB；`bundled: { cjkFull: true }` 用完整版约 17 MB）。只加载前两种来源没覆盖的用途。
+
+正文和代码的字体族列表由 `fonts.bodyFamily` / `monoFamily` 拼好交给引擎（`md_theme_set_family`）；字体变了视图自动重新排版。canvas 不能按字形编号画字，所以每个字形按引擎给的轮廓（`md_glyph_outline`）画成路径，每个字形只取一次轮廓，位置和断行与引擎排的完全一致。
+
+### 网页上的输入
+
+隐藏的 textarea 放在光标处接收打字、输入法（组字走 `compositionupdate` → `md_set_marked_text`，上屏 → `md_insert_text`）和剪贴板，所以 Chrome、Edge、Firefox、Safari 的输入法都能用，候选窗跟着光标。快捷键按系统：macOS 用 ⌘（⌥ 按词移动，⌘← / → 行首行尾，⌘↑ / ↓ 文首文尾，也有 Ctrl+A / E 这些），其他系统用 Ctrl。复制时剪贴板里放 Markdown 原文、一份 HTML 和自己的类型 `text/x-markdown-engine`（贴回这些视图时用原文）；从网页、Word、Google 文档粘贴的 HTML 转成 Markdown，Shift 粘贴是纯文字。
+
+### 测试
+
+`scripts/test-web.sh`（`scripts/test.sh` 在装了 Chrome 时也会跑）：node 脚本（`web/test/run.mjs`，只用 node 自带的功能）在 127.0.0.1 上起静态服务、启动无界面 Chrome，经调试协议：
+
+- 浏览器里的单元检查：WOFF 解包、字体注册、字形轮廓、转 HTML、公式检查；
+- 宿主接口检查：设正文不算修改、插入 / 撤销 / 替换、复制剪切（三种格式）、粘贴 HTML / 原文 / 图片、⌘ 点击链接和 `[[…]]` 和标签、只读、`[[…]]` 解析、嵌入笔记、图片、自定义块和写回、查找替换、换字号重新排版；
+- `tests/editing/*.cases`：按键用 `Input.dispatchKeyEvent`（真实的 keydown → 视图的按键处理），打字是带文字的按键，`<Marked:…>` 用 `Input.imeSetComposition`（并检查引擎里确实是组字状态），`<Commit:…>` 用 `Input.insertText`，`<Paste:…>` 是粘贴事件；每步检查光标有位置，最后检查结果和撤销到底；
+- 截图：样张的浅色、深色、编辑时，和每帧的绘制耗时。
+
+### 还没有做的（网页）
+
+触屏上的长按选词和选区把手、读屏、拼写检查、属性面板里直接改值、大图查看器、GIF 动图、彩色 emoji（emoji 字体没有轮廓，现在画不出来）、WOFF2。Firefox 和 Safari 没有自动测试（只在 Chrome 上跑），手动试过再说。
 
 ## 编译（macOS）
 

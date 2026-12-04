@@ -13,3 +13,7 @@ xcuserdata/
 *.xcuserstate
 
 .DS_Store
+
+# Web: the engine built for the browser (scripts/build-web.sh) and the downloaded fonts (scripts/fetch-web-fonts.sh)
+/web/dist/
+/web/fonts/

@@ -1,0 +1,401 @@
+// In-page side of the web tests (web/test/run.mjs drives it through the Chrome DevTools protocol).
+// The driver sends real key / input method events to the focused textarea; this file sets up views
+// and reports what the engine has.
+
+import { loadCore, fontsOf, MarkdownView, MdEngine, FAMILY, toSfnt } from '../src/index.js'
+
+const params = new URLSearchParams(location.search)
+let core
+let view
+let original = ''
+
+/** Splits marked text (‸ caret, ⟦…⟧ selection) into text + selection. */
+function split(s) {
+  let text = ''
+  let caret = null
+  let a = null
+  let f = null
+  for (const ch of s) {
+    if (ch === '‸') caret = text.length
+    else if (ch === '⟦') a = text.length
+    else if (ch === '⟧') f = text.length
+    else text += ch
+  }
+  if (caret != null) return { text, start: caret, length: 0 }
+  if (a != null && f != null) return { text, start: Math.min(a, f), length: Math.abs(f - a) }
+  return { text, start: text.length, length: 0 }
+}
+
+function marked(text, start, len) {
+  const lo = Math.min(start, text.length)
+  const hi = Math.min(start + len, text.length)
+  return len === 0 ? text.slice(0, lo) + '‸' + text.slice(lo) : text.slice(0, lo) + '⟦' + text.slice(lo, hi) + '⟧' + text.slice(hi)
+}
+
+const T = {
+  async init(fontsConfig) {
+    core = await loadCore()
+    const fonts = fontsOf(core)
+    fonts.configured = true
+    await fonts.configure(fontsConfig ?? { local: 'granted', bundled: false })
+    return { body: fonts.bodyFamily, mono: fonts.monoFamily, local: fonts.localState }
+  },
+
+  /** A fresh 700 × 600 editor with 15 px text, as the other platforms' scenario runners use. */
+  setupCase(c) {
+    view?.destroy()
+    const box = document.getElementById('box')
+    box.style.width = '700px'
+    box.style.height = '600px'
+    view = new MarkdownView(box, core, { fontSize: 15 })
+    const e = view.engine
+    e.setEditable(true, c.options.reveal !== 'off')
+    e.setAutoPair(c.options.auto_pair !== 'off')
+    e.setCjkSpacing(c.options.cjk === 'on')
+    view.resolveEmbed = () => null
+    const img = c.options.images
+    if (img) {
+      const m = /^(\d+)x(\d+)$/.exec(img)
+      view.resolveImage = () => {
+        if (!m) return null
+        const cv = document.createElement('canvas')
+        cv.width = +m[1]
+        cv.height = +m[2]
+        return cv
+      }
+    }
+    if (c.options.custom) {
+      const [lang, h] = c.options.custom.split(':')
+      view.registerCustomBlock(lang, { height: () => Number(h) || 60 })
+    }
+    const b = split(c.before)
+    view.setText(b.text)
+    if (img) {
+      // Pictures load asynchronously: answer now so the layout is final before the keys.
+      for (let r; (r = e.nextImageRequest()); ) {
+        const m = /^(\d+)x(\d+)$/.exec(img)
+        e.setImageSize(r.id, m ? +m[1] : 0, m ? +m[2] : 0)
+      }
+      view._relayout(true)
+    }
+    if (c.options.fold) {
+      if (c.options.fold === 'all') e.foldAll(true)
+      else {
+        const h = e.outline[Number(c.options.fold) - 1]
+        if (h) e.setFolds([h.start])
+      }
+      view._relayout(true)
+    }
+    original = b.text
+    e.select(b.start, b.length)
+    view.focus()
+    const s = e.selection
+    return s.start === b.start && s.length === b.length ? null : `\`before\` puts the caret where it cannot be: wanted ${marked(b.text, b.start, b.length)}, got ${marked(b.text, s.start, s.length)}`
+  },
+
+  caretOk() {
+    const e = view.engine
+    return !!e.caretRect || e.selection.length > 0 ? null : `no caret rectangle at ${e.selection.start}`
+  },
+
+  focused() {
+    return document.activeElement === view.input
+  },
+
+  paste(text) {
+    const dt = new DataTransfer()
+    dt.setData('text/plain', text)
+    view.input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+  },
+
+  tableOp(op) {
+    view.tableOp(op)
+  },
+
+  fold(fold) {
+    if (view.engine.foldAtCaret(fold)) view._changed()
+  },
+
+  result(after) {
+    const e = view.engine
+    const w = split(after)
+    const s = e.selection
+    const got = marked(e.text, s.start, s.length)
+    const want = marked(w.text, w.start, w.length)
+    const problems = []
+    if (got !== want) problems.push(`result differs\n    want: ${JSON.stringify(want)}\n    got:  ${JSON.stringify(got)}`)
+    let guard = 0
+    while (e.canUndo && guard++ < 10000) e.undo()
+    if (e.text !== original) problems.push(`undoing everything gives ${JSON.stringify(e.text)}, not the original`)
+    return problems
+  },
+
+  /** A view showing `url` (a Markdown file) at width × height, for screenshots. */
+  async show(url, { width = 860, height = 900, dark = false, editable = true, find, scrollTo } = {}) {
+    view?.destroy()
+    const box = document.getElementById('box')
+    box.style.width = width + 'px'
+    box.style.height = height + 'px'
+    document.body.style.background = dark ? '#0d1117' : '#fff'
+    const text = await (await fetch(url)).text()
+    view = new MarkdownView(box, core, { dark, editable, baseUrl: new URL(url, location.href).href })
+    view.setText(text)
+    if (find) {
+      const i = text.indexOf(find)
+      if (i >= 0) view.select(i, 0)
+      view.focus()
+    }
+    if (scrollTo != null) view.scroller.scrollTop = scrollTo
+    await new Promise((r) => setTimeout(r, 400)) // pictures
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    const st = view.engine.stats()
+    return { height: view.engine.docHeight, layoutMs: st.layoutMs, glyphs: st.glyphs, fonts: st.fonts }
+  },
+
+  /** Times drawing the visible part (ms per frame) with the current view. */
+  timeDraw(frames = 20) {
+    const t0 = performance.now()
+    for (let i = 0; i < frames; i++) {
+      view.scroller.scrollTop = (i * 137) % Math.max(1, view.engine.docHeight - 600)
+      view._drawNow()
+    }
+    return (performance.now() - t0) / frames
+  },
+
+  /** Unit checks that need a browser (fonts, WOFF). Returns problems. */
+  async units() {
+    const problems = []
+    // WOFF: a TTF wrapped in WOFF (zlib per table) must come back as the same tables.
+    const ttf = new Uint8Array(await (await fetch(params.get('ttf') ?? '/target/web-test/test.ttf')).arrayBuffer())
+    const woff = await makeWoff(ttf)
+    const back = await toSfnt(woff)
+    const names1 = core.registerFont(ttf)
+    const names2 = core.registerFont(back)
+    if (!names1.length || names1.join() !== names2.join()) problems.push(`WOFF round trip: ${names1} vs ${names2}`)
+    try {
+      await toSfnt(new Uint8Array([0x77, 0x4f, 0x46, 0x32, 0, 0, 0, 0]))
+      problems.push('WOFF2 should be refused with a message')
+    } catch (err) {
+      if (!/WOFF2/.test(err.message)) problems.push('WOFF2 message: ' + err.message)
+    }
+    if (core.registerFont(new Uint8Array([1, 2, 3, 4])).length) problems.push('garbage registered as a font')
+    // Family lists reach the engine: a document in that family uses its glyphs.
+    const e = new MdEngine(core, { fontSize: 16 })
+    e.setThemeFamily(FAMILY.BODY, `"${names1[0]}"`)
+    e.setText('Hello')
+    e.layout(400)
+    if (e.stats().fonts < 1) problems.push('no font used for Hello')
+    const list = e.paint(0, 100)
+    const font = core.u32(list.cmds + 8)
+    const gid = core.dv.getUint16(list.glyphIds, true)
+    const o = list.glyphCount ? e.glyphOutline(font, gid) : null
+    if (!o || o.count < 2) problems.push(`no outline for glyph ${gid} of font ${font}`)
+    e.free()
+    // Markdown → HTML and back.
+    if (!core.toHtml('**a**').includes('<strong>a</strong>')) problems.push('toHtml')
+    if (core.htmlToMarkdown('<p><b>x</b></p>')?.trim() !== '**x**') problems.push('htmlToMarkdown: ' + core.htmlToMarkdown('<p><b>x</b></p>'))
+    if (core.mathCheck('x^2') !== null || core.mathCheck('\\frac{') === null) problems.push('mathCheck')
+    return problems
+  },
+
+  /** Host interface checks on a real view (events synthesised in the page). Returns problems. */
+  async api() {
+    const problems = []
+    const ok = (cond, msg) => {
+      if (!cond) problems.push(msg)
+    }
+    const box = document.getElementById('box')
+    box.style.width = '700px'
+    box.style.height = '500px'
+    view?.destroy()
+    view = new MarkdownView(box, core, { fontSize: 16 })
+    const v = view
+    const e = v.engine
+    const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
+    const click = (x, y, o = {}) => {
+      const r = v.scroller.getBoundingClientRect()
+      const init = { clientX: r.left + x, clientY: r.top + y - v.scroller.scrollTop, button: 0, buttons: 1, detail: o.detail ?? 1, bubbles: true, cancelable: true, metaKey: !!o.meta, ctrlKey: !!o.ctrl, shiftKey: !!o.shift }
+      v.scroller.dispatchEvent(new MouseEvent('mousedown', init))
+      window.dispatchEvent(new MouseEvent('mouseup', { ...init, buttons: 0 }))
+    }
+    const at = (needle) => {
+      const i = e.text.indexOf(needle)
+      const rr = e.firstRect(i, needle.length)
+      return { x: rr.x + Math.min(rr.w, 8) / 2 + 1, y: rr.y + rr.h / 2 }
+    }
+
+    // setText is not a user change; typing is.
+    let changes = []
+    v.onTextChange = (t) => changes.push(t)
+    v.setText('Hello [link](https://example.com) and [[Note A]] #tag\n\nSecond **bold** line.\n')
+    ok(changes.length === 0, 'setText called onTextChange')
+    v.focus()
+    v.select(5)
+    v.insert('!')
+    ok(changes.length === 1 && changes[0].startsWith('Hello!'), 'insert did not report the change: ' + JSON.stringify(changes))
+    v.undo()
+    ok(v.text.startsWith('Hello ['), 'undo')
+    v.redo()
+    ok(v.text.startsWith('Hello!'), 'redo')
+    v.replace(0, 6, 'Hi')
+    ok(v.text.startsWith('Hi ['), 'replace: ' + v.text.slice(0, 10))
+
+    // Copy: Markdown, the own flavour and HTML.
+    v.select(v.text.indexOf('**bold**'), 8)
+    let dt = new DataTransfer()
+    v.input.dispatchEvent(new ClipboardEvent('copy', { clipboardData: dt, bubbles: true, cancelable: true }))
+    ok(dt.getData('text/plain') === '**bold**', 'copy text: ' + dt.getData('text/plain'))
+    ok(dt.getData('text/x-markdown-engine') === '**bold**', 'copy flavour')
+    ok(dt.getData('text/html').includes('<strong>bold</strong>'), 'copy html: ' + dt.getData('text/html'))
+    // Cut removes it.
+    dt = new DataTransfer()
+    v.input.dispatchEvent(new ClipboardEvent('cut', { clipboardData: dt, bubbles: true, cancelable: true }))
+    ok(!v.text.includes('**bold**'), 'cut')
+    // Paste: HTML from another app becomes Markdown; own flavour pastes as is.
+    dt = new DataTransfer()
+    dt.setData('text/plain', 'X')
+    dt.setData('text/html', '<p><i>it</i> and <b>b</b></p>')
+    v.input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    await frame()
+    ok(v.text.includes('*it* and **b**'), 'paste html: ' + JSON.stringify(v.text))
+    dt = new DataTransfer()
+    dt.setData('text/plain', 'plain')
+    dt.setData('text/x-markdown-engine', '~~own~~')
+    v.input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    await frame()
+    ok(v.text.includes('~~own~~'), 'paste own flavour')
+    // Pasting a picture asks the host for its path.
+    v.onPasteImage = async (f) => 'assets/' + f.name
+    dt = new DataTransfer()
+    dt.items.add(new File([new Uint8Array([137, 80, 78, 71])], 'shot.png', { type: 'image/png' }))
+    v.input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+    await new Promise((r) => setTimeout(r, 20))
+    ok(v.text.includes('![](assets/shot.png)'), 'paste image: ' + JSON.stringify(v.text))
+
+    // Links: Cmd/Ctrl-click opens (host callback), a plain click edits.
+    v.setText('Hello [link](https://example.com) and [[Note A]] #tag\n')
+    await frame()
+    const links = []
+    v.onLinkClick = (l) => (links.push(l), true)
+    const IS_MAC = /Mac/.test(navigator.platform)
+    click(at('link').x, at('link').y, { meta: IS_MAC, ctrl: !IS_MAC })
+    ok(links.length === 1 && links[0].kind === 'url' && links[0].target === 'https://example.com', 'link click: ' + JSON.stringify(links))
+    // (the plain click below puts the caret in the link and reveals its markers)
+    click(at('link').x, at('link').y)
+    ok(links.length === 1, 'plain click opened the link')
+    v.select(0)
+    await frame()
+    click(at('Note A').x, at('Note A').y, { meta: IS_MAC, ctrl: !IS_MAC })
+    ok(links.length === 2 && links[1].kind === 'wiki' && links[1].target === 'Note A', 'wiki click: ' + JSON.stringify(links[1]))
+    const tags = []
+    v.onTagClick = (t) => tags.push(t)
+    v.select(0)
+    await frame()
+    click(at('#tag').x + 4, at('#tag').y, { meta: IS_MAC, ctrl: !IS_MAC })
+    ok(tags[0] === 'tag', 'tag click: ' + JSON.stringify(tags))
+
+    // [[…]] answers: asked once, display text used.
+    const asked = []
+    v.resolveWiki = (t) => (asked.push(t), t === 'Note A' ? { exists: true, display: 'Shown A', tooltip: 'tip' } : { exists: false })
+    v.reloadWiki()
+    ok(asked.length === 1 && asked[0] === 'Note A', 'wiki asked: ' + JSON.stringify(asked))
+    ok(e.wikiTooltip('Note A') === 'tip', 'wiki tooltip')
+    ok(e.find('Shown A') === 1, 'wiki display text not shown')
+    e.endFind()
+
+    // Read-only: a plain click opens; typing does nothing.
+    v.setEditable(false)
+    v.select(0)
+    await frame()
+    click(at('link').x, at('link').y)
+    ok(links.length === 3, 'read-only plain click did not open the link')
+    const before = v.text
+    v.input.value = 'zz'
+    v.input.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'zz', bubbles: true }))
+    ok(v.text === before, 'read-only view took typing')
+    v.setEditable(true)
+
+    // Embedded notes (set before setText), pictures, custom blocks.
+    const embedAsked = []
+    v.resolveEmbed = (t) => (embedAsked.push(t), t === 'Inner' ? '# Inner\n\nInner text\n\nmore\n\nlines' : null)
+    const svg = 'data:image/svg+xml;utf8,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60"><rect width="120" height="60" fill="red"/></svg>')
+    v.resolveImage = (u) => (u === 'red.svg' ? svg : null)
+    v.registerCustomBlock('anim', { height: () => 77, render: (src, w, ctx) => {
+      const d = document.createElement('div')
+      d.className = 'anim-test'
+      d.textContent = src
+      d.onclick = () => ctx.replaceSource('changed')
+      return d
+    } })
+    v.setText('Top\n\n![[Inner]]\n\n![pic](red.svg)\n\n```anim\nframes\n```\n\nEnd\n')
+    await new Promise((r) => setTimeout(r, 100))
+    await frame()
+    const withEmbed = e.docHeight
+    ok(embedAsked.join() === 'Inner', 'embed asked: ' + JSON.stringify(embedAsked))
+    const el = v.blocks.querySelector('.anim-test')
+    ok(el && el.textContent === 'frames' && parseFloat(el.style.height) === 77, 'custom block element: ' + (el && el.style.cssText))
+    ok(v._images.size === 1, 'picture not loaded: ' + v._images.size)
+    el?.click()
+    ok(v.text.includes('```anim\nchanged\n```'), 'custom block replaceSource: ' + JSON.stringify(v.text))
+
+    // Find.
+    v.resolveEmbed = () => null
+    v.setText('Top\\n\\n![[Inner]]\\n\\n![pic](red.svg)\\n\\n```anim\\nframes\\n```\\n\\nEnd\\n')
+    await new Promise((r) => setTimeout(r, 50))
+    ok(e.docHeight < withEmbed - 40, `embedded note not shown (${withEmbed} vs ${e.docHeight})`)
+    v.setText('one two one three one')
+    ok(v.find('one') === 3, 'find count')
+    v.findNext()
+    ok(v.findStatus.count === 3, 'find status')
+    ok(v.replaceFound('1', true) === 3 && v.text === '1 two 1 three 1', 'replace all: ' + v.text)
+    v.endFind()
+
+    // Fonts: another family list lays out again.
+    const h1 = e.docHeight
+    v.setFontSize(24)
+    ok(e.docHeight > h1, 'font size change did not lay out again')
+    v.destroy()
+    view = null
+    return problems.filter(Boolean)
+  },
+
+  view: () => view,
+}
+
+/** Wraps an sfnt in WOFF 1.0 (each table zlib-compressed), to test the unwrapping. */
+async function makeWoff(sfnt) {
+  const dv = new DataView(sfnt.buffer, sfnt.byteOffset, sfnt.byteLength)
+  const n = dv.getUint16(4)
+  const tables = []
+  for (let i = 0; i < n; i++) {
+    const o = 12 + i * 16
+    const t = { tag: dv.getUint32(o), checksum: dv.getUint32(o + 4), offset: dv.getUint32(o + 8), length: dv.getUint32(o + 12) }
+    const raw = sfnt.subarray(t.offset, t.offset + t.length)
+    const z = new Uint8Array(await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream('deflate'))).arrayBuffer())
+    t.data = z.length < raw.length ? z : raw
+    tables.push(t)
+  }
+  let size = 44 + 20 * n
+  for (const t of tables) size += (t.data.length + 3) & ~3
+  const out = new Uint8Array(size)
+  const ov = new DataView(out.buffer)
+  ov.setUint32(0, 0x774f4646)
+  ov.setUint32(4, dv.getUint32(0))
+  ov.setUint32(8, size)
+  ov.setUint16(12, n)
+  let off = 44 + 20 * n
+  tables.forEach((t, i) => {
+    const d = 44 + i * 20
+    ov.setUint32(d, t.tag)
+    ov.setUint32(d + 4, off)
+    ov.setUint32(d + 8, t.data.length)
+    ov.setUint32(d + 12, t.length)
+    ov.setUint32(d + 16, t.checksum)
+    out.set(t.data, off)
+    off += (t.data.length + 3) & ~3
+  })
+  return out
+}
+
+window.T = T
+window.harnessReady = true

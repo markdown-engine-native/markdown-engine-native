@@ -60,6 +60,7 @@ pub fn typeset(
     reg: &mut FontRegistry,
     mf: &mut MathFonts,
     fcx: &mut FontContext,
+    body_family: &str,
 ) -> Result<MathBox, String> {
     let dl = display_list(tex, display, color)?;
     let s = |v: f64| v as f32 * size;
@@ -67,7 +68,7 @@ pub fn typeset(
     for it in &dl.items {
         match it {
             DisplayItem::GlyphPath { x, y, scale, font, char_code, color } => {
-                let Some((fid, gid)) = mf.glyph(reg, fcx, font, *char_code) else { continue };
+                let Some((fid, gid)) = mf.glyph(reg, fcx, font, *char_code, body_family) else { continue };
                 let px = *scale as f32 * size;
                 let c = from_color(color);
                 let g = GlyphPos { id: gid, x: s(*x), y: s(*y) };

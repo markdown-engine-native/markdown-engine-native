@@ -2,6 +2,7 @@
 # 跑全部测试（在 Mac 上）：
 #   1. 引擎：单元测试 + tests/editing/*.cases 编辑场景（每一步都检查光标、撤销重做、重新排版一致等）
 #   2. macOS：编出演示 App，用合成的真实按键事件把同一批场景再跑一遍（按键 → 输入法 / 按键绑定 → 引擎）
+#   3. 网页：装了 Google Chrome 时，同一批场景在浏览器里再跑一遍（scripts/test-web.sh）
 # 离线编译，先运行过一次 scripts/fetch-deps.sh。兼容 macOS 自带的 bash 3.2。
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,6 +38,12 @@ printf '%s\n' "$out" | grep -Ev "^✓"
 echo "== Swift 包的宿主接口"
 out="$("$app" --api-test)" || failed=1
 printf '%s\n' "$out" | grep -Ev "^✓"
+
+if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] && command -v node >/dev/null 2>&1; then
+  echo "== 网页：浏览器里的接口检查和真实按键路径"
+  out="$(bash "$ROOT/scripts/test-web.sh" --suites units,api,cases 2>&1)" || failed=1
+  printf '%s\n' "$out" | grep -Ev "^(✓|fonts:)"
+fi
 
 if [ "$failed" -ne 0 ]; then
   echo "有测试失败"

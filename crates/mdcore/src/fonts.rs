@@ -5,24 +5,103 @@
 //! (`CTFont` on Apple), so shaping (here) and rasterising (there) use the very same face.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use parley::FontContext;
-use parley::fontique::Blob;
+use parley::fontique::{Blob, Collection, CollectionOptions, SourceCache, SourceCacheOptions};
+
+use crate::paint::PathOp;
 use skrifa::{FontRef, MetadataProvider};
 
 /// A font context for a new engine. The system font scan (30–50 ms on macOS) happens once per
 /// process: every engine gets a clone of the same collection (its system font table is shared)
 /// and of one shared source cache (font files are read once).
 pub fn shared_font_context() -> FontContext {
-    use parley::fontique::{Collection, CollectionOptions, SourceCache, SourceCacheOptions};
-    use std::sync::{Mutex, OnceLock};
-    static BASE: OnceLock<Mutex<(Collection, SourceCache)>> = OnceLock::new();
-    let base = BASE.get_or_init(|| {
-        Mutex::new((Collection::new(CollectionOptions { shared: true, system_fonts: true }), SourceCache::new(SourceCacheOptions { shared: true })))
-    });
-    let guard = base.lock().unwrap_or_else(|e| e.into_inner());
+    let guard = base().lock().unwrap_or_else(|e| e.into_inner());
     FontContext { collection: guard.0.clone(), source_cache: guard.1.clone() }
+}
+
+fn base() -> &'static Mutex<(Collection, SourceCache)> {
+    static BASE: OnceLock<Mutex<(Collection, SourceCache)>> = OnceLock::new();
+    BASE.get_or_init(|| {
+        // No system fonts in the browser: there the shell registers every font (`register`).
+        let system_fonts = !cfg!(target_arch = "wasm32");
+        Mutex::new((Collection::new(CollectionOptions { shared: true, system_fonts }), SourceCache::new(SourceCacheOptions { shared: true })))
+    })
+}
+
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Goes up every time the host registers fonts; engines lay everything out again when it changed.
+pub fn generation() -> u64 {
+    GENERATION.load(Ordering::Relaxed)
+}
+
+/// Adds a font file (TrueType / OpenType, or a collection) for every engine of the process, on top
+/// of the system fonts (in the browser, the only fonts there are). Returns the family names of the
+/// faces it holds (no duplicates); empty when the data is not a font. Engines pick the new faces up
+/// at their next layout: name the family in a family list (`md_theme_set_family`) to use it.
+pub fn register(data: Vec<u8>) -> Vec<String> {
+    let blob = Blob::<u8>::new(Arc::new(data));
+    let mut guard = base().lock().unwrap_or_else(|e| e.into_inner());
+    let added = guard.0.register_fonts(blob, None);
+    let mut names: Vec<String> = Vec::new();
+    for (family, _) in &added {
+        if let Some(name) = guard.0.family_name(*family) {
+            if !names.iter().any(|n| n == name) {
+                names.push(name.to_string());
+            }
+        }
+    }
+    if !added.is_empty() {
+        GENERATION.fetch_add(1, Ordering::Relaxed);
+    }
+    names
+}
+
+/// The outline of glyph `gid` of a registered face, in ems (1.0 = the font size), y down, at the
+/// face's variation settings; appended to `out`. False when the face or the glyph has none (a
+/// space, a bitmap-only emoji).
+pub fn glyph_outline(entry: &FontEntry, gid: u16, out: &mut Vec<PathOp>) -> bool {
+    use skrifa::GlyphId;
+    use skrifa::instance::{LocationRef, Size};
+    use skrifa::outline::{DrawSettings, OutlinePen};
+    let Ok(font) = FontRef::from_index(entry.data.data(), entry.index) else { return false };
+    let Some(glyph) = font.outline_glyphs().get(GlyphId::new(gid as u32)) else { return false };
+    let coords: Vec<(skrifa::Tag, f32)> =
+        entry.var_tags.iter().zip(&entry.var_values).map(|(t, v)| (skrifa::Tag::from_be_bytes(t.to_be_bytes()), *v)).collect();
+    let location = font.axes().location(coords.iter().copied());
+    let upem = font.metrics(Size::unscaled(), LocationRef::from(&location)).units_per_em as f32;
+    if upem <= 0.0 {
+        return false;
+    }
+    struct Pen<'a> {
+        out: &'a mut Vec<PathOp>,
+        k: f32,
+    }
+    impl OutlinePen for Pen<'_> {
+        fn move_to(&mut self, x: f32, y: f32) {
+            self.out.push(PathOp::Move(x * self.k, -y * self.k));
+        }
+        fn line_to(&mut self, x: f32, y: f32) {
+            self.out.push(PathOp::Line(x * self.k, -y * self.k));
+        }
+        fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+            self.out.push(PathOp::Quad(cx * self.k, -cy * self.k, x * self.k, -y * self.k));
+        }
+        fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+            let k = self.k;
+            self.out.push(PathOp::Cubic(cx0 * k, -cy0 * k, cx1 * k, -cy1 * k, x * k, -y * k));
+        }
+        fn close(&mut self) {
+            self.out.push(PathOp::Close);
+        }
+    }
+    let start = out.len();
+    let settings = DrawSettings::unhinted(Size::unscaled(), LocationRef::from(&location));
+    let mut pen = Pen { out, k: 1.0 / upem };
+    glyph.draw(settings, &mut pen).is_ok() && pen.out.len() > start
 }
 
 pub struct FontEntry {
@@ -117,18 +196,25 @@ pub struct MathFonts {
     fallback: Option<Vec<(Blob<u8>, u32)>>,
 }
 
+/// Family names in a CSS-style list (`"Noto Sans SC", Inter, sans-serif` → the two names).
+fn family_names(list: &str) -> impl Iterator<Item = &str> {
+    list.split(',').map(|n| n.trim().trim_matches(['"', '\'']).trim()).filter(|n| !n.is_empty())
+}
+
 const FALLBACK_FAMILIES: &[&str] = &[
     "PingFang SC",
     "Hiragino Sans GB",
     "Noto Sans CJK SC",
     "Source Han Sans SC",
+    "Noto Sans SC",
     "Microsoft YaHei",
     "Helvetica Neue",
     "Arial Unicode MS",
 ];
 
 impl MathFonts {
-    pub fn glyph(&mut self, reg: &mut FontRegistry, fcx: &mut FontContext, font: &str, ch: u32) -> Option<(u32, u16)> {
+    /// `body_family`: the text's family list, tried first for characters KaTeX's fonts lack (Chinese).
+    pub fn glyph(&mut self, reg: &mut FontRegistry, fcx: &mut FontContext, font: &str, ch: u32, body_family: &str) -> Option<(u32, u16)> {
         let slot = match self.slots.get(font) {
             Some(&s) => s,
             None => {
@@ -156,7 +242,7 @@ impl MathFonts {
             }
         }
         if found.is_none() {
-            let fallback = self.fallback.get_or_insert_with(|| load_fallback(fcx));
+            let fallback = self.fallback.get_or_insert_with(|| load_fallback(fcx, body_family));
             for (blob, index) in fallback.iter() {
                 if let Some(gid) = glyph_in(blob.data(), *index, ch) {
                     found = Some((reg.intern(blob, *index, &[]), gid));
@@ -169,9 +255,11 @@ impl MathFonts {
     }
 }
 
-fn load_fallback(fcx: &mut FontContext) -> Vec<(Blob<u8>, u32)> {
+fn load_fallback(fcx: &mut FontContext, body_family: &str) -> Vec<(Blob<u8>, u32)> {
     let mut out = Vec::new();
-    for name in FALLBACK_FAMILIES {
+    let generic = ["system-ui", "sans-serif", "serif", "monospace", "ui-sans-serif", "ui-monospace"];
+    let body = family_names(body_family).filter(|n| !generic.contains(n));
+    for name in body.chain(FALLBACK_FAMILIES.iter().copied()) {
         let Some(family) = fcx.collection.family_by_name(name) else { continue };
         let Some(font) = family.default_font() else { continue };
         if let Some(blob) = font.load(Some(&mut fcx.source_cache)) {

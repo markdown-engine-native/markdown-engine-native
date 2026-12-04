@@ -6,6 +6,7 @@
 pub mod access;
 pub mod aligned;
 pub mod aside;
+pub mod clock;
 pub mod custom;
 pub mod details;
 pub mod edit;
@@ -35,5 +36,7 @@ pub mod testkit;
 pub mod text;
 pub mod theme;
 pub mod wiki;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
 
 pub use layout::Engine;

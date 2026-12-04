@@ -364,6 +364,20 @@ void md_theme_set_color(MdEngine *e, uint32_t key, uint32_t rgba);
 void md_theme_set_value(MdEngine *e, uint32_t key, float value);
 void md_theme_reset(MdEngine *e);
 
+// Fonts. md_fonts_register adds a font file (TrueType / OpenType / collection) for every engine of
+// the process; the family names it holds go to `names`, one per line (valid until the next call on
+// this thread); returns how many (0 = not a font). Engines pick it up at their next md_layout once
+// a family list names it. In the browser there are no system fonts: the web shell registers them all.
+// md_theme_set_family replaces the body / code family list, CSS-style (`"Inter", "Noto Sans SC",
+// sans-serif`); empty = built-in list. Kept across md_set_theme, dropped by md_theme_reset.
+enum { MD_FAMILY_BODY = 1, MD_FAMILY_MONO = 2 };
+uint32_t md_fonts_register(const uint8_t *data, size_t len, const uint8_t **names, size_t *names_len);
+void md_theme_set_family(MdEngine *e, uint32_t key, const uint8_t *utf8, size_t len);
+// Outline of a glyph from the draw commands, in ems (multiply by the run's size; y down from the
+// baseline), for shells that cannot draw a glyph by id (the browser's canvas). False = no outline
+// (a space, a bitmap emoji). Valid until the next call on this thread.
+bool md_glyph_outline(const MdEngine *e, uint32_t font, uint32_t glyph, const MdPathOp **ops, size_t *count);
+
 // Markdown -> HTML (clipboard: a copied table pastes as a real table). Formulas keep their TeX source,
 // front matter is left out; starts with <meta charset="utf-8">. No engine needed; the result stays
 // valid until the next call on this thread.

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>markdown-engine-native 网页演示</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 13px system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { display: flex; gap: 12px; align-items: center; padding: 6px 12px; border-bottom: 1px solid #8884; }
+  #editor { flex: 1; min-height: 0; }
+  #status { margin-left: auto; color: #888; }
+  body.dark { background: #0d1117; color: #e6edf3; }
+</style>
+</head>
+<body>
+<header>
+  <label><input type="checkbox" id="editable" checked> 可编辑</label>
+  <label><input type="checkbox" id="dark"> 深色</label>
+  <button id="local">使用本机字体</button>
+  <span id="status"></span>
+</header>
+<div id="editor"></div>
+<script type="module">
+  // 从仓库根目录起一个静态服务后打开 /web/demo/（需要先运行 scripts/build-web.sh；
+  // 有 web/fonts/ 时用随包字体，否则只用浏览器允许读取的本机字体）。
+  import { createMarkdownView, fontsOf } from '../src/index.js'
+  const status = document.getElementById('status')
+  const hasBundled = (await fetch('../fonts/fonts.json', { method: 'HEAD' })).ok
+  const view = await createMarkdownView(document.getElementById('editor'), {
+    fonts: { local: 'granted', bundled: hasBundled ? undefined : false },
+    baseUrl: new URL('../../samples/', location.href).href,
+  })
+  view.setText(await (await fetch('../../samples/demo.md')).text())
+  view.focus()
+  const fonts = fontsOf(view.core)
+  const show = () => (status.textContent = `正文字体：${fonts.bodyFamily}　代码：${fonts.monoFamily}`)
+  show()
+  fonts.onChange(show)
+  view.onTextChange = (t) => (status.textContent = `${t.length} 个字符（已修改）`)
+  document.getElementById('editable').onchange = (e) => view.setEditable(e.target.checked)
+  document.getElementById('dark').onchange = (e) => {
+    document.body.classList.toggle('dark', e.target.checked)
+    view.setDark(e.target.checked)
+  }
+  document.getElementById('local').onclick = async () => {
+    const used = await fonts.useLocalFonts({ prompt: true }).catch((err) => (alert(err.message), []))
+    if (!used.length) alert('这个浏览器不能读取本机字体（只有 Chrome / Edge 可以），或没有允许。')
+  }
+</script>
+</body>
+</html>

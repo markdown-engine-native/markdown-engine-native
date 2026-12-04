@@ -1,11 +1,15 @@
 //! Colours (0xRRGGBBAA) and font stacks. Light/dark follow GitHub's Markdown palette.
 
+use std::sync::Arc;
+
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dark: bool,
     pub base_size: f32,
-    pub body_family: &'static str,
-    pub mono_family: &'static str,
+    /// CSS-style family lists (`"Inter", "Noto Sans SC", sans-serif`); the host can replace them
+    /// (`keys::FAMILY_BODY` / `FAMILY_MONO`), e.g. with web fonts it registered.
+    pub body_family: Arc<str>,
+    pub mono_family: Arc<str>,
     pub bg: u32,
     pub text: u32,
     pub muted: u32,
@@ -57,23 +61,26 @@ pub mod keys {
     /// 111–116: space above a heading (× text size), levels 1–6.
     pub const HEADING_GAP_1: u32 = 111;
     pub const LIST_INDENT: u32 = 120;
+    /// Font family lists (`md_theme_set_family`).
+    pub const FAMILY_BODY: u32 = 1;
+    pub const FAMILY_MONO: u32 = 2;
 }
 
 impl Theme {
     pub fn new(dark: bool, base_size: f32) -> Self {
-        let body_family = "system-ui, \"PingFang SC\", \"Noto Sans CJK SC\", \"Microsoft YaHei\", sans-serif";
+        let body_family: Arc<str> = Arc::from("system-ui, \"PingFang SC\", \"Noto Sans CJK SC\", \"Microsoft YaHei\", sans-serif");
         // Chinese in code: PingFang on Apple (before `monospace`, which has none); elsewhere a
         // Chinese family after `monospace` (Latin stays monospaced). Without one, Android's font
         // fallback may pick a Traditional Chinese font that lacks simplified characters (HyperOS:
         // MiSans TC drew 内 and 码 as nothing). Android's monospaced font by name: fontique does
         // not map the generic `monospace` there yet (it fell back to Roboto).
-        let mono_family = "\"SF Mono\", Menlo, Consolas, \"PingFang SC\", \"Droid Sans Mono\", monospace, \"Noto Sans CJK SC\", \"Microsoft YaHei\"";
+        let mono_family: Arc<str> = Arc::from("\"SF Mono\", Menlo, Consolas, \"PingFang SC\", \"Droid Sans Mono\", monospace, \"Noto Sans CJK SC\", \"Microsoft YaHei\"");
         if dark {
             Self {
                 dark,
                 base_size,
-                body_family,
-                mono_family,
+                body_family: body_family.clone(),
+                mono_family: mono_family.clone(),
                 bg: 0x0D11_17FF,
                 text: 0xE6ED_F3FF,
                 muted: 0x9198_A1FF,
@@ -161,6 +168,20 @@ impl Theme {
                 101..=106 => self.heading_scale[(k - 101) as usize] = v.max(0.1),
                 111..=116 => self.heading_gap[(k - 111) as usize] = v.max(0.0),
                 keys::LIST_INDENT => self.list_indent = v.max(0.0),
+                _ => {}
+            }
+        }
+    }
+
+    /// Applies host font family lists (`keys::FAMILY_*`); an empty list keeps the built-in one.
+    pub fn apply_families(&mut self, families: &[(u32, Arc<str>)]) {
+        for (k, f) in families {
+            if f.trim().is_empty() {
+                continue;
+            }
+            match *k {
+                keys::FAMILY_BODY => self.body_family = f.clone(),
+                keys::FAMILY_MONO => self.mono_family = f.clone(),
                 _ => {}
             }
         }
