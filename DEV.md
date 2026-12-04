@@ -34,7 +34,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 | `android/markdown-engine` | 安卓库 `tech.xvanturing.markdownengine`：`MarkdownView`（编辑视图，自己滚动）、`MarkdownStaticView`（列表里的只读视图，按内容定高）、`MdEngine`（引擎包装）、`MdPainter`（画绘制命令）、`MdInputConnection`（输入法） |
 | `android/demo` | 安卓演示 App，也是安卓上的测试入口（用 adb 启动测试模式） |
 | `web/` | 网页库（ES 模块，不用打包工具也能用）：`src/core.js` 加载 WASM、包装 C 接口，`src/fonts.js` 字体，`src/painter.js` 在 canvas 上画绘制命令，`src/view.js` 编辑视图；`index.d.ts` 类型；`demo/` 演示页；`test/` 浏览器测试 |
-| `samples/` | 样张 `demo.md` 和它用到的图片 |
+| `samples/` | 样张 `demo.md` 和它用到的图片；README 预览图用的 `showcase.en.md` / `showcase.zh.md` |
 | `tests/editing/*.cases` | 编辑场景测试 |
 | `scripts/` | `fetch-deps.sh` 下载依赖、`build-macos.sh` 编译、`test.sh` 跑全部测试、`build-android.sh` / `test-android.sh` 安卓的编译和测试、`build-web.sh` / `test-web.sh` / `fetch-web-fonts.sh` 网页的编译、测试和随包字体 |
 | `docs/` | 调研报告、实测结果、测试说明、README 里的预览图（README.md 是英文版，默认显示；中文版是 README.zh-CN.md） |
@@ -263,11 +263,16 @@ target/aarch64-apple-darwin/release/mdbench samples/demo.md 720 20   # 计时：
 
 ## README 的预览图
 
+英文 README 用 `docs/images/en/`，中文 README 用 `docs/images/zh/`，样张分别是 `samples/showcase.en.md` 和 `samples/showcase.zh.md`（物理学的方程；内容改了要重新找分界：「预览」到 QED 一节为止，「深色」从物理常数开始）。
+
 ```bash
-S=docs/images
-$B --snapshot $S/preview.png --width 860 --height 712
-$B --snapshot $S/dark.png --dark --width 860 --from 712 --height 820
-$B --snapshot $S/editing.png --width 860 --find "中英文混排" --height 230
+for L in en zh; do
+  S=docs/images/$L; F=samples/showcase.$L.md
+  CUT=$([ $L = en ] && echo 672 || echo 648); FIND=$([ $L = en ] && echo "bold**" || echo "中英文混排**")
+  $B --snapshot $S/preview.png --file $F --width 860 --height $CUT
+  $B --snapshot $S/dark.png --file $F --dark --width 860 --from $CUT --height 840
+  $B --snapshot $S/editing.png --file $F --width 860 --find "$FIND" --height 230
+done
 ```
 
 ## 许可证

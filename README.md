@@ -4,7 +4,7 @@ English | [简体中文](README.zh-CN.md)
 
 A Markdown editor and viewer engine written from scratch. What you type is laid out as you type it; Markdown markers show only where the caret is, as in the live preview of Typora and Obsidian. One core is meant to serve macOS, Android, the web and Windows.
 
-![Preview](docs/images/preview.png)
+![Preview](docs/images/en/preview.png)
 
 ## Features
 
@@ -25,9 +25,9 @@ A Markdown editor and viewer engine written from scratch. What you type is laid 
 - **Pasting and dropping**: content copied from web pages, Word, Pages or Google Docs becomes Markdown (headings, bold, links, lists and tables kept); screenshots and picture files can be pasted or dropped in.
 - **Everyday editing**: find and replace, undo and redo, spell checking, Chinese input methods, dark mode; typing a bracket, a quote or `*` over a selection wraps it; read-only display too.
 
-![Markers show only where the caret is while editing](docs/images/editing.png)
+![Markers show only where the caret is while editing](docs/images/en/editing.png)
 
-![Dark mode](docs/images/dark.png)
+![Dark mode](docs/images/en/dark.png)
 
 ## Status
 

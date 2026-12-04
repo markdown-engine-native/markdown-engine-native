@@ -5,7 +5,7 @@
 从零写的 Markdown 编辑与显示引擎。写的时候就是排好版的样子，光标移到哪里，哪里才露出 Markdown 标记，
 和 Typora、Obsidian 的实时预览一样。目标是同一个核心用在 macOS、安卓和 Windows 上。
 
-![预览](docs/images/preview.png)
+![预览](docs/images/zh/preview.png)
 
 ## 特点
 
@@ -26,9 +26,9 @@
 - **不同的 Markdown 读法**：默认按 Obsidian 的写法读；也可以按 Joplin 的读法（不认 Obsidian 特有的写法），Joplin 的 HTML 笔记按 HTML 原文编辑。
 - **日常编辑**：查找替换、撤销重做、拼写检查、中文输入法、深色模式；选中文字后打括号、引号、`*` 就包起来；也可以只读显示。
 
-![编辑时只在光标处显示标记](docs/images/editing.png)
+![编辑时只在光标处显示标记](docs/images/zh/editing.png)
 
-![深色模式](docs/images/dark.png)
+![深色模式](docs/images/zh/dark.png)
 
 ## 现状
 
