@@ -1,39 +1,42 @@
 # markdown-engine-native
 
-从零写的 Markdown 编辑与显示引擎。写的时候就是排好版的样子，光标移到哪里，哪里才露出 Markdown 标记，
-和 Typora、Obsidian 的实时预览一样。目标是同一个核心用在 macOS、安卓和 Windows 上。
+English | [简体中文](README.zh-CN.md)
 
-![预览](docs/images/preview.png)
+A Markdown editor and viewer engine written from scratch. What you type is laid out as you type it; Markdown markers show only where the caret is, as in the live preview of Typora and Obsidian. One core is meant to serve macOS, Android, the web and Windows.
 
-## 特点
+![Preview](docs/images/preview.png)
 
-- **边写边看**：光标所在的地方显示 `**`、`#` 这些标记，光标离开就恢复成排好版的样子；文件始终是普通的 Markdown 文字。
-- **中英文混排**：标点挤压、避头尾，中文长句在表格里也能正常换行；双击（手机上长按）中文按词选中，⌥← / ⌥→ 按词移动；可以打开中英文自动间距，汉字和英文、数字挨着写时自动隔开四分之一个字宽，只改显示，不改文件。
-- **公式**：行内公式和块公式，和文字对齐；写错时直接显示哪里错了。
-- **表格**：真正的表格，可以直接在格子里编辑，增删行列、改对齐方式；支持合并单元格（和 Obsidian 插件 Sheets Extended 写法一样：只写 `<` 的格子并入左边，只写 `^` 的并入上面），右键菜单可以向右、向下合并和拆分；列多、字多的表格比页面宽时横向滚动（触控板左右轻扫、拖动表格下面的滚动条，光标移到哪一格就滚到哪里），比页面宽的块公式也一样。
-- **列表和任务**：回车自动续号，Tab 缩进，勾选框可以点；从别的编辑器带来的、用 Tab 缩进开头的列表可以自动整理成标准的嵌套列表。
-- **链接和双链**：⌘ 点击打开链接，网址自动识别；支持 Obsidian 的 `[[笔记]]`、`#标签`、`%%注释%%`、提示框（callout）和属性（文档开头的 YAML）；单独一行的 `![[笔记]]` 直接显示那篇笔记的内容，里面的链接能点、文字能选中复制（点框顶上的笔记名打开那篇笔记）。
-- **图片**：本地图片和网络图片，可以指定显示大小；支持 SVG（矢量，放大也清晰）；`![[cat.png]]` 这种只写文件名的，文档旁边找不到时在整个笔记库里按名字找（和 Obsidian 一样）；GIF 动图会动（系统设了减弱动态效果时不动）；点图片（编辑时 ⌘ 点击，手机上编辑时双击）打开大图，可以缩放。
-- **脚注和 HTML**：脚注按出现顺序编号（点编号跳到说明，鼠标停在上面直接显示内容）、引用式链接；常用的 HTML 也能显示，比如下划线、上下标、换行、图片、HTML 表格、居中（`align="center"`），`<details>` 默认收起、点三角展开（适合放习题答案）。
-- **目录**：列出所有标题，点一下跳过去。
-- **按标题折叠**：鼠标移到标题上，点左边的三角就能收起这一节，再点展开；也可以用 ⌘⌥[ 和 ⌘⌥]，或者右键菜单一次折叠、展开全部。
-- **可扩展**：App 可以注册自己的代码块类型（比如分步动画、函数图像），由 App 画出来，和文字一起滚动、编辑。
-- **代码块着色**：二十多种常用语言。
-- **粘贴和拖入**：从网页、Word、Pages、Google 文档复制的内容粘贴进来自动变成 Markdown（标题、加粗、链接、列表、表格都保留）；截图和图片文件可以直接粘贴或拖进来。
-- **日常编辑**：查找替换、撤销重做、拼写检查、中文输入法、深色模式；也可以只读显示。
+## Features
 
-![编辑时只在光标处显示标记](docs/images/editing.png)
+- **Live preview while writing**: markers such as `**` and `#` show where the caret is and hide again when it leaves; the file always stays plain Markdown.
+- **Chinese and Latin text together**: punctuation compression and line-breaking rules for Chinese, long Chinese sentences wrap properly even in tables; double-click (long press on phones) selects Chinese by word, ⌥← / ⌥→ move by word; optional automatic spacing between Chinese characters and Latin letters or digits (a quarter of a character, display only — the file is not changed).
+- **Math**: inline and block formulas, aligned with the text; a formula with an error shows where it is wrong.
+- **Tables**: real tables, edited right in the cells; add and delete rows and columns, change alignment; merged cells (written as in the Obsidian plugin Sheets Extended: a cell holding only `<` joins the one to its left, only `^` the one above), merged and split from the context menu; tables and block formulas wider than the page scroll sideways (a horizontal trackpad swipe, the scroll bar under the table, or simply moving the caret into a hidden cell).
+- **Lists and tasks**: Return continues the numbering, Tab indents, task boxes can be clicked; lists indented with tabs that come from other editors can be tidied into standard nested lists.
+- **Links and wiki links**: ⌘-click opens a link, web addresses are recognised; Obsidian's `[[note]]`, `#tags`, `%%comments%%`, callouts and properties (the YAML at the top of a note); `![[note]]` on its own line shows that note's content, with working links and selectable text.
+- **Pictures**: local and web pictures, with a display size; SVG (sharp at any zoom); a bare file name like `![[cat.png]]` not found next to the note is looked up in the whole vault by name (as Obsidian does); animated GIFs play (unless the system asks for reduced motion); clicking a picture opens it large, with zoom.
+- **Footnotes and HTML**: footnotes numbered in order of reference (click to jump, hover to read), reference links; common HTML shows too — underline, superscript and subscript, line breaks, pictures, HTML tables, centring (`align="center"`), and `<details>` folded until its triangle is clicked (handy for answers to exercises).
+- **Outline**: every heading listed, one click to jump there.
+- **Folding by heading**: hover a heading and click the triangle beside it to fold its section; also ⌘⌥[ and ⌘⌥], or fold and unfold everything from the context menu.
+- **Extensible**: apps can register their own code block types (step-by-step animations, function plots…), drawn by the app and scrolling and edited along with the text.
+- **Code colouring**: more than twenty common languages.
+- **Source mode**: switch to the Markdown as written — every marker visible and coloured by its syntax, like a code editor — and back, in place, keeping the undo history and the caret.
+- **Different Markdown dialects**: Obsidian's by default; Joplin's reading as well (without Obsidian's extras), and Joplin's HTML notes edited as HTML source.
+- **Pasting and dropping**: content copied from web pages, Word, Pages or Google Docs becomes Markdown (headings, bold, links, lists and tables kept); screenshots and picture files can be pasted or dropped in.
+- **Everyday editing**: find and replace, undo and redo, spell checking, Chinese input methods, dark mode; typing a bracket, a quote or `*` over a selection wraps it; read-only display too.
 
-![深色模式](docs/images/dark.png)
+![Markers show only where the caret is while editing](docs/images/editing.png)
 
-## 现状
+![Dark mode](docs/images/dark.png)
 
-早期版本。macOS 有 Swift 包和演示程序，可以打开、编辑、保存 Markdown 文件；安卓（12 及以上）有第一版的编辑视图和演示程序；网页有第一版的编辑视图（Chrome、Edge、Firefox、Safari，字体可以用网页自己的字体、电脑上装的字体或随包的开源字体）。各平台显示和编辑用的是同一个核心；Windows 还没有开始。
+## Status
 
-## 试用
+Early versions. macOS has a Swift package and a demo app that open, edit and save Markdown files; Android (12 and later) has a first editor view and a demo app; the web has a first editor view (Chrome, Edge, Firefox, Safari; fonts can be the page's own web fonts, fonts installed on the computer, or the open fonts that come with the package). All platforms display and edit with the same core; Windows has not started yet.
 
-需要 macOS 15 以上、Xcode 和 Rust，从源码编译，步骤见 [DEV.md](DEV.md)。macOS App 可以通过仓库里的 Swift 包直接用上编辑视图和只读视图。
+## Trying it
 
-## 许可证
+Build from source on macOS 15 or later with Xcode and Rust; the steps are in [DEV.md](DEV.md) (developer notes, in Chinese). macOS apps can use the editor and read-only views straight from the Swift package in this repository; web pages can use the ready-built web package attached to each [release](https://github.com/markdown-engine-native/markdown-engine-native/releases).
 
-[MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)，任选其一。
+## License
+
+[MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.

@@ -37,7 +37,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 | `samples/` | 样张 `demo.md` 和它用到的图片 |
 | `tests/editing/*.cases` | 编辑场景测试 |
 | `scripts/` | `fetch-deps.sh` 下载依赖、`build-macos.sh` 编译、`test.sh` 跑全部测试、`build-android.sh` / `test-android.sh` 安卓的编译和测试、`build-web.sh` / `test-web.sh` / `fetch-web-fonts.sh` 网页的编译、测试和随包字体 |
-| `docs/` | 调研报告、实测结果、测试说明、README 里的预览图 |
+| `docs/` | 调研报告、实测结果、测试说明、README 里的预览图（README.md 是英文版，默认显示；中文版是 README.zh-CN.md） |
 
 ## 在 App 里使用（Swift 包）
 
