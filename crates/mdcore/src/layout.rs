@@ -4196,6 +4196,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "complex-scripts")]
     fn thai_lines_break_between_words() {
         let md = "ภาษาไทยไม่มีการเว้นวรรคระหว่างคำดังนั้นการตัดบรรทัดต้องใช้พจนานุกรมเพื่อหาขอบเขตของคำ\n";
         let mut e = flat_engine(md, 300.0);

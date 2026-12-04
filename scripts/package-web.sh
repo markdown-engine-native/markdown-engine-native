@@ -1,7 +1,7 @@
 #!/bin/bash
 # 打出网页包 target/web-package/markdown-engine-native-web-<tag>.tar.gz（和 .sha256），给 GitHub Release 附带，
 # 让没有 Rust 工具链的环境（CI、Docker、GitHub Pages）直接下载用。解开就是 web/ 的内容：
-#   src/  dist/mdcore.wasm  index.d.ts  package.json  fonts/（fonts.json、OFL 许可证、常用字版等，不带 17 MB 的中文完整版）
+#   src/  dist/mdcore.wasm（标准版）  dist/mdcore-full.wasm（完整版，多泰文等的分词词典）  index.d.ts  package.json  fonts/（fonts.json、OFL 许可证、常用字版等，不带 17 MB 的中文完整版）
 # 先运行过 scripts/fetch-web-fonts.sh。兼容 macOS 自带的 bash 3.2。
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -44,7 +44,7 @@ rm -rf "$STAGE"
 mkdir -p "$STAGE/dist" "$STAGE/fonts"
 cp -R web/src "$STAGE/src"
 cp web/index.d.ts web/package.json "$STAGE/"
-cp web/dist/mdcore.wasm "$STAGE/dist/"
+cp web/dist/mdcore.wasm web/dist/mdcore-full.wasm "$STAGE/dist/"
 cp LICENSE-MIT LICENSE-APACHE "$STAGE/"
 # fonts.json 里列出的文件（完整版中文字体不带），加上许可证。
 python3 - "$ROOT/web/fonts" "$STAGE/fonts" <<'PY'

@@ -33,8 +33,8 @@ function marked(text, start, len) {
 }
 
 const T = {
-  async init(fontsConfig) {
-    core = await loadCore()
+  async init(fontsConfig, wasm) {
+    core = await loadCore(wasm)
     const fonts = fontsOf(core)
     fonts.configured = true
     await fonts.configure(fontsConfig ?? { local: 'granted', bundled: false })
@@ -540,6 +540,12 @@ const T = {
       ok(rv.selection.start === 'م'.length, '← in Arabic moves forward: ' + rv.selection.start)
       rv.direction = 'rtl'
       ok(rv.direction === 'rtl', 'direction option')
+      // Thai wraps between words only in the full build (the standard one: at spaces only).
+      const thai = 'ภาษาไทยไม่มีการเว้นวรรคระหว่างคำดังนั้นการตัดบรรทัดต้องใช้พจนานุกรมเพื่อหาขอบเขตของคำที่ถูกต้องในประโยคยาวๆแบบนี้'
+      rv.setText(thai)
+      await frame()
+      const lines = new Set(rv.engine.rangeRects(0, thai.length).map((r) => Math.round(r.y))).size
+      ok(core.complexScripts ? lines > 1 : lines === 1, `Thai lines: ${lines} (full build: ${core.complexScripts})`)
       rv.destroy()
       rb.remove()
     }

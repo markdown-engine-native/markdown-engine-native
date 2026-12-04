@@ -1,6 +1,6 @@
 [package]
 name = "mdcore"
-version = "0.36.0"
+version = "0.36.1"
 edition = "2024"
 publish = false
 license = "MIT OR Apache-2.0"
@@ -15,9 +15,7 @@ name = "mdbench"
 path = "src/bin/mdbench.rs"
 
 [dependencies]
-# `complex-scripts`: line breaks between the words of Thai, Lao, Khmer and Burmese (written without
-# spaces) from ICU4X's dictionaries.
-parley = { version = "0.13", features = ["complex-scripts"] }
+parley = "0.13"
 # Same minor as parley_engine 0.13 uses, so only one copy is built.
 skrifa = "0.49"
 # 0.x: pinned exactly, the API may change between releases.
@@ -30,6 +28,13 @@ ratex-katex-fonts = "=0.1.16"
 icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data", "auto"] }
 # Each character's bidirectional class (bidi.rs: which blocks read right to left); already built for parley.
 icu_properties = { version = "2.3", default-features = false, features = ["compiled_data"] }
+
+[features]
+default = ["complex-scripts"]
+# Line breaks between the words of Thai, Lao, Khmer and Burmese (written without spaces), from
+# ICU4X's dictionaries compiled in (about 1.8 MB). On by default; the browser build comes in two
+# versions, without (mdcore.wasm) and with it (mdcore-full.wasm), see scripts/build-web.sh.
+complex-scripts = ["parley/complex-scripts"]
 
 # The browser build: WOFF2 web fonts the host configures are unpacked here (pure Rust, a port of
 # Google's woff2; only its Brotli decoder, no zlib: WOFF 1 is unpacked by the browser).

@@ -146,17 +146,17 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 ## 网页
 
-`web/` 是一个不依赖任何 npm 包的 ES 模块库（包名 `markdown-engine-native`，`web/package.json`），Rust 核心编成 `web/dist/mdcore.wasm`（约 9 MB，gzip 后约 4 MB）。和 macOS、安卓一样是所见即所得编辑：排版、编辑逻辑都在核心里，网页这层只画 canvas、转发按键 / 输入法 / 鼠标 / 剪贴板。
+`web/` 是一个不依赖任何 npm 包的 ES 模块库（包名 `markdown-engine-native`，`web/package.json`），Rust 核心编成两个版本：标准版 `web/dist/mdcore.wasm`（约 9.6 MB，gzip 后约 4.2 MB，默认）和完整版 `web/dist/mdcore-full.wasm`（约 11.3 MB，gzip 后约 5.1 MB，多了泰文、老挝文、高棉文、缅甸文的分词词典，这几种文字才能在词之间换行）。其他功能两个版本一样，从右往左的文字两个都支持。用 `loadCore('full')` / `createMarkdownView(el, { wasm: 'full' })` 选完整版，`core.complexScripts` 看当前是哪个（C 接口 `md_features()`）。macOS、安卓的库默认带词典（Cargo 特性 `complex-scripts`，`--no-default-features` 去掉）。和 macOS、安卓一样是所见即所得编辑：排版、编辑逻辑都在核心里，网页这层只画 canvas、转发按键 / 输入法 / 鼠标 / 剪贴板。
 
 ```bash
-bash scripts/build-web.sh        # 离线编出 web/dist/mdcore.wasm（要 rustup target add wasm32-unknown-unknown；有 wasm-opt 时再压一遍）
+bash scripts/build-web.sh        # 离线编出 web/dist/mdcore.wasm 和 mdcore-full.wasm（要 rustup target add wasm32-unknown-unknown；有 wasm-opt 时再压一遍）
 bash scripts/fetch-web-fonts.sh  # 第一次：下载随包的开源字体到 web/fonts/（要联网，用 uvx 运行 fonttools 裁出常用字版）
 bash scripts/test-web.sh         # 用本机 Chrome（无界面）跑浏览器测试，截图在 target/web-test/
 ```
 
 试用：在仓库根目录起任意静态服务（如 `python3 -m http.server`），打开 `/web/demo/`。
 
-**编好的网页包**：每个 tag 的 GitHub Release 附 `markdown-engine-native-web-<tag>.tar.gz` 和 `.sha256`（`scripts/package-web.sh <tag>` 打出，同一个 tag 每次打出来一字不差），给没有 Rust 工具链的环境（CI、Docker、GitHub Pages）直接下载。解开就是 `web/` 的内容：`src/`、`dist/mdcore.wasm`、`index.d.ts`、`package.json`、`fonts/`（随包字体和 OFL 许可证；不带 17 MB 的中文完整版，`cjkFull` 在这个包里不可用）。
+**编好的网页包**：每个 tag 的 GitHub Release 附 `markdown-engine-native-web-<tag>.tar.gz` 和 `.sha256`（`scripts/package-web.sh <tag>` 打出，同一个 tag 每次打出来一字不差），给没有 Rust 工具链的环境（CI、Docker、GitHub Pages）直接下载。解开就是 `web/` 的内容：`src/`、`dist/mdcore.wasm` 和 `dist/mdcore-full.wasm`、`index.d.ts`、`package.json`、`fonts/`（随包字体和 OFL 许可证；不带 17 MB 的中文完整版，`cjkFull` 在这个包里不可用）。
 
 ### 在网页里使用
 
@@ -170,7 +170,7 @@ const view = await createMarkdownView(document.getElementById('editor'), {
     local: 'granted',                         // 用户允许过就读本机字体（Chrome / Edge）
     bundled: '/md-fonts/',                    // 随包字体放在哪（把 web/fonts/ 拷过去）；false 不用
   },
-  wasm: '/md/mdcore.wasm',                   // 可选：默认是 src/ 旁边的 ../dist/mdcore.wasm
+  wasm: '/md/mdcore.wasm',                   // 可选：默认是 src/ 旁边的 ../dist/mdcore.wasm；'full' 是 ../dist/mdcore-full.wasm
   dark: false, fontSize: 16, editable: true,
   dialect: 'joplin',                         // 可选：按 Joplin 的 Markdown 读（默认按 Obsidian），见下
 })
@@ -192,9 +192,9 @@ view.resolveImage = (url) => url.startsWith(':/') ? resourceUrl(url.slice(2)) : 
 
 **Joplin 模式**（`dialect: 'joplin'`，C 接口 `md_set_dialect(e, MD_DIALECT_JOPLIN)`，各平台都能用，要在设正文之前设）：按 markdown-it 加 Joplin 默认插件的读法——不解析 Obsidian 的 `#标签`、`%%注释%%`、`[[双链]]` / `![[嵌入]]`、提示框、表格里的 `<` / `^` 合并、`![a|300]` 尺寸；任务方框只认无序列表；自动链接按 Joplin 的 linkify 设置（关掉了模糊识别）：只认带协议的网址（`http://`、`https://`、`ftp://`、`file:`、`mailto:`），也认引号、方括号后面的，`www.`、裸域名、裸邮箱不是链接；表格后面紧跟的不带 `|` 的行算表格的一行（GFM）。下面这些是 CommonMark 本来的规定，两种模式都照做：链接文字里不再识别网址（`[https://x](https://x)` 是一个链接）；引用块的懒续行、HTML 实体（`&nbsp;` `&lt;` `&#x4e2d;`，光标在上面时露出原文）、段首全角空格保留、顶层段落后面的空列表项不打断段落、`- [x] 1. 文字` 是方框加文字、标记后面多空格的列表项下面缩进 4 列的标记不算新项（照 markdown-it）。网址里百分号编码的 UTF-8 显示成文字（`%E7%8E%8B` → 王）。代码块和正文里的 Tab 按每 4 列一个制表位显示成空白（各平台都是），光标一步跨过。
 
-**从右往左的文字**（各平台都有，`bidi.rs`）：每个段落、标题、列表项、引用块、表格按自己第一个有方向的字母定方向（和 HTML 的 `dir="auto"`、GitHub、Obsidian 一样）：阿拉伯文、希伯来文、波斯文、乌尔都文从右往左，别的从左往右；段落里混排的英文、数字按 Unicode 双向算法排（parley 做）。从右往左的块：文字靠右，列表的圆点、编号（显示成 `.1`，和浏览器一样）、任务方框、引用块和提示框的竖条放右边，表格第一列在最右边（`:--` / `--:` 仍按页面的左右对齐），比版心宽的表格一开始显示最右边、往左滑看后面的列，标题的折叠箭头在右边距。代码块、公式始终从左往右。没有字母的行（空行、只有数字）跟着外面的方向，最外层是文档的默认方向：`direction: 'rtl'`（网页）、`setDefaultRightToLeft`（Swift / 安卓）、`md_set_default_rtl`，默认从左往右；源码模式每行按自己的字母定方向。←、→ 按屏幕上的方向走（阿拉伯文里 → 往回）；⌘← / ⌘→ 到这一行屏幕上的左端 / 右端（新命令 `MD_LINE_LEFT` / `MD_LINE_RIGHT`），Home / End 仍是行首 / 行尾。泰文、老挝文、高棉文、缅甸文不用空格分词，按 ICU4X 的词典在词之间断行（parley 的 `complex-scripts`，网页的 wasm 因此大了约 1.8 MB，gzip 后约 0.9 MB），双击选词、⌥← / ⌥→ 也按词。
+**从右往左的文字**（各平台都有，`bidi.rs`）：每个段落、标题、列表项、引用块、表格按自己第一个有方向的字母定方向（和 HTML 的 `dir="auto"`、GitHub、Obsidian 一样）：阿拉伯文、希伯来文、波斯文、乌尔都文从右往左，别的从左往右；段落里混排的英文、数字按 Unicode 双向算法排（parley 做）。从右往左的块：文字靠右，列表的圆点、编号（显示成 `.1`，和浏览器一样）、任务方框、引用块和提示框的竖条放右边，表格第一列在最右边（`:--` / `--:` 仍按页面的左右对齐），比版心宽的表格一开始显示最右边、往左滑看后面的列，标题的折叠箭头在右边距。代码块、公式始终从左往右。没有字母的行（空行、只有数字）跟着外面的方向，最外层是文档的默认方向：`direction: 'rtl'`（网页）、`setDefaultRightToLeft`（Swift / 安卓）、`md_set_default_rtl`，默认从左往右；源码模式每行按自己的字母定方向。←、→ 按屏幕上的方向走（阿拉伯文里 → 往回）；⌘← / ⌘→ 到这一行屏幕上的左端 / 右端（新命令 `MD_LINE_LEFT` / `MD_LINE_RIGHT`），Home / End 仍是行首 / 行尾。泰文、老挝文、高棉文、缅甸文不用空格分词，按 ICU4X 的词典在词之间断行（parley 的 `complex-scripts`，约 1.8 MB，gzip 后约 0.9 MB；网页只在完整版 `mdcore-full.wasm` 里有，标准版里这几种文字只在空格处换行），双击选词、⌥← / ⌥→ 都按词（这个两个版本都有）。
 
-用 Vite 时：把这个包当本地依赖（`"markdown-engine-native": "file:<检出目录>/web"`），并在 `optimizeDeps.exclude` 里写上它（预打包会改掉 `import.meta.url`，找不到 wasm）；或者像上面一样显式给 `wasm` 和 `bundled` 的地址，把 `web/dist/mdcore.wasm`、`web/fonts/` 放进 `public/`。
+用 Vite 时：把这个包当本地依赖（`"markdown-engine-native": "file:<检出目录>/web"`），并在 `optimizeDeps.exclude` 里写上它（预打包会改掉 `import.meta.url`，找不到 wasm）；或者像上面一样显式给 `wasm` 和 `bundled` 的地址，把 `web/dist/mdcore.wasm`（或 `mdcore-full.wasm`）、`web/fonts/` 放进 `public/`。
 
 ### 字体
 

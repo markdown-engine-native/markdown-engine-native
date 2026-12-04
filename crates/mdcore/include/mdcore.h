@@ -309,6 +309,13 @@ void md_set_cjk_spacing(MdEngine *e, bool on);
 // right-to-left interface or such notes.
 void md_set_default_rtl(MdEngine *e, bool rtl);
 
+// What this build has. MD_FEATURE_COMPLEX_SCRIPTS: Thai, Lao, Khmer and Burmese (written without
+// spaces) break lines between words, from dictionaries compiled in (about 1.8 MB). The native
+// libraries have it; in the browser, mdcore-full.wasm has it and mdcore.wasm does not (such text
+// then wraps only at spaces).
+enum { MD_FEATURE_COMPLEX_SCRIPTS = 1 };
+uint32_t md_features(void);
+
 // The document as text to read aloud (screen readers): what is shown, without Markdown's markers; one
 // line per paragraph, heading, list item (with its bullet or number) or table row (cells separated by
 // ", "); code and formulas as written. Valid until the next call that returns a string.

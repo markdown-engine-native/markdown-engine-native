@@ -126,8 +126,10 @@ if (testTtf) await writeFile(join(ROOT, 'target/web-test/test.ttf'), await readF
 // --fonts bundled: only the fonts that come with the package (what a browser without local font access gets).
 const FONTS = opt('--fonts', 'local')
 const fontsConfig = FONTS === 'bundled' ? { local: 'never' } : { local: 'granted', bundled: existsSync(join(ROOT, 'web/fonts/fonts.json')) ? undefined : false }
-const fonts = await evaluate(`T.init(${JSON.stringify(fontsConfig)})`)
-console.log('fonts:', JSON.stringify(fonts))
+// --wasm full: the build with the Thai / Lao / Khmer / Burmese dictionaries (default: the standard one).
+const WASM = opt('--wasm', 'standard')
+const fonts = await evaluate(`T.init(${JSON.stringify(fontsConfig)}, ${JSON.stringify(WASM)})`)
+console.log('wasm:', WASM, 'fonts:', JSON.stringify(fonts))
 
 let failed = 0
 

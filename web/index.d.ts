@@ -31,6 +31,8 @@ export interface Range { start: number; length: number }
 export declare class MdCore {
   /** Font manager, made by fontsOf / createMarkdownView. */
   fonts?: MdFonts
+  /** True in mdcore-full.wasm: Thai, Lao, Khmer and Burmese break lines between words. */
+  readonly complexScripts: boolean
   /** Markdown → HTML (formulas keep their TeX source); dialect: DIALECT.* (default Obsidian). */
   toHtml(markdown: string, dialect?: number): string
   /** Clipboard HTML (web page, Word, Google Docs) → Markdown; null for code editors' HTML. */
@@ -42,7 +44,12 @@ export declare class MdCore {
 }
 
 /** Loads mdcore.wasm once (default URL: ../dist/mdcore.wasm next to src/). */
-export declare function loadCore(wasm?: string | URL | Response | ArrayBuffer | Uint8Array): Promise<MdCore>
+/**
+ * Loads the engine (once per page). `wasm`: 'standard' (default, dist/mdcore.wasm), 'full'
+ * (dist/mdcore-full.wasm: also breaks Thai, Lao, Khmer and Burmese lines between words, ~1.8 MB more),
+ * or the file itself (URL, response, bytes). Right-to-left text works in both.
+ */
+export declare function loadCore(wasm?: 'standard' | 'full' | string | URL | Response | ArrayBuffer | Uint8Array): Promise<MdCore>
 
 export interface FontSource { url?: string | URL; data?: ArrayBuffer | Uint8Array }
 export interface FontsConfig {
@@ -169,7 +176,7 @@ export interface MarkdownViewOptions {
 /** Loads the engine and fonts the first time, then makes a view filling `container`. */
 export declare function createMarkdownView(
   container: HTMLElement,
-  options?: MarkdownViewOptions & { wasm?: string | URL; fonts?: FontsConfig },
+  options?: MarkdownViewOptions & { wasm?: 'standard' | 'full' | string | URL; fonts?: FontsConfig },
 ): Promise<MarkdownView>
 
 /** The editor / viewer. Fills its container (give the container a height). */

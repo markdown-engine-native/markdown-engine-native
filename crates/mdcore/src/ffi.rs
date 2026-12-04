@@ -1421,6 +1421,13 @@ pub unsafe extern "C" fn md_set_cjk_spacing(e: *mut Engine, on: bool) {
     })
 }
 
+/// What this build has: `MD_FEATURE_COMPLEX_SCRIPTS` (Thai, Lao, Khmer, Burmese break lines between
+/// words; the browser's mdcore-full.wasm, and the native libraries by default).
+#[unsafe(no_mangle)]
+pub extern "C" fn md_features() -> u32 {
+    if cfg!(feature = "complex-scripts") { 1 } else { 0 }
+}
+
 /// The document's own direction: that of lines without a strong letter (bidi.rs).
 ///
 /// # Safety

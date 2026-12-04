@@ -58,6 +58,11 @@ export class MdCore {
     this.x.md_wasm_init()
   }
 
+  /** True in mdcore-full.wasm: Thai, Lao, Khmer and Burmese break lines between words. */
+  get complexScripts() {
+    return (this.x.md_features() & 1) !== 0
+  }
+
   /** Fresh views on linear memory (it may grow during any call). */
   get u8() {
     this._sync()
@@ -153,7 +158,10 @@ export function loadCore(wasm) {
       },
     }
     let core = null
-    const src = wasm ?? new URL('../dist/mdcore.wasm', import.meta.url)
+    // 'full': the build that also breaks Thai, Lao, Khmer and Burmese lines between words (~1.8 MB more).
+    const src = wasm === 'full' ? new URL('../dist/mdcore-full.wasm', import.meta.url)
+      : wasm == null || wasm === 'standard' ? new URL('../dist/mdcore.wasm', import.meta.url)
+      : wasm
     let result
     if (src instanceof ArrayBuffer || ArrayBuffer.isView(src)) {
       result = await WebAssembly.instantiate(src, imports)

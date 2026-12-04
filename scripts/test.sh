@@ -42,7 +42,10 @@ printf '%s\n' "$out" | grep -Ev "^✓"
 if [ -x "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" ] && command -v node >/dev/null 2>&1; then
   echo "== 网页：浏览器里的接口检查和真实按键路径"
   out="$(bash "$ROOT/scripts/test-web.sh" --suites units,api,cases 2>&1)" || failed=1
-  printf '%s\n' "$out" | grep -Ev "^(✓|fonts:)"
+  printf '%s\n' "$out" | grep -Ev "^(✓|wasm:)"
+  echo "== 网页：完整版 wasm（带泰文等的分词词典）的接口检查"
+  out="$(node "$ROOT/web/test/run.mjs" --wasm full --suites units,api 2>&1)" || failed=1
+  printf '%s\n' "$out" | grep -Ev "^(✓|wasm:)"
 fi
 
 if [ "$failed" -ne 0 ]; then
