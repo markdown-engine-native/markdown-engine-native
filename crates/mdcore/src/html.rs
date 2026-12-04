@@ -169,6 +169,8 @@ fn inlines(src: &str, doc: &Doc, nodes: &[Inline], out: &mut String) {
         match &n.kind {
             InlineKind::Text => esc(&src[r], out),
             InlineKind::Escape => esc(&src[r.start + 1..r.end], out),
+            // A reference the engine knows: valid HTML as written.
+            InlineKind::Entity => out.push_str(&src[r]),
             InlineKind::SoftBreak | InlineKind::HardBreak => out.push_str("<br>"),
             InlineKind::Code { inner } => {
                 out.push_str("<code>");

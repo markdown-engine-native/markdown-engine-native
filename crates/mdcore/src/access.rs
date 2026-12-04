@@ -115,7 +115,7 @@ fn blocks(src: &str, list: &[Block], lines: &mut Vec<String>) {
 impl Engine {
     /// The document as text to read aloud (see the module notes).
     pub fn readable_text(&self) -> String {
-        crate::parse::with_wiki_images(self.wiki_images, || readable_text(&self.text))
+        self.parsing(|| readable_text(&self.text))
     }
 }
 

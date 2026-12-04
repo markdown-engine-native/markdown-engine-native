@@ -379,6 +379,22 @@ void md_theme_set_family(MdEngine *e, uint32_t key, const uint8_t *utf8, size_t 
 // (a space, a bitmap emoji). Valid until the next call on this thread.
 bool md_glyph_outline(const MdEngine *e, uint32_t font, uint32_t glyph, const MdPathOp **ops, size_t *count);
 
+// Attachments (off by default): a link alone on its line and a <video> / <audio> block are handed to the
+// host as custom blocks of language " attachment" (leading blank: no fence can name it), source
+// "target\nlink text" ("address\nvideo" / "address\naudio"). Answer with md_custom_set_height: a height
+// shows the host's element (player, PDF viewer) below the link — in place of a <video> / <audio>
+// element —, 0 leaves an ordinary link. md_custom_frames lists them with the custom blocks.
+void md_set_attachments(MdEngine *e, bool on);
+
+// Which Markdown the engine reads. OBSIDIAN (default): #tags, %%comments%%, [[links]], ![[embeds]],
+// callouts, table cell merges (< / ^), ![alt|300] sizes. JOPLIN: markdown-it with Joplin's defaults —
+// none of those; task boxes only in bullet lists; bare domains (pan.baidu.com) and addresses after
+// quotes are links. Parses the document again: set it before md_set_text. md_to_html_dialect: md_to_html
+// in a dialect.
+enum { MD_DIALECT_OBSIDIAN = 0, MD_DIALECT_JOPLIN = 1 };
+void md_set_dialect(MdEngine *e, uint32_t dialect);
+void md_to_html_dialect(const uint8_t *utf8, size_t len, uint32_t dialect, const uint8_t **out, size_t *out_len);
+
 // Markdown -> HTML (clipboard: a copied table pastes as a real table). Formulas keep their TeX source,
 // front matter is left out; starts with <meta charset="utf-8">. No engine needed; the result stays
 // valid until the next call on this thread.

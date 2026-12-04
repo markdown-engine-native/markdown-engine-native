@@ -76,7 +76,14 @@ impl Builder<'_> {
                         None => self.src(display.clone()),
                     }
                 }
-                InlineKind::AutoLink { url } => self.src(url.clone()),
+                InlineKind::AutoLink { url } => match crate::parse::display_url(&self.src[url.clone()]) {
+                    Some(t) => self.atomic(&t, url.clone()),
+                    None => self.src(url.clone()),
+                },
+                InlineKind::Entity => match crate::parse::entity_text(&self.src[r.clone()]) {
+                    Some(t) => self.atomic(&t, r),
+                    None => self.src(r),
+                },
                 InlineKind::FootnoteRef { label } => match self.engine.doc.note_number(&self.src[label.clone()]) {
                     Some(k) => self.atomic(&k.to_string(), label.clone()),
                     None => self.src(label.clone()),

@@ -12,6 +12,9 @@ export declare const THEME: {
   TABLE_STRIPE: 16; HEADING_SCALE_1: 101; HEADING_GAP_1: 111; LIST_INDENT: 120
 }
 export declare const FAMILY: { BODY: 1; MONO: 2 }
+export declare const DIALECT: { OBSIDIAN: 0; JOPLIN: 1 }
+/** Language under which attachments come as custom blocks. */
+export declare const ATTACHMENT: ' attachment'
 export declare const LINK: { URL: 1; WIKI: 2 }
 export declare const TABLE: {
   ROW_ABOVE: 1; ROW_BELOW: 2; COL_LEFT: 3; COL_RIGHT: 4; DELETE_ROW: 5; DELETE_COL: 6
@@ -28,8 +31,8 @@ export interface Range { start: number; length: number }
 export declare class MdCore {
   /** Font manager, made by fontsOf / createMarkdownView. */
   fonts?: MdFonts
-  /** Markdown → HTML (formulas keep their TeX source). */
-  toHtml(markdown: string): string
+  /** Markdown → HTML (formulas keep their TeX source); dialect: DIALECT.* (default Obsidian). */
+  toHtml(markdown: string, dialect?: number): string
   /** Clipboard HTML (web page, Word, Google Docs) → Markdown; null for code editors' HTML. */
   htmlToMarkdown(html: string): string | null
   /** null when the formula is fine, otherwise the error message. */
@@ -60,7 +63,7 @@ export interface FontsConfig {
    * fonts/), false for none, or { url, roles, cjkFull }. Each role is loaded only when host / local
    * fonts do not cover it. cjkFull: the whole Chinese font (~17 MB) instead of common characters.
    */
-  bundled?: false | string | URL | { url?: string | URL; roles?: Array<'latin' | 'cjk' | 'mono'>; cjkFull?: boolean }
+  bundled?: false | string | URL | { url?: string | URL; roles?: Array<'latin' | 'cjk' | 'mono' | 'symbols'>; cjkFull?: boolean }
 }
 
 export declare class MdFonts {
@@ -73,8 +76,8 @@ export declare class MdFonts {
   readonly monoFamily: string
   families: {
     host: { body: string[]; mono: string[] }
-    local: { latin: string[]; cjk: string[]; mono: string[] }
-    bundled: { latin: string[]; cjk: string[]; mono: string[] }
+    local: { latin: string[]; cjk: string[]; mono: string[]; symbols: string[] }
+    bundled: { latin: string[]; cjk: string[]; mono: string[]; symbols: string[] }
   }
   configure(config?: FontsConfig): Promise<void>
   addUrl(url: string | URL): Promise<string[]>
@@ -82,7 +85,7 @@ export declare class MdFonts {
   localPermission(): Promise<'unsupported' | 'prompt' | 'granted' | 'denied'>
   /** Reads installed fonts; with prompt the browser asks (call from a click handler). */
   useLocalFonts(opts?: { prompt?: boolean }): Promise<string[]>
-  useBundledFonts(base?: string | URL, roles?: Array<'latin' | 'cjk' | 'mono'>, cjkFull?: boolean): Promise<void>
+  useBundledFonts(base?: string | URL, roles?: Array<'latin' | 'cjk' | 'mono' | 'symbols'>, cjkFull?: boolean): Promise<void>
   onChange(listener: () => void): () => void
 }
 export declare function fontsOf(core: MdCore): MdFonts
@@ -97,10 +100,18 @@ export interface CustomBlockContext {
   replaceSource(text: string): void
   /** Puts the caret in the block's source. */
   editSource(): void
+  /** Changes the block's height (after drawing asynchronously, e.g. mermaid). */
+  setHeight(height: number): void
+}
+export interface AttachmentProvider {
+  /** Height in CSS pixels at this width (or a Promise of it). */
+  height(width: number): number | Promise<number>
+  /** The element (player, PDF viewer) placed below the link / in place of <video> / <audio>. */
+  render?(width: number, ctx: CustomBlockContext): HTMLElement | null
 }
 export interface CustomBlockProvider {
-  /** Height in CSS pixels for the block at this width. */
-  height(source: string, width: number): number
+  /** Height in CSS pixels for the block at this width (or a Promise of it). */
+  height(source: string, width: number): number | Promise<number>
   /** An element placed over the block (absolutely positioned, scrolls with the text). */
   render?(source: string, width: number, ctx: CustomBlockContext): HTMLElement | null
 }
@@ -119,6 +130,14 @@ export interface MarkdownViewOptions {
   drawsBackground?: boolean
   /** Margins in CSS pixels (negative = automatic), widest text column (0 = no limit). */
   page?: { top?: number; left?: number; bottom?: number; right?: number; maxWidth?: number }
+  /**
+   * Which Markdown: 'obsidian' (default: #tags, %%comments%%, [[links]], callouts, table merges,
+   * ![a|300] sizes) or 'joplin' (markdown-it with Joplin's defaults: none of those, task boxes only
+   * in bullet lists, bare domains are links). Fixed for the view's life.
+   */
+  dialect?: 'obsidian' | 'joplin'
+  /** Title of the properties panel (default: 属性 / Properties by the browser's language). */
+  propertiesLabel?: string
 }
 
 /** Loads the engine and fonts the first time, then makes a view filling `container`. */
@@ -185,6 +204,12 @@ export declare class MarkdownView {
   resolveWiki: ((target: string) => MaybePromise<WikiInfo | null>) | null
   /** Set before setText: the Markdown of a ![[note]] on its own line, null = no such note. */
   resolveEmbed: ((target: string) => MaybePromise<string | null>) | null
+  /**
+   * Attachments (as Joplin shows them): a link alone on its line and <video> / <audio> are offered
+   * here — text is the link text, or 'video' / 'audio'. Return null for an ordinary link, or a
+   * provider whose element shows below the link. Set before setText.
+   */
+  resolveAttachment: ((target: string, text: string) => MaybePromise<AttachmentProvider | null>) | null
   /** A pasted / dropped picture: store it, return the path written into ![](path). */
   onPasteImage: ((file: File) => MaybePromise<string | null>) | null
   /** Keys go here first; return true when the host handled the key. */
@@ -226,7 +251,11 @@ export declare class MdEngine {
   yOf(pos: number): number
   linkAt(x: number, y: number): { kind: number; target: string; start: number; length: number } | null
   tagAt(x: number, y: number): string | null
-  findHeading(text: string): number | null
+  /** Source position of the heading a #fragment points to (heading text, GitHub / Joplin anchor, percent-encoded or not). */
+  findHeading(fragment: string): number | null
+  setDialect(dialect: number): void
+  setAttachments(on: boolean): void
+  setPropertiesLabel(label: string): void
   setFolds(positions: number[]): void
   foldAll(fold: boolean): void
   foldAtCaret(fold: boolean): boolean

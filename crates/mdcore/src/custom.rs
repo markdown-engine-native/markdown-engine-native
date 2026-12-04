@@ -15,7 +15,61 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use crate::parse::R;
+use crate::parse::{Inline, InlineKind, Inlines, R};
+
+/// The language under which attachments (a link alone on its line, `<video>` / `<audio>`) are
+/// handed to the host as custom blocks; no fence can name it (an info string has no leading blank).
+/// Their source is the target, a newline, then the link text (or `video` / `audio`).
+pub const ATTACHMENT: &str = " attachment";
+
+/// The link a paragraph consists of (blanks around it allowed): (target as written, link text).
+pub(crate) fn lone_link<'a>(src: &'a str, doc: &crate::parse::Doc, inl: &Inlines) -> Option<(&'a str, &'a str)> {
+    let mut found: Option<&Inline> = None;
+    for n in &inl.nodes {
+        match &n.kind {
+            InlineKind::Text if src[n.range.clone()].trim().is_empty() => {}
+            InlineKind::Link { .. } | InlineKind::AutoLink { .. } if found.is_none() => found = Some(n),
+            _ => return None,
+        }
+    }
+    let n = found?;
+    match &n.kind {
+        InlineKind::Link { text, .. } => {
+            let dest = crate::links::link_dest(src, doc, &n.range, text)?;
+            Some((&src[dest], &src[text.clone()]))
+        }
+        InlineKind::AutoLink { url } => Some((&src[url.clone()], &src[url.clone()])),
+        _ => None,
+    }
+}
+
+/// An HTML block that is one `<video>` or `<audio>` element: (its address — `src`, or the first
+/// `<source src>` — and the tag name).
+pub(crate) fn media_element(html: &str) -> Option<(String, &'static str)> {
+    let t = html.trim();
+    let open = crate::html_in::scan_tag(t, 0)?;
+    let name = t[open.name.clone()].to_ascii_lowercase();
+    let kind = match name.as_str() {
+        "video" => "video",
+        "audio" => "audio",
+        _ => return None,
+    };
+    if let Some(v) = open.attr(t, "src") {
+        return Some((t[v].to_string(), kind));
+    }
+    let mut at = open.end;
+    while let Some(off) = t[at..].find('<') {
+        let p = at + off;
+        match crate::html_in::scan_tag(t, p) {
+            Some(tag) if t[tag.name.clone()].eq_ignore_ascii_case("source") => {
+                return tag.attr(t, "src").map(|v| (t[v].to_string(), kind));
+            }
+            Some(tag) => at = tag.end,
+            None => at = p + 1,
+        }
+    }
+    None
+}
 
 pub struct CustomEntry {
     pub lang: String,

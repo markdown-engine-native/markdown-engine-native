@@ -24,6 +24,7 @@ const CASES = opt('--cases', 'tests/editing')
 const ONLY = opt('--only', null)
 const SHOTS = opt('--shots', join(ROOT, 'target/web-test'))
 const SUITES = (opt('--suites', 'units,api,cases,shots')).split(',')
+const SHOT_FILE = opt('--file', '/samples/demo.md')
 const CHROME = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 
 // ---- static server (127.0.0.1 only) ----
@@ -346,7 +347,7 @@ if (SUITES.includes('cases')) {
 // ---- screenshots ----
 
 async function shot(file, opts) {
-  const info = await evaluate(`T.show('/samples/demo.md', ${JSON.stringify(opts)})`)
+  const info = await evaluate(`T.show(${JSON.stringify(SHOT_FILE)}, ${JSON.stringify(opts)})`)
   const { data } = await S('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: opts.width, height: opts.height, scale: 1 } })
   await writeFile(join(SHOTS, file), Buffer.from(data, 'base64'))
   return info

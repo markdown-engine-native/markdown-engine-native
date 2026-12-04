@@ -716,3 +716,12 @@ macOS 有、安卓没有的三样补上了。
 **测试**：单元测试 119（新加字体族 / 注册 / 字形轮廓一个）、编辑场景 186、macOS 真实按键 186、Swift 包接口全部通过；随机文本和真实文档不出错；安卓库编译通过（安卓的 Kotlin 部分没改，设备上的测试没跑）。网页（`scripts/test-web.sh`，本机 Chrome 无界面）：浏览器单元检查、宿主接口检查（复制剪切粘贴、链接点击、只读、`[[…]]`、嵌入、图片、自定义块、查找替换）全部通过，同一批编辑场景用真实按键 / 输入法事件跑 186 个全部通过；样张截图和 macOS 版一致，绘制一屏约 0.3 ms。Firefox、Safari 没有自动测试。
 
 **v0.33.1（网页字体支持 WOFF2）**：用户要求。宿主配置的 WOFF2 网页字体交给核心，用 [wuff](https://github.com/nicoburns/wuff)（纯 Rust，从 Google 的 woff2 移植，MIT；只开 Brotli 解码，多一个 brotli-decompressor）解开再注册；这个依赖只在网页版（wasm32）里，macOS / 安卓的包不变，它们的 `md_fonts_register` 不收 WOFF2。WOFF 1 仍由浏览器解压。随包字体（`scripts/fetch-web-fonts.sh`）已下载验证：Inter、JetBrains Mono、Noto Sans SC 常用字版（4.0 MB）。测试：浏览器单元检查新加 WOFF2（`tests/fonts/inter-latin-400.woff2`，Fontsource 的 Inter 拉丁子集，OFL）注册、排版、取轮廓，坏的 WOFF2 不注册；`run.mjs --fonts bundled` 只用随包字体出截图。全部测试（单元 119、编辑场景 186、macOS 真实按键 186、Swift 包接口、网页 186）通过，安卓库编译通过。
+
+**v0.34.0（Joplin 模式；Tab；CommonMark 细节；附件）**：按 jasper 对 343 篇真实 Joplin 笔记的核对结果（和 markdown-it 逐篇对比、截图）补的。
+- **Tab**（各平台）：代码块和正文里的 Tab 原来画成缺字方框、只占一个字宽（macOS 上也是）；现在按每 4 列一个制表位显示成空白（汉字算两列），光标一步跨过，原文不变。
+- **网页的缺字**：浏览器没有系统的缺字替换，`<details>` 的 ▸ 这类符号画成方框；字体族列表最后都接一个符号字体（本机 Apple Symbols / Segoe UI Symbol，或随包新加的 Noto Sans Symbols 2）。
+- **Joplin 模式**（`md_set_dialect` / 网页 `dialect: 'joplin'`，`md_to_html_dialect`）：不解析 `#标签`、`%%注释%%`（原来会让文字消失）、`[[双链]]` / `![[嵌入]]`、提示框、表格 `<` / `^` 合并、`![a|300]` 尺寸；任务方框只认无序列表；按 linkify 规则识别裸域名和引号后的网址。
+- **CommonMark 细节**（两种模式都改，照 markdown-it 的实际输出）：引用块懒续行；HTML 实体（`&nbsp;` `&lt;` `&#x4e2d;`，光标在上面时露出原文）；段首全角空格保留；顶层段落后的空列表项不打断段落（列表项里不受影响，回车、Tab 留下的空项照旧是列表项）；`- [x] 1. 文字` 是方框加文字；`33.  __` 下面缩进 4 列的 `1.` 是上一段的续行、不是新项（原来当成同级项，后面的列表都乱了）。网址里百分号编码的 UTF-8 显示成文字。
+- **页内锚点**：`find_heading` 也认 Joplin 的锚点（uslug：连续的 `-` 合一、重复标题 `-1` `-2`）和百分号编码的锚点；网页视图点 `[x](#标题)` 直接滚过去。
+- **附件**（`md_set_attachments` / 网页 `resolveAttachment`）：单独一行的链接、`<video>` / `<audio>` 作为语言 `" attachment"` 的自定义块交给宿主，宿主给高度就在链接下面（`<video>` / `<audio>` 的位置）放播放器、PDF 查看器。网页的自定义块加 `ctx.setHeight`（mermaid 这类异步画完再改高度），`height` 可以返回 Promise；`setText` 时立即给出的回答当场排版（原来要等下一次排版）。属性面板标题按浏览器语言（`propertiesLabel`）。
+**测试**：单元测试 124（新加 Tab、Joplin 模式、CommonMark 细节、附件、宽表格横向滚动）、编辑场景 186、macOS 真实按键 186、Swift 包接口、网页（接口检查新加 Joplin 模式、附件、异步高度、锚点跳转）全部通过；安卓库编译通过。Swift 包的宽表格横扫检查中途连续失败过几次，用 v0.33.1 对照和逐步打印确认是窗口、鼠标在屏幕上的状态造成的偶发，和改动无关，之后稳定通过。暂不做：`[toc]`、HTML 表格格子里的 `<ul>`、脚注集中到文末，以及 Joplin 默认关的 `++插入++`、`~下标~`、`^上标^`、emoji 短代码、定义列表、缩写、多行表格、abc（等用户决定）。

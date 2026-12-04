@@ -27,6 +27,12 @@ export const THEME = {
 
 export const FAMILY = { BODY: 1, MONO: 2 }
 
+/** Which Markdown the engine reads (MD_DIALECT_*). */
+export const DIALECT = { OBSIDIAN: 0, JOPLIN: 1 }
+
+/** Language under which attachments come as custom blocks (a link alone on its line, <video> / <audio>). */
+export const ATTACHMENT = ' attachment'
+
 /** Table operations (MD_TABLE_*) for MdEngine.tableOp. */
 export const TABLE = {
   ROW_ABOVE: 1, ROW_BELOW: 2, COL_LEFT: 3, COL_RIGHT: 4, DELETE_ROW: 5, DELETE_COL: 6,
@@ -99,10 +105,10 @@ export class MdCore {
     }
   }
 
-  /** Markdown → HTML (formulas keep their TeX source). No engine needed. */
-  toHtml(markdown) {
+  /** Markdown → HTML (formulas keep their TeX source). No engine needed. `dialect`: DIALECT.*. */
+  toHtml(markdown, dialect = DIALECT.OBSIDIAN) {
     return this.withBytes(markdown, (p, n) => {
-      this.x.md_to_html(p, n, this.out, this.out + 4)
+      this.x.md_to_html_dialect(p, n, dialect, this.out, this.out + 4)
       return this.outStr(0)
     })
   }
@@ -215,6 +221,12 @@ export class MdEngine {
   setThemeFamily(key, families) { this.core.withBytes(families ?? '', (p, n) => this.x.md_theme_set_family(this.e, key, p, n)) }
   resetTheme() { this.x.md_theme_reset(this.e) }
   setCjkSpacing(on) { this.x.md_set_cjk_spacing(this.e, on) }
+  /** DIALECT.OBSIDIAN (default) or DIALECT.JOPLIN; parses again — set before setText. */
+  setDialect(dialect) { this.x.md_set_dialect(this.e, dialect) }
+  /** Offer links alone on their line and <video> / <audio> to the host (custom blocks of language ATTACHMENT). */
+  setAttachments(on) { this.x.md_set_attachments(this.e, on) }
+  /** The properties panel's title (default "Properties"). */
+  setPropertiesLabel(label) { this.core.withBytes(label, (p, n) => this.x.md_properties_set_label(this.e, p, n)) }
   setWikiImages(on) { this.x.md_set_wiki_images(this.e, on) }
   setFoldArrows(on) { this.x.md_set_fold_arrows(this.e, on) }
   setAutoPair(on) { this.x.md_set_auto_pair(this.e, on) }

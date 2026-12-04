@@ -170,6 +170,7 @@ const view = await createMarkdownView(document.getElementById('editor'), {
   },
   wasm: '/md/mdcore.wasm',                   // 可选：默认是 src/ 旁边的 ../dist/mdcore.wasm
   dark: false, fontSize: 16, editable: true,
+  dialect: 'joplin',                         // 可选：按 Joplin 的 Markdown 读（默认按 Obsidian），见下
 })
 view.setText(markdown)                       // 不算用户修改
 view.onTextChange = (text) => save(text)     // 用户改了：给出新全文
@@ -177,10 +178,13 @@ view.resolveImage = (url) => url.startsWith(':/') ? resourceUrl(url.slice(2)) : 
 ```
 
 视图铺满容器（容器要有高度），自己滚动。宿主接口和 macOS / 安卓的对应：`text` / `setText`、`selection` / `select`、`replace`（一步撤销，工具栏按钮用）、`insert`、`undo` / `redo`、`setEditable`、`setDark`、`setFontSize`、`setThemeColor`、`setPage`、`scrollToPosition`、
-`onTextChange`、`onSelectionChange`、`onLinkClick`（⌘ / Ctrl 点击，只读时普通点击；返回 true 表示处理了，没处理的网址在新标签页打开）、`onTagClick`、`onImageClick`、`onFoldChange`、`onFind`（⌘/Ctrl+F、G、E）、`keyInterceptor`、
+`onTextChange`、`onSelectionChange`、`onLinkClick`（⌘ / Ctrl 点击，只读时普通点击；返回 true 表示处理了；没处理的：页内锚点 `[x](#标题)` 滚到那个标题（`engine.findHeading`：标题文字、GitHub / Joplin 的锚点名、百分号编码的都认），网址、裸域名在新标签页打开）、`onTagClick`、`onImageClick`、`onFoldChange`、`onFind`（⌘/Ctrl+F、G、E）、`keyInterceptor`、
 `resolveImage`（图片从哪里读：返回网址、`Blob`、`HTMLImageElement`、`ImageBitmap` 或 canvas，可以是 Promise；不设时按 `baseUrl` 解析相对地址）、`resolveWiki`、`resolveEmbed`（在 `setText` 之前设）、`onPasteImage`（粘贴 / 拖入的图片交给宿主存，返回写进 `![](…)` 的路径）、
-`registerCustomBlock(lang, { height, render })`（自定义块：`render` 返回的元素盖在块上、跟着文字滚动，`ctx.replaceSource` 写回源码）、`tableOp`、`find` / `findNext` / `replaceFound` / `endFind`、`reloadWiki` / `reloadEmbeds` / `reloadImages`、`destroy`。更多功能在 `view.engine`（`MdEngine`：目录、折叠、表格状态、中英文间距……）。
-不需要视图的工具函数在 `loadCore()` 返回的对象上：`toHtml`、`htmlToMarkdown`、`mathCheck`。
+`registerCustomBlock(lang, { height, render })`（自定义块：`render` 返回的元素盖在块上、跟着文字滚动，`ctx.replaceSource` 写回源码，`ctx.setHeight` 画完以后改高度——mermaid 这种异步画的先给估计高度；`height` 也可以返回 Promise）、
+`resolveAttachment(target, text)`（附件，Joplin 的显示方式：单独成一行的链接、`<video>` / `<audio>` 交给宿主，返回 `{ height(width), render(width, ctx) }` 时元素放在链接下面——`<video>` / `<audio>` 换成元素——，返回 null 是普通链接；可以返回 Promise；在 `setText` 之前设。C 接口 `md_set_attachments`，作为语言为 `" attachment"` 的自定义块交给宿主）、`tableOp`、`find` / `findNext` / `replaceFound` / `endFind`、`reloadWiki` / `reloadEmbeds` / `reloadImages`、`destroy`。更多功能在 `view.engine`（`MdEngine`：目录、折叠、表格状态、中英文间距……）。
+不需要视图的工具函数在 `loadCore()` 返回的对象上：`toHtml(md, dialect)`、`htmlToMarkdown`、`mathCheck`。属性面板的标题默认按浏览器语言是「属性」或 Properties（`propertiesLabel` 选项可改）。
+
+**Joplin 模式**（`dialect: 'joplin'`，C 接口 `md_set_dialect(e, MD_DIALECT_JOPLIN)`，各平台都能用，要在设正文之前设）：按 markdown-it 加 Joplin 默认插件的读法——不解析 Obsidian 的 `#标签`、`%%注释%%`、`[[双链]]` / `![[嵌入]]`、提示框、表格里的 `<` / `^` 合并、`![a|300]` 尺寸；任务方框只认无序列表；裸域名（`pan.baidu.com`，最后一段是常见顶级域名或任意两个字母，linkify 的规则）和引号后面的网址是链接。下面这些是 CommonMark 本来的规定，两种模式都照做：引用块的懒续行、HTML 实体（`&nbsp;` `&lt;` `&#x4e2d;`，光标在上面时露出原文）、段首全角空格保留、顶层段落后面的空列表项不打断段落、`- [x] 1. 文字` 是方框加文字、标记后面多空格的列表项下面缩进 4 列的标记不算新项（照 markdown-it）。网址里百分号编码的 UTF-8 显示成文字（`%E7%8E%8B` → 王）。代码块和正文里的 Tab 按每 4 列一个制表位显示成空白（各平台都是），光标一步跨过。
 
 用 Vite 时：把这个包当本地依赖（`"markdown-engine-native": "file:<检出目录>/web"`），并在 `optimizeDeps.exclude` 里写上它（预打包会改掉 `import.meta.url`，找不到 wasm）；或者像上面一样显式给 `wasm` 和 `bundled` 的地址，把 `web/dist/mdcore.wasm`、`web/fonts/` 放进 `public/`。
 
@@ -190,7 +194,9 @@ view.resolveImage = (url) => url.startsWith(':/') ? resourceUrl(url.slice(2)) : 
 
 1. **宿主配置的网页字体**：`fonts: [{ url } | { data }]`，支持 TTF、OTF、TTC、WOFF（浏览器自带的解压）和 WOFF2（核心里用 [wuff](https://github.com/nicoburns/wuff) 解开，只在网页版里有；macOS / 安卓的 `md_fonts_register` 不收 WOFF2）。
 2. **本机字体**：Chrome / Edge 的 Local Font Access（`queryLocalFonts`）。`local: 'granted'` 只在用户以前允许过时直接用；第一次要在点击事件里调 `fonts.useLocalFonts({ prompt: true })`，浏览器会问一次。每种用途（英文、中文、等宽）各挑一个已安装的字体族，只读常规、粗体、斜体。
-3. **随包的开源字体**（`scripts/fetch-web-fonts.sh` 下载，SIL OFL 1.1）：Inter、JetBrains Mono、Noto Sans SC（默认是 GB 2312 常用字版，约 4~5 MB；`bundled: { cjkFull: true }` 用完整版约 17 MB）。只加载前两种来源没覆盖的用途。
+3. **随包的开源字体**（`scripts/fetch-web-fonts.sh` 下载，SIL OFL 1.1）：Inter、JetBrains Mono、Noto Sans SC（默认是 GB 2312 常用字版，约 4~5 MB；`bundled: { cjkFull: true }` 用完整版约 17 MB）、Noto Sans Symbols 2（符号）。只加载前两种来源没覆盖的用途。
+
+浏览器里没有系统的缺字替换，所以每个字体族列表最后都接一个符号字体（本机的 Apple Symbols / Segoe UI Symbol，或随包的 Noto Sans Symbols 2），`▸`、`✓`、箭头这类正文字体没有的符号用它画。
 
 正文和代码的字体族列表由 `fonts.bodyFamily` / `monoFamily` 拼好交给引擎（`md_theme_set_family`）；字体变了视图自动重新排版。canvas 不能按字形编号画字，所以每个字形按引擎给的轮廓（`md_glyph_outline`）画成路径，每个字形只取一次轮廓，位置和断行与引擎排的完全一致。
 

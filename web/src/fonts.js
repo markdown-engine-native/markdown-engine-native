@@ -18,6 +18,8 @@ const LOCAL_CANDIDATES = {
   latin: ['SF Pro Text', 'SF Pro', 'Helvetica Neue', 'Segoe UI', 'Inter', 'Roboto', 'Noto Sans', 'Arial'],
   cjk: ['Hiragino Sans GB', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Noto Sans SC', 'WenQuanYi Micro Hei'],
   mono: ['SF Mono', 'Menlo', 'Cascadia Mono', 'Consolas', 'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono'],
+  // Last in every list: symbols the text fonts lack (▸ ✓ →); the browser has no font fallback here.
+  symbols: ['Apple Symbols', 'Segoe UI Symbol', 'Noto Sans Symbols 2', 'DejaVu Sans'],
 }
 
 /** Faces read per local family: regular, bold, italic (a missing bold / italic is made by the engine). */
@@ -100,8 +102,8 @@ export class MdFonts {
     /** Families by role and source: { host, local, bundled } × { body, mono, cjk }. */
     this.families = {
       host: { body: [], mono: [] },
-      local: { latin: [], cjk: [], mono: [] },
-      bundled: { latin: [], cjk: [], mono: [] },
+      local: { latin: [], cjk: [], mono: [], symbols: [] },
+      bundled: { latin: [], cjk: [], mono: [], symbols: [] },
     }
     this.listeners = new Set()
     this._loaded = new Map() // url / key → Promise<string[]>
@@ -122,13 +124,13 @@ export class MdFonts {
   /** CSS-style family list for body text. */
   get bodyFamily() {
     const f = this.families
-    return stack([...f.host.body, ...f.local.latin, ...f.bundled.latin, ...f.local.cjk, ...f.bundled.cjk], GENERIC_BODY)
+    return stack([...f.host.body, ...f.local.latin, ...f.bundled.latin, ...f.local.cjk, ...f.bundled.cjk, ...f.local.symbols, ...f.bundled.symbols], GENERIC_BODY)
   }
 
   /** Family list for code: monospaced first, then Chinese for Chinese in code. */
   get monoFamily() {
     const f = this.families
-    return stack([...f.host.mono, ...f.local.mono, ...f.bundled.mono, ...f.local.cjk, ...f.bundled.cjk], GENERIC_MONO)
+    return stack([...f.host.mono, ...f.local.mono, ...f.bundled.mono, ...f.local.cjk, ...f.bundled.cjk, ...f.local.symbols, ...f.bundled.symbols], GENERIC_MONO)
   }
 
   /** Registers font bytes; returns the family names in them. */
@@ -162,7 +164,7 @@ export class MdFonts {
    *   local:   'granted' (default: use this computer's fonts if the user allowed it before, without
    *            asking), 'never', or 'prompt' (ask now: call from a click handler)
    *   bundled: base URL of the bundled fonts (default: this package's fonts/), false for none, or
-   *            { url, roles, cjkFull } — roles: load only some ('latin', 'cjk', 'mono'; e.g. without
+   *            { url, roles, cjkFull } — roles: load only some ('latin', 'cjk', 'mono', 'symbols'; e.g. without
    *            'cjk' when the host's body font has Chinese); cjkFull: the whole Chinese font (~17 MB)
    *            instead of the common-characters one (~4–5 MB, GB 2312). Each role is loaded only when
    *            the host's and local fonts do not cover it
@@ -222,9 +224,9 @@ export class MdFonts {
       if (!byFamily.has(fd.family)) byFamily.set(fd.family, [])
       byFamily.get(fd.family).push(fd)
     }
-    const used = { latin: [], cjk: [], mono: [] }
+    const used = { latin: [], cjk: [], mono: [], symbols: [] }
     const files = new Map() // postscriptName → FontData (a collection may hold several faces: read once)
-    for (const role of ['latin', 'cjk', 'mono']) {
+    for (const role of ['latin', 'cjk', 'mono', 'symbols']) {
       const family = LOCAL_CANDIDATES[role].find((f) => byFamily.has(f))
       if (!family) continue
       for (const fd of byFamily.get(family)) {
@@ -247,14 +249,14 @@ export class MdFonts {
     }
     this.families.local = used
     this._changed()
-    return [...used.latin, ...used.cjk, ...used.mono]
+    return [...used.latin, ...used.cjk, ...used.mono, ...used.symbols]
   }
 
   /**
    * Loads the fonts bundled with the package (fonts/fonts.json lists them), each role only when the
    * host's and local fonts have none for it.
    */
-  async useBundledFonts(base, roles = ['latin', 'cjk', 'mono'], cjkFull = false) {
+  async useBundledFonts(base, roles = ['latin', 'cjk', 'mono', 'symbols'], cjkFull = false) {
     const root = new URL(base ?? new URL('../fonts/', import.meta.url), typeof location !== 'undefined' ? location.href : undefined)
     const dir = root.href.endsWith('/') ? root : new URL(root.href + '/')
     const r = await fetch(new URL('fonts.json', dir))
@@ -265,8 +267,9 @@ export class MdFonts {
       latin: f.host.body.length > 0 || f.local.latin.length > 0,
       cjk: f.local.cjk.length > 0,
       mono: f.host.mono.length > 0 || f.local.mono.length > 0,
+      symbols: f.local.symbols.length > 0,
     }
-    const used = { latin: [], cjk: [], mono: [] }
+    const used = { latin: [], cjk: [], mono: [], symbols: [] }
     await Promise.all(list.fonts.filter((e) => roles.includes(e.role) && !have[e.role]).map(async (e) => {
       const names = await this.addUrl(new URL(cjkFull && e.full ? e.full : e.file, dir))
       for (const n of names) if (!used[e.role].includes(n)) used[e.role].push(n)

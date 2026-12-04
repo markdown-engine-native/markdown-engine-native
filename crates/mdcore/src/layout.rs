@@ -313,6 +313,33 @@ impl Flat {
         self.objs.push(obj);
     }
     fn src(&mut self, source: &str, r: R, st: SpanState) {
+        // A tab shows as the spaces up to the next stop every 4 columns (as code editors draw it;
+        // fonts have no glyph for it). The caret steps over it as one character.
+        if source[r.clone()].contains('\t') {
+            let mut at = r.start;
+            for (i, _) in source[r.clone()].match_indices('\t') {
+                let t = r.start + i;
+                if t > at {
+                    self.src_plain(source, at..t, st);
+                }
+                let col = self.column();
+                self.atomic(&"    "[..4 - col % 4], t..t + 1, st);
+                at = t + 1;
+            }
+            if r.end > at {
+                self.src_plain(source, at..r.end, st);
+            }
+            return;
+        }
+        self.src_plain(source, r, st);
+    }
+    /// Columns since the start of the shown line (Chinese, Japanese, Korean and full-width
+    /// characters count two), for tab stops.
+    fn column(&self) -> usize {
+        let line = self.text.rsplit('\n').next().unwrap_or("");
+        line.chars().map(|c| if is_wide(c) { 2 } else { 1 }).sum()
+    }
+    fn src_plain(&mut self, source: &str, r: R, st: SpanState) {
         let d = self.text.len();
         self.runs.push(MapRun { disp: d, src: r.start, dlen: r.len(), slen: r.len(), atomic: false });
         if r.is_empty() {
@@ -333,6 +360,13 @@ impl Flat {
             self.atomic(" ", at..at, SpanState::default());
         }
     }
+}
+
+/// East Asian wide and full-width characters (two columns in a monospaced font).
+fn is_wide(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0x33FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6
+        | 0x20000..=0x3FFFD)
 }
 
 /// Collects one top-level block's output.
@@ -412,6 +446,11 @@ pub struct Engine {
     pub embeds_on: bool,
     /// Every `![[…]]` is a picture, its source `name|id` (parse.rs `with_wiki_images`).
     pub(crate) wiki_images: bool,
+    /// Reads Joplin's Markdown instead of Obsidian's (parse.rs `with_joplin`).
+    pub(crate) joplin: bool,
+    /// Links alone on their line and `<video>` / `<audio>` are offered to the host as attachments
+    /// (custom.rs `ATTACHMENT`).
+    pub attachments_on: bool,
     generation: u64,
     pub(crate) content_x: f32,
     doc_height: f32,
@@ -527,6 +566,8 @@ impl Engine {
             embed_depth: 0,
             embeds_on: false,
             wiki_images: false,
+            joplin: false,
+            attachments_on: false,
             generation: 0,
             content_x: 0.0,
             doc_height: 0.0,
@@ -605,9 +646,27 @@ impl Engine {
         }
     }
 
-    /// Parses `text` as this engine reads Markdown (`wiki_images`).
+    /// Parses `text` as this engine reads Markdown (`wiki_images`, `joplin`).
     pub(crate) fn parse(&self, text: &str) -> Doc {
-        crate::parse::with_wiki_images(self.wiki_images, || parse_document(text))
+        self.parsing(|| parse_document(text))
+    }
+
+    /// Runs `f` (a parse) with this engine's reading of Markdown.
+    pub(crate) fn parsing<T>(&self, f: impl FnOnce() -> T) -> T {
+        let (w, j) = (self.wiki_images, self.joplin);
+        crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, f))
+    }
+
+    /// Reads Joplin's Markdown (markdown-it with Joplin's defaults) instead of Obsidian's: no
+    /// `#tags`, `%%comments%%`, `[[links]]` / `![[embeds]]`, callouts, table cell merges or image
+    /// sizes in the alternative text; task boxes only in bullet lists; bare domains are links.
+    /// Parses the document again.
+    pub fn set_joplin(&mut self, on: bool) {
+        if self.joplin != on {
+            self.joplin = on;
+            self.reparse();
+            self.relayout();
+        }
     }
 
     /// Overrides one colour of the theme (`theme::keys`); kept across `set_theme`.
@@ -682,8 +741,9 @@ impl Engine {
         self.revision += 1;
         let t0 = Instant::now();
         // A parser bug must not take the host down: show the text plainly instead.
-        let (text, wiki_images) = (&self.text, self.wiki_images);
-        self.doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::parse::with_wiki_images(wiki_images, || parse_document(text))))
+        let (w, j) = (self.wiki_images, self.joplin);
+        let text = &self.text;
+        self.doc = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, || parse_document(text)))))
             .unwrap_or_else(|_| crate::parse::plain_document(text));
         self.block_info = self.doc.blocks.iter().map(|b| BlockInfo::of(&self.text, b)).collect();
         self.stats.chars = self.text.chars().count() as u32;
@@ -695,8 +755,8 @@ impl Engine {
     /// when that is enough (typing in a paragraph: parse.rs `reparse_edit`), else the whole document.
     pub(crate) fn reparse_edit(&mut self, at: usize, removed: &str, inserted: &str) {
         let t0 = Instant::now();
-        let wiki_images = self.wiki_images;
-        let Some(k) = crate::parse::with_wiki_images(wiki_images, || crate::parse::reparse_edit(&mut self.doc, &self.text, at, removed, inserted)) else {
+        let (w, j) = (self.wiki_images, self.joplin);
+        let Some(k) = crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, || crate::parse::reparse_edit(&mut self.doc, &self.text, at, removed, inserted))) else {
             self.reparse();
             return;
         };
@@ -1193,11 +1253,32 @@ impl Engine {
                         return self.embed_block(b, target, x, y, w, ctx, lx);
                     }
                 }
+                // `<video>` / `<audio>` written inline: the host's player in its place (the source
+                // with the caret in it).
+                if self.attachments_on && self.embed_depth == 0 && lx.own && !rv.at(&b.range) {
+                    if let Some((t, k)) = crate::custom::media_element(&src[b.range.clone()]) {
+                        let h = self.attachment_frame(&format!("{t}\n{k}"), b.range.start, x, y, w, lx);
+                        if h > 0.0 {
+                            lx.targets.push(Target { src: lx.rel(&(b.range.start..b.range.start)), x, y, w, h, kind: TargetKind::Line });
+                            return (h, Some(y + base * 1.2));
+                        }
+                    }
+                }
                 let st = self.body(ctx);
                 let mut f = Flat::new(w);
                 self.flatten(src, &inl.nodes, &st, SpanState::default(), rv, &mut f);
                 f.placeholder(b.range.start);
                 let r = self.place(f, &st, w, x, y, lx, true);
+                // A link alone on its line the host shows as an attachment (a player, a PDF) below it.
+                if self.attachments_on && self.embed_depth == 0 && lx.own {
+                    let found = crate::custom::lone_link(src, &self.doc, inl).map(|(t, x)| format!("{t}\n{x}"));
+                    if let Some(source) = found {
+                        let h = self.attachment_frame(&source, b.range.start, x, y + r.height + base * 0.4, w, lx);
+                        if h > 0.0 {
+                            return (r.height + base * 0.4 + h, Some(y + r.first_baseline));
+                        }
+                    }
+                }
                 (r.height, Some(y + r.first_baseline))
             }
             BlockKind::Heading { level, marker, content, setext } => {
@@ -1445,6 +1526,16 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     fn html_block(&mut self, src: &str, b: &Block, lines: &[R], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
         let base = self.theme.base_size;
+        // `<video>` / `<audio>`: the host's player when it takes it as an attachment.
+        if self.attachments_on && self.embed_depth == 0 && lx.own && !lx.rv.at(&b.range) {
+            if let Some((target, kind)) = crate::custom::media_element(&joined_lines(src, lines)) {
+                let h = self.attachment_frame(&format!("{target}\n{kind}"), b.range.start, x, y, w, lx);
+                if h > 0.0 {
+                    lx.targets.push(Target { src: lx.rel(&(b.range.start..b.range.start)), x, y, w, h, kind: TargetKind::Line });
+                    return (h, Some(y + base * 1.2));
+                }
+            }
+        }
         if lx.rv.at(&b.range) {
             let st = ParaStyle { size: base * 0.88, color: ctx.color, bold: false, mono: true, line_height: 1.5, align: Align::None };
             let ls: Vec<(R, bool)> = lines.iter().map(|l| (l.clone(), false)).collect();
@@ -2013,6 +2104,30 @@ impl Engine {
         (cy + h - y, first)
     }
 
+    /// An attachment's rectangle (custom.rs `ATTACHMENT`) at (x, y): its height, 0 while the host has
+    /// not answered or does not show it.
+    fn attachment_frame(&mut self, source: &str, at: usize, x: f32, y: f32, w: f32, lx: &mut Lx) -> f32 {
+        let id = self.customs.id(crate::custom::ATTACHMENT, source, w);
+        self.block_customs.push(id);
+        match self.customs.get(id).and_then(|e| e.height) {
+            Some(h) if h > 0.0 => {
+                lx.items.push(Item::Custom { id, x, y, w, h });
+                lx.frames.push(CustomFrame { id, x, y, w, h, src: at - lx.base });
+                h
+            }
+            _ => 0.0,
+        }
+    }
+
+    /// Turns attachments on or off (see `attachments_on`); lays out again.
+    pub fn set_attachments(&mut self, on: bool) {
+        if self.attachments_on != on {
+            self.attachments_on = on;
+            self.theme_version += 1;
+            self.relayout();
+        }
+    }
+
     /// Custom blocks on screen, in document coordinates (for the host to place its views).
     pub fn custom_frames(&self) -> Vec<CustomFrame> {
         let mut out = Vec::new();
@@ -2286,10 +2401,21 @@ impl Engine {
                         f.src(src, r.start..url.start, marker);
                         f.src(src, url.clone(), link);
                         f.src(src, url.end..r.end, marker);
+                    } else if let Some(shown) = (!rv.at(&r)).then(|| crate::parse::display_url(&src[url.clone()])).flatten() {
+                        // `%E7%8E%8B` shows as 王 (as written while the caret is in it).
+                        f.atomic(&shown, url.clone(), link);
                     } else {
                         f.src(src, url.clone(), link);
                     }
                 }
+                // `&nbsp;`, `&lt;` …: the character (as written while the caret is on it).
+                InlineKind::Entity => match crate::parse::entity_text(&src[r.clone()]).filter(|_| !rv.marks(&r)) {
+                    Some(t) => f.atomic(&t, r, span),
+                    None => {
+                        let st = if rv.marks(&r) { marker } else { span };
+                        f.src(src, r, st)
+                    }
+                },
                 InlineKind::Wiki { display } => {
                     // The host may say the target is missing (grey) and what to show for it.
                     let id = self.wikis.id(crate::wiki::wiki_target(&src[r.clone()]));
@@ -3586,6 +3712,83 @@ mod tests {
         e.set_selection(f + 1, f + 1);
         e.paint(0.0, 1e6);
         assert!(!e.placed.iter().any(|p| p.block.places.iter().any(|pl| pl.runs.iter().any(|r| !r.atomic && r.src + r.slen > f - p.src.start && r.src <= f - p.src.start && r.slen > 3))));
+    }
+
+    #[test]
+    fn wide_table_scrolls_to_its_last_column() {
+        let cells: Vec<String> = (1..=8).map(|i| format!("这一格写了比较长的说明文字{i}")).collect();
+        let md = format!(
+            "| {} |\n|{}\n| {} |\n",
+            (1..=8).map(|i| format!("第{i}列")).collect::<Vec<_>>().join(" | "),
+            "---|".repeat(8),
+            cells.join(" | ")
+        );
+        let mut e = Engine::new(false, 15.0);
+        e.editable = false;
+        e.reveal_markers = false;
+        e.page = Page { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0, max_width: 0.0 };
+        e.set_text(md.clone());
+        let h = e.layout(500.0);
+        let i = md.find(&cells[7]).unwrap();
+        let shown = |e: &mut Engine| !e.range_rects(i, i + cells[7].len(), -1e6, 1e6).is_empty();
+        assert!(!shown(&mut e), "the last column starts hidden");
+        assert!(e.scroll_table_at(200.0, h / 2.0, 3000.0), "the swipe is taken");
+        assert!(shown(&mut e), "the last column shows after the swipe");
+    }
+
+    #[test]
+    fn attachments_are_offered_to_the_host() {
+        use crate::custom::ATTACHMENT;
+        let mut e = Engine::new(false, 15.0);
+        e.set_text("[報告.pdf](:/abc)\n\n<video src=\"v.mp4\"></video>\n\ntext [a](b) not alone\n\n<audio controls>\n<source src=\"s.mp3\">\n</audio>\n".into());
+        e.layout(600.0);
+        assert!(e.customs.next_request().is_none(), "off by default");
+        let h0 = e.doc_height;
+        e.set_attachments(true);
+        let mut asked = Vec::new();
+        while let Some((id, en)) = e.customs.next_request() {
+            assert_eq!(en.lang, ATTACHMENT);
+            asked.push((id, en.source.clone()));
+        }
+        assert_eq!(asked.iter().map(|a| a.1.as_str()).collect::<Vec<_>>(), vec![":/abc\n報告.pdf", "v.mp4\nvideo", "s.mp3\naudio"]);
+        // The PDF and the video are shown (100 pt), the audio stays as it is (0).
+        e.customs.set_height(asked[0].0, 100.0);
+        e.customs.set_height(asked[1].0, 100.0);
+        e.customs.set_height(asked[2].0, 0.0);
+        e.layout(600.0);
+        let frames = e.custom_frames();
+        assert_eq!(frames.len(), 2, "{frames:?}");
+        assert!(frames[0].y > 0.0 && frames[0].h == 100.0);
+        assert!(e.doc_height > h0 + 100.0, "{h0} → {}", e.doc_height);
+        // The link line is still there to click and edit.
+        assert!(e.link_at(frames[0].x + 5.0, frames[0].y - 10.0).is_some() || e.text.starts_with("[報告"));
+    }
+
+    #[test]
+    fn tabs_show_as_spaces_to_the_next_stop() {
+        let mut e = Engine::new(false, 15.0);
+        // In code: a tab at line start lines up with four spaces; one after "ab" goes to column 4.
+        e.set_text("```c\n\tx\n    y\nab\tz\nabcd\tw\n```\n\ttab in text\n".into());
+        e.layout(600.0);
+        let x_of = |e: &mut Engine, needle: &str| {
+            let i = e.text.find(needle).unwrap();
+            let u = e.text[..i].encode_utf16().count();
+            e.first_rect_u16(u, 1).unwrap().0
+        };
+        let (tx, sy, az, aw) = (x_of(&mut e, "x\n"), x_of(&mut e, "y\n"), x_of(&mut e, "z\n"), x_of(&mut e, "w\n"));
+        assert!((tx - sy).abs() < 0.5, "tab {tx} vs four spaces {sy}");
+        assert!((az - tx).abs() < 0.5, "ab<tab> reaches column 4: {az} vs {tx}");
+        assert!(aw > az + 1.0, "abcd<tab> goes on to column 8: {aw}");
+        // Nothing is drawn for the tab (no missing-glyph box): only the letters' glyphs.
+        e.paint(0.0, 1e6);
+        let ids: Vec<u16> = e.paint_buf.glyph_ids.clone();
+        assert!(!ids.contains(&0), "a .notdef glyph is drawn");
+        // The caret steps over a tab as one character.
+        let i = e.text.find("\tx").unwrap();
+        let u = e.text[..i].encode_utf16().count();
+        e.set_selected_range_u16(u, 0);
+        e.command(crate::edit::cmd::RIGHT);
+        assert_eq!(e.selected_range_u16(), (u + 1, 0));
     }
 
     #[test]

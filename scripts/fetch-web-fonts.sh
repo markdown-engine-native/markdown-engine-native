@@ -2,6 +2,7 @@
 # 下载网页端随包的开源字体到 web/fonts/（都是 SIL OFL 1.1，可以随 App 分发），并写 web/fonts/fonts.json。
 # 只在第一次、或字体版本变了时运行一次（要联网）；之后网页端直接用这些文件。
 #   英文：Inter（可变字重，含斜体）  等宽：JetBrains Mono  中文：Noto Sans SC（思源黑体）
+#   符号：Noto Sans Symbols 2（几何图形、箭头、勾号这类前几种字体没有的符号，缺字时用它）
 # 中文字体完整版约 17 MB，另外用 fonttools（uvx 临时运行，不装进系统）裁出常用字版（GB 2312 的 6763 个汉字 +
 # 标点符号，约 4~5 MB），默认加载常用字版；宿主可以选完整版（bundled: { cjkFull: true }）。
 # 文件取自 google/fonts 仓库的固定提交，下载后核对 SHA-256。兼容 macOS 自带的 bash 3.2。
@@ -34,7 +35,8 @@ fetch 'inter/Inter%5Bopsz,wght%5D.ttf' Inter.ttf 29160a80ff49ddcab2c97711247e08b
 fetch 'inter/Inter-Italic%5Bopsz,wght%5D.ttf' Inter-Italic.ttf acd98e64795781b2058f07b18475e0ecee2a0fe2b42a49e2f9e37d0d6bf66ce6
 fetch 'jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf' JetBrainsMono.ttf 48715a42ec242c21e9f02692891e147d022299a52e48d5e413e1a942193ffeda
 fetch 'notosanssc/NotoSansSC%5Bwght%5D.ttf' NotoSansSC.ttf a3041811a78c361b1de50f953c805e0244951c21c5bd412f7232ef0d899af0da
-for f in inter jetbrainsmono notosanssc; do
+fetch 'notosanssymbols2/NotoSansSymbols2-Regular.ttf' NotoSansSymbols2.ttf 7d5fb73b7ca67a6798101741f5d280a3d016a56a197afcd4199dbb57b4b82a21
+for f in inter jetbrainsmono notosanssc notosanssymbols2; do
   [ -f "$OUT/OFL-$f.txt" ] || curl -fsSL --retry 3 -o "$OUT/OFL-$f.txt" "$BASE/$f/OFL.txt"
 done
 
@@ -67,7 +69,8 @@ cat > "$OUT/fonts.json" <<'JSON'
     { "file": "Inter.ttf", "role": "latin" },
     { "file": "Inter-Italic.ttf", "role": "latin" },
     { "file": "JetBrainsMono.ttf", "role": "mono" },
-    { "file": "NotoSansSC-common.ttf", "role": "cjk", "full": "NotoSansSC.ttf" }
+    { "file": "NotoSansSC-common.ttf", "role": "cjk", "full": "NotoSansSC.ttf" },
+    { "file": "NotoSansSymbols2.ttf", "role": "symbols" }
   ]
 }
 JSON

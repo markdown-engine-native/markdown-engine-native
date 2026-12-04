@@ -26,6 +26,7 @@ pub fn plain_text(src: &str, nodes: &[Inline], out: &mut String) {
             InlineKind::AutoLink { url } => out.push_str(&src[url.clone()]),
             InlineKind::FootnoteRef { .. } | InlineKind::Comment => {}
             InlineKind::Tag => out.push_str(&src[n.range.clone()]),
+            InlineKind::Entity => out.push_str(&crate::parse::entity_text(&src[n.range.clone()]).unwrap_or_else(|| src[n.range.clone()].to_string())),
             InlineKind::Html { tag: HtmlTag::Br, .. } => out.push(' '),
             InlineKind::Html { children, .. } => plain_text(src, children, out),
         }
@@ -69,14 +70,28 @@ impl Engine {
     }
 
     /// The heading a `#fragment` (Obsidian: heading text; GitHub: its anchor) points to.
+    ///
+    /// Also Joplin's anchors (markdown-it-anchor with uslug: runs of `-` as one, a repeated heading
+    /// `-1`, `-2` …) and percent-encoded fragments (`#%E7%AC%AC…`, from web clippings).
     pub fn find_heading(&self, fragment: &str) -> Option<Heading> {
-        let f = fragment.trim_start_matches('#').trim();
+        let raw = fragment.trim_start_matches('#').trim();
+        let decoded = crate::parse::display_url(raw);
+        let f = decoded.as_deref().unwrap_or(raw);
         let h = self.outline();
-        h.iter()
+        let loose = |s: &str| slug(s).split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+        let found = h
+            .iter()
             .find(|h| h.text == f)
             .or_else(|| h.iter().find(|h| h.text.eq_ignore_ascii_case(f)))
             .or_else(|| h.iter().find(|h| slug(&h.text) == slug(f)))
-            .cloned()
+            .or_else(|| h.iter().find(|h| loose(&h.text) == loose(f)));
+        if found.is_some() {
+            return found.cloned();
+        }
+        // `name-2`: the third heading whose anchor is `name`.
+        let (base, n) = f.rsplit_once('-')?;
+        let n: usize = n.parse().ok()?;
+        h.iter().filter(|h| loose(&h.text) == loose(base)).nth(n).cloned()
     }
 
     /// Top of source offset `p` in document coordinates: its line when it is laid out as text,

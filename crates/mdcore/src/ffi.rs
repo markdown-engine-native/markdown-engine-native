@@ -1793,6 +1793,38 @@ thread_local! {
     static OUTLINE: std::cell::RefCell<(Vec<crate::paint::PathOp>, Vec<MdPathOp>)> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
+/// Which Markdown the engine reads: `MD_DIALECT_OBSIDIAN` (0, the default) or `MD_DIALECT_JOPLIN`
+/// (1: markdown-it with Joplin's defaults). Parses the document again; set it before md_set_text.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_dialect(e: *mut Engine, dialect: u32) {
+    guard(move || unsafe { &mut *e }.set_joplin(dialect == 1))
+}
+
+/// Attachments (off by default): a link alone on its line, and a `<video>` / `<audio>` block, are
+/// handed to the host as custom blocks of language `" attachment"` (leading blank), source "target\n
+/// link text" (or "address\nvideo" / "\naudio"). The host answers with md_custom_set_height as for
+/// custom blocks: a height shows its element (a player, a PDF viewer) below the link — in place of
+/// the `<video>` / `<audio>` element —, 0 leaves an ordinary link. Lays out again.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_attachments(e: *mut Engine, on: bool) {
+    guard(move || unsafe { &mut *e }.set_attachments(on))
+}
+
+/// md_to_html in a dialect (`MD_DIALECT_*`).
+///
+/// # Safety
+/// As md_to_html.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_to_html_dialect(utf8: *const u8, len: usize, dialect: u32, out: *mut *const u8, out_len: *mut usize) {
+    crate::parse::with_joplin(dialect == 1, || unsafe { md_to_html(utf8, len, out, out_len) })
+}
+
 /// Registers a font file (TrueType / OpenType / collection; WOFF2 too in the browser build) for
 /// every engine of the process. The
 /// family names it holds, one per line, go to `names` (valid until the next call on this thread);

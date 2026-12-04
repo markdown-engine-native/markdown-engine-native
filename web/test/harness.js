@@ -351,7 +351,8 @@ const T = {
 
     // Find.
     v.resolveEmbed = () => null
-    v.setText('Top\\n\\n![[Inner]]\\n\\n![pic](red.svg)\\n\\n```anim\\nframes\\n```\\n\\nEnd\\n')
+    v.reloadEmbeds()
+    v.setText('Top\n\n![[Inner]]\n\n![pic](red.svg)\n\n```anim\nframes\n```\n\nEnd\n')
     await new Promise((r) => setTimeout(r, 50))
     ok(e.docHeight < withEmbed - 40, `embedded note not shown (${withEmbed} vs ${e.docHeight})`)
     v.setText('one two one three one')
@@ -360,6 +361,62 @@ const T = {
     ok(v.findStatus.count === 3, 'find status')
     ok(v.replaceFound('1', true) === 3 && v.text === '1 two 1 three 1', 'replace all: ' + v.text)
     v.endFind()
+
+    // Custom block drawn asynchronously: setHeight lays out again.
+    let setH = null
+    v.registerCustomBlock('mermaid', { height: () => 40, render: (src, w, ctx) => {
+      setH = ctx.setHeight
+      const d = document.createElement('div')
+      d.className = 'mermaid-test'
+      return d
+    } })
+    v.setText('```mermaid\ngraph TD\n```\n\nafter\n')
+    await frame()
+    const hm0 = e.docHeight
+    setH?.(240)
+    await frame()
+    ok(setH && e.docHeight > hm0 + 150 && parseFloat(v.blocks.querySelector('.mermaid-test')?.style.height) === 240, `setHeight: ${hm0} → ${e.docHeight}`)
+
+    // Attachments: a link alone on its line and <video>, answered asynchronously.
+    const offered = []
+    v.resolveAttachment = async (target, text) => {
+      offered.push(target + '|' + text)
+      if (!target.endsWith('.pdf') && text !== 'video') return null
+      return { height: () => 120, render: () => { const d = document.createElement('div'); d.className = 'att-test'; d.dataset.t = target; return d } }
+    }
+    v.setText('[报告](:/r1.pdf)\n\n<video src="v.mp4"></video>\n\n[note](:/n1)\n\ntext [x](:/r2.pdf) inline\n')
+    await new Promise((r) => setTimeout(r, 50))
+    await frame()
+    ok(offered.join() === ':/r1.pdf|报告,v.mp4|video,:/n1|note', 'attachments offered: ' + JSON.stringify(offered))
+    const atts = [...v.blocks.querySelectorAll('.att-test')].map((d) => d.dataset.t)
+    ok(atts.join() === ':/r1.pdf,v.mp4', 'attachment elements: ' + JSON.stringify(atts))
+    v.resolveAttachment = null
+
+    // Joplin's Markdown: #tags and %%comments%% are text; entities, page anchors, the panel label.
+    {
+      const jb = document.createElement('div')
+      jb.style.cssText = 'position:absolute;left:0;top:0;width:700px;height:400px'
+      box.appendChild(jb)
+      const j = new MarkdownView(jb, core, { fontSize: 16, dialect: 'joplin', propertiesLabel: '属性' })
+      j.setText('# 第一章 概述\n\ntext #chatgpt %%shown%% a&nbsp;b &lt;x&gt; pan.baidu.com/s/1\n\n' + 'x\n\n'.repeat(60) + '## end\n\n[回到开头](#%E7%AC%AC%E4%B8%80%E7%AB%A0-%E6%A6%82%E8%BF%B0)\n')
+      await frame()
+      ok(j.engine.find('%%shown%%') === 1, 'Joplin: %%…%% should show')
+      ok(j.engine.find('<x>') === 1, 'Joplin: &lt;x&gt; shows as <x>')
+      j.engine.endFind()
+      ok(j.engine.findHeading('第一章-概述') === 0 && j.engine.findHeading('%E7%AC%AC%E4%B8%80%E7%AB%A0-%E6%A6%82%E8%BF%B0') === 0, 'anchors: ' + j.engine.findHeading('第一章-概述'))
+      const back = j.text.indexOf('回到开头')
+      j.scroller.scrollTop = 1e6
+      await frame()
+      const br = j.engine.firstRect(back, 2)
+      const jr = j.scroller.getBoundingClientRect()
+      const init = { clientX: jr.left + br.x + 4, clientY: jr.top + br.y + br.h / 2 - j.scroller.scrollTop, button: 0, buttons: 1, detail: 1, bubbles: true, cancelable: true, metaKey: IS_MAC, ctrlKey: !IS_MAC }
+      j.scroller.dispatchEvent(new MouseEvent('mousedown', init))
+      window.dispatchEvent(new MouseEvent('mouseup', { ...init, buttons: 0 }))
+      ok(j.scroller.scrollTop < 50, 'page anchor click did not scroll to the heading: ' + j.scroller.scrollTop)
+      j.destroy()
+      jb.remove()
+    }
+    ok(core.toHtml('x #t %%c%%', 1).includes('%%c%%') && !core.toHtml('x #t %%c%%', 0).includes('%%c%%'), 'toHtml dialect')
 
     // Fonts: another family list lays out again.
     const h1 = e.docHeight

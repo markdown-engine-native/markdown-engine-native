@@ -60,6 +60,127 @@ pub enum InlineKind {
     Comment,
     /// An Obsidian tag `#tag` (`#` included): letters, digits, `_`, `-`, `/`, not digits only.
     Tag,
+    /// An HTML character reference (`&nbsp;`, `&lt;`, `&#20013;`, `&#x4e2d;`): shown as the
+    /// character it names (`entity_text`).
+    Entity,
+}
+
+/// The text an HTML character reference stands for (`&amp;` → `&`), or None when `s` is not one
+/// the engine knows (it then stays text). Numeric references, and the named ones notes use.
+pub fn entity_text(s: &str) -> Option<String> {
+    let body = s.strip_prefix('&')?.strip_suffix(';')?;
+    if let Some(num) = body.strip_prefix('#') {
+        let n = match num.strip_prefix(['x', 'X']) {
+            Some(hex) if (1..=6).contains(&hex.len()) => u32::from_str_radix(hex, 16).ok()?,
+            None if (1..=7).contains(&num.len()) && num.bytes().all(|b| b.is_ascii_digit()) => num.parse().ok()?,
+            _ => return None,
+        };
+        let c = if n == 0 { '\u{FFFD}' } else { char::from_u32(n).unwrap_or('\u{FFFD}') };
+        return Some(c.to_string());
+    }
+    let c = match body {
+        "nbsp" => '\u{A0}', "lt" => '<', "gt" => '>', "amp" => '&', "quot" => '"', "apos" => '\'',
+        "copy" => '©', "reg" => '®', "trade" => '™', "hellip" => '…', "mdash" => '—', "ndash" => '–',
+        "lsquo" => '‘', "rsquo" => '’', "ldquo" => '“', "rdquo" => '”', "laquo" => '«', "raquo" => '»',
+        "middot" => '·', "bull" => '•', "times" => '×', "divide" => '÷', "deg" => '°', "plusmn" => '±',
+        "para" => '¶', "sect" => '§', "cent" => '¢', "pound" => '£', "yen" => '¥', "euro" => '€',
+        "ensp" => '\u{2002}', "emsp" => '\u{2003}', "thinsp" => '\u{2009}', "zwj" => '\u{200D}',
+        "zwnj" => '\u{200C}', "shy" => '\u{AD}', "larr" => '←', "rarr" => '→', "uarr" => '↑',
+        "darr" => '↓', "harr" => '↔', "lArr" => '⇐', "rArr" => '⇒', "le" => '≤', "ge" => '≥',
+        "ne" => '≠', "asymp" => '≈', "infin" => '∞', "minus" => '−', "micro" => 'µ', "frac12" => '½',
+        "frac14" => '¼', "frac34" => '¾', "sup2" => '²', "sup3" => '³', "iexcl" => '¡', "iquest" => '¿',
+        "check" => '✓', "star" => '☆', "hearts" => '♥', "alpha" => 'α', "beta" => 'β', "gamma" => 'γ',
+        "delta" => 'δ', "pi" => 'π', "sigma" => 'σ', "omega" => 'ω', "lambda" => 'λ', "mu" => 'μ',
+        "theta" => 'θ', "Delta" => 'Δ', "Sigma" => 'Σ', "Omega" => 'Ω', "sum" => '∑', "prod" => '∏',
+        "radic" => '√', "part" => '∂', "nabla" => '∇', "isin" => '∈', "forall" => '∀', "exist" => '∃',
+        _ => return None,
+    };
+    Some(c.to_string())
+}
+
+/// A web address as it is shown: percent-encoded UTF-8 decoded (`%E7%8E%8B` → 王, as markdown-it
+/// shows links), ASCII escapes such as `%20` kept. None when nothing changes.
+pub fn display_url(url: &str) -> Option<String> {
+    if !url.contains('%') {
+        return None;
+    }
+    let b = url.as_bytes();
+    let hex = |c: u8| (c as char).to_digit(16).map(|d| d as u8);
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    let mut changed = false;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                let v = h * 16 + l;
+                if v >= 0x80 {
+                    out.push(v);
+                    changed = true;
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    if !changed {
+        return None;
+    }
+    // Bytes that are not valid UTF-8 (an address in another encoding) stay as written.
+    String::from_utf8(out).ok()
+}
+
+/// A character reference at `i` (`&…;`): its end.
+fn scan_entity(s: &str, i: usize) -> Option<usize> {
+    let rest = &s[i..];
+    let semi = rest[1..].find(';').filter(|&k| k > 0 && k <= 32)? + 1;
+    let candidate = &rest[..=semi];
+    if !candidate[1..semi].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'#') {
+        return None;
+    }
+    entity_text(candidate).map(|_| i + semi + 1)
+}
+
+/// A bare domain at `i` (Joplin's linkify): `pan.baidu.com/s/1`, `duck.ai`, `HE.net`. Labels of
+/// letters, digits and `-`, the last one a common top-level domain or any two letters (linkify-it's
+/// rule), then an optional path. Its end.
+fn scan_bare_domain(s: &str, i: usize) -> Option<usize> {
+    const TLDS: &[&str] = &["com", "net", "org", "edu", "gov", "info", "biz", "pro", "web", "xxx", "aero", "asia", "coop", "museum", "name", "shop"];
+    let b = s.as_bytes();
+    let mut j = i;
+    let mut labels = 0;
+    let mut last = i..i;
+    loop {
+        let start = j;
+        while j < b.len() && (b[j].is_ascii_alphanumeric() || b[j] == b'-') {
+            j += 1;
+        }
+        if j == start || b[start] == b'-' || b[j - 1] == b'-' {
+            return None;
+        }
+        labels += 1;
+        last = start..j;
+        if j + 1 < b.len() && b[j] == b'.' && b[j + 1].is_ascii_alphanumeric() {
+            j += 1;
+            continue;
+        }
+        break;
+    }
+    let tld = &s[last];
+    let tld_ok = TLDS.iter().any(|t| t.eq_ignore_ascii_case(tld)) || (tld.len() == 2 && tld.bytes().all(|c| c.is_ascii_alphabetic()));
+    // Not part of an e-mail address or a longer word (`a.b@c.d`, `file.md5`).
+    if labels < 2 || !tld_ok || matches!(b.get(j), Some(b'@' | b'_')) || b.get(j).is_some_and(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    // A path, query or port, by the bare address rules.
+    if matches!(b.get(j), Some(b'/' | b':' | b'?' | b'#')) {
+        let tail = format!("http://{}", &s[j..]);
+        if let Some(end) = scan_bare_url(&tail, 0) {
+            return Some(j + end - 7);
+        }
+    }
+    Some(j)
 }
 
 /// The inline HTML elements the engine draws; any other tag stays text.
@@ -337,6 +458,32 @@ pub fn with_wiki_images<T>(on: bool, f: impl FnOnce() -> T) -> T {
     f()
 }
 
+thread_local! {
+    /// Joplin's Markdown instead of Obsidian's (see `with_joplin`).
+    static JOPLIN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` (parsing) reading Joplin's Markdown (markdown-it with Joplin's default plugins) instead
+/// of Obsidian's: no `#tags`, `%%comments%%`, `[[links]]` / `![[embeds]]`, callouts, table cell
+/// merges (`<` / `^`) or image sizes in the alternative text (`![a|300](…)`); task boxes only in
+/// bullet lists; bare domains (`pan.baidu.com`) and addresses after quotes are links (linkify).
+/// Engines set it around their own parses (`Engine::joplin`).
+pub fn with_joplin<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            JOPLIN.with(|w| w.set(self.0));
+        }
+    }
+    let _restore = Restore(JOPLIN.with(|w| w.replace(on)));
+    f()
+}
+
+/// Whether the parse running on this thread reads Joplin's Markdown.
+pub(crate) fn joplin() -> bool {
+    JOPLIN.with(|w| w.get())
+}
+
 /// Clears the labels when parsing ends, also when it fails.
 struct RefsScope;
 
@@ -541,8 +688,10 @@ impl<'a> Line<'a> {
         let n = n.min(self.text.len());
         Line { start: self.start + n, text: &self.text[n..] }
     }
+    /// Without leading spaces and tabs (CommonMark: a full-width space U+3000 that indents a
+    /// Chinese paragraph is text and stays).
     fn trim_start(&self) -> Line<'a> {
-        let t = self.text.trim_start();
+        let t = self.text.trim_start_matches([' ', '\t']);
         self.skip(self.text.len() - t.len())
     }
     fn is_blank(&self) -> bool {
@@ -1075,6 +1224,13 @@ fn starts_block(line: &str) -> bool {
         || html_block_start(t).is_some()
 }
 
+/// A list marker with nothing after it. CommonMark: such an item does not interrupt a paragraph
+/// (`27:` then `1.` is one paragraph). Applied to the document's own paragraphs only: inside a
+/// list item the empty item that Return then Tab leave must stay an item while it is edited.
+fn empty_item(line: &str) -> bool {
+    list_marker(line).is_some_and(|m| line[m.content_byte..].trim().is_empty())
+}
+
 fn parse_delim_row(line: &str) -> Option<Vec<Align>> {
     if !line.contains('|') || !line.contains('-') {
         return None;
@@ -1146,6 +1302,15 @@ fn split_row(line: &str) -> Vec<R> {
 }
 
 fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
+    parse_blocks_from(lines, top, false, unwrap)
+}
+
+/// Like `parse_blocks`, the first line read as paragraph text whatever it starts with.
+fn parse_blocks_para_first(lines: &[Line], unwrap: &mut Vec<R>) -> Vec<Block> {
+    parse_blocks_from(lines, false, true, unwrap)
+}
+
+fn parse_blocks_from(lines: &[Line], top: bool, para_first: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
     #[cfg(test)]
     if lines.iter().any(|l| l.text.contains("PARSE-PANIC-TEST")) {
         panic!("parser bug (test)");
@@ -1179,7 +1344,7 @@ fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
             i = j;
             continue;
         }
-        if cols < 4 {
+        if cols < 4 && !(para_first && i == 0) {
             if let Some((c, n, info)) = fence_open(t.text) {
                 let lang = info.split_whitespace().next().unwrap_or("").to_string();
                 let mut j = i + 1;
@@ -1265,6 +1430,13 @@ fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
                     let (c2, b2) = indent_of(lt.text);
                     let tt = lt.skip(b2);
                     if c2 >= 4 || !tt.text.starts_with('>') {
+                        // Lazy continuation (CommonMark): a line without `>` that would go on the
+                        // quote's last paragraph still belongs to the quote.
+                        if !lt.is_blank() && !starts_block(lt.text) && ends_in_paragraph(&inner) {
+                            inner.push(if c2 >= 4 { lt } else { lt.trim_start() });
+                            j += 1;
+                            continue;
+                        }
                         break;
                     }
                     let mut v = tt.skip(1);
@@ -1363,7 +1535,7 @@ fn parse_blocks(lines: &[Line], top: bool, unwrap: &mut Vec<R>) -> Vec<Block> {
                     break;
                 }
             }
-            if j > i && starts_block(lt.text) {
+            if j > i && starts_block(lt.text) && !(top && empty_item(lt.text)) {
                 break;
             }
             if j > i && j + 1 < lines.len() && lt.text.contains('|') && parse_delim_row(lines[j + 1].text).is_some() {
@@ -1449,6 +1621,9 @@ fn setext_underline(line: &str) -> Option<u8> {
 /// An Obsidian comment block starting at line `i` (`t`: its text without indentation): `%%` …
 /// `%%` with nothing after the closing one. Its last line, or None (no closing `%%`: not one).
 fn comment_block(lines: &[Line], i: usize, t: &str) -> Option<usize> {
+    if joplin() {
+        return None;
+    }
     let rest = t.strip_prefix("%%")?;
     if let Some(close) = rest.find("%%") {
         return rest[close + 2..].trim().is_empty().then_some(i);
@@ -1477,6 +1652,7 @@ fn row_of(line: Line) -> Row {
             };
             let view = Line { start: content.start, text: &line.text[content.start - line.start..content.end - line.start] };
             let merge = match trimmed {
+                _ if joplin() => Merge::No,
                 "<" => Merge::Left,
                 "^" => Merge::Up,
                 _ => Merge::No,
@@ -1487,10 +1663,20 @@ fn row_of(line: Line) -> Row {
     Row { line: line.range(), cells }
 }
 
+/// Whether these lines (a quote's content so far) end inside a paragraph, which a lazy line
+/// continues.
+fn ends_in_paragraph(inner: &[Line]) -> bool {
+    if inner.last().is_none_or(|l| l.is_blank()) {
+        return false;
+    }
+    let mut scratch = Vec::new();
+    matches!(parse_blocks(inner, false, &mut scratch).last().map(|b| &b.kind), Some(BlockKind::Paragraph(_)))
+}
+
 fn quote_kind(inner: &[Line], unwrap: &mut Vec<R>) -> BlockKind {
     let first = inner[0];
     let ft = first.trim_start();
-    if let Some(rest) = ft.text.strip_prefix("[!") {
+    if let Some(rest) = ft.text.strip_prefix("[!").filter(|_| !joplin()) {
         if let Some(close) = rest.find(']') {
             let kind = rest[..close].to_ascii_lowercase();
             let mut hlen = 2 + close + 1;
@@ -1518,7 +1704,7 @@ fn parse_list(lines: &[Line], first_idx: usize, first: Marker, unwrap: &mut Vec<
     let mut i = first_idx;
     while i < lines.len() {
         let Some(m) = list_marker(lines[i].text) else { break };
-        if m.ordered != first.ordered || m.indent >= first.content_col {
+        if m.ordered != first.ordered || m.indent >= first.content_col || m.indent >= 4 {
             break;
         }
         let line = lines[i];
@@ -1541,8 +1727,12 @@ fn parse_list(lines: &[Line], first_idx: usize, first: Marker, unwrap: &mut Vec<
                 j += 1;
                 continue;
             }
-            if blanks.is_empty() && !starts_block(lt.text) && list_marker(lt.text).is_none() {
-                content.push(lt.trim_start());
+            // (A marker indented 4 or more columns, less than this item's content, starts
+            // nothing: the line goes on the paragraph, as markdown-it reads it.)
+            // (Kept as written: indented 4 or more, the paragraph inside takes it as a lazy line
+            // too, instead of the start of a block.)
+            if blanks.is_empty() && !starts_block(lt.text) && list_marker(lt.text).is_none_or(|n| n.indent >= 4) {
+                content.push(if indent_of(lt.text).0 >= 4 { lt } else { lt.trim_start() });
                 last_line = j;
                 j += 1;
                 continue;
@@ -1553,7 +1743,7 @@ fn parse_list(lines: &[Line], first_idx: usize, first: Marker, unwrap: &mut Vec<
         // blank block) so the caret can sit on them.
         let between_items = !blanks.is_empty()
             && j < lines.len()
-            && list_marker(lines[j].text).is_some_and(|n| n.ordered == first.ordered && n.indent < first.content_col);
+            && list_marker(lines[j].text).is_some_and(|n| n.ordered == first.ordered && n.indent < first.content_col && n.indent < 4);
         if between_items {
             content.append(&mut blanks);
             last_line = j - 1;
@@ -1561,7 +1751,8 @@ fn parse_list(lines: &[Line], first_idx: usize, first: Marker, unwrap: &mut Vec<
         // Task box.
         let mut task = None;
         let first_line = content[0];
-        for (p, checked) in [("[ ]", false), ("[x]", true), ("[X]", true)] {
+        let boxes: &[(&str, bool)] = if m.ordered && joplin() { &[] } else { &[("[ ]", false), ("[x]", true), ("[X]", true)] };
+        for &(p, checked) in boxes {
             if first_line.text == p || first_line.text.starts_with(&format!("{p} ")) {
                 task = Some((checked, first_line.start..first_line.start + 3));
                 content[0] = first_line.skip(if first_line.text.len() > 3 { 4 } else { 3 });
@@ -1571,7 +1762,8 @@ fn parse_list(lines: &[Line], first_idx: usize, first: Marker, unwrap: &mut Vec<
         let content_start = content[0].start;
         let marker = line.start + m.indent_bytes..content_start;
         unwrap.push(marker.clone());
-        let mut children = parse_blocks(&content, false, unwrap);
+        // After a task box the line is text (`- [x] 1. a` is a box and "1. a", not a list).
+        let mut children = if task.is_some() { parse_blocks_para_first(&content, unwrap) } else { parse_blocks(&content, false, unwrap) };
         if between_items {
             // They separate this item from the next one.
             if let Some(Block { kind: BlockKind::Blank { sep, .. }, .. }) = children.last_mut() {
@@ -1583,7 +1775,7 @@ fn parse_list(lines: &[Line], first_idx: usize, first: Marker, unwrap: &mut Vec<
         i = j;
         // Blank lines that ended the item belong to the next block unless another item follows.
         let sibling = i < lines.len()
-            && list_marker(lines[i].text).is_some_and(|n| n.ordered == first.ordered && n.indent < first.content_col);
+            && list_marker(lines[i].text).is_some_and(|n| n.ordered == first.ordered && n.indent < first.content_col && n.indent < 4);
         if !sibling {
             while i > last_line + 1 && lines[i - 1].is_blank() {
                 i -= 1;
@@ -2084,7 +2276,7 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                 let note = if embed { None } else { scan_footnote_ref(s, at) };
                 if let Some((label, end)) = note {
                     Some((Inline { range: base + i..base + end, kind: InlineKind::FootnoteRef { label: base + label.start..base + label.end } }, end))
-                } else if s[at..].starts_with("[[") {
+                } else if s[at..].starts_with("[[") && !joplin() {
                     s[at + 2..].find("]]").filter(|&close| !s[at + 2..at + 2 + close].contains('\n')).map(|close| {
                         let inner = at + 2..at + 2 + close;
                         let bar = s[inner.clone()].find('|').map(|p| inner.start + p);
@@ -2117,7 +2309,7 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                     scan_link(s, at).map(|(text_end, end)| {
                         let mut alt = at + 1..text_end;
                         let mut size = (0, 0);
-                        if let Some(p) = s[alt.clone()].rfind('|') {
+                        if let Some(p) = s[alt.clone()].rfind('|').filter(|_| !joplin()) {
                             if let Some(sz) = parse_size(&s[alt.start + p + 1..alt.end]) {
                                 size = sz;
                                 alt.end = alt.start + p;
@@ -2152,14 +2344,25 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                     (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + url.start..base + url.end } }, end)
                 })
             }),
-            b'h' | b'w' if i == 0 || matches!(b[i - 1], b' ' | b'\t' | b'\n' | b'*' | b'_' | b'~' | b'(') || b[i - 1] >= 0x80 => {
-                scan_bare_url(s, i).map(|end| (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + i..base + end } }, end))
+            b'&' => scan_entity(s, i).map(|end| (Inline { range: base + i..base + end, kind: InlineKind::Entity }, end)),
+            c if c.is_ascii_alphanumeric()
+                && (i == 0
+                    || matches!(b[i - 1], b' ' | b'\t' | b'\n' | b'*' | b'_' | b'~' | b'(')
+                    || b[i - 1] >= 0x80
+                    || (joplin() && matches!(b[i - 1], b'"' | b'\''))) =>
+            {
+                let url = if matches!(c, b'h' | b'w' | b'H' | b'W') { scan_bare_url(s, i) } else { None };
+                // Joplin (linkify): a bare domain too, not inside a word.
+                let url = url.or_else(|| if joplin() && (i == 0 || !b[i - 1].is_ascii_alphanumeric()) { scan_bare_domain(s, i) } else { None });
+                url.map(|end| (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + i..base + end } }, end))
             }
-            b'%' if s[i..].starts_with("%%") => s[i + 2..].find("%%").map(|close| {
+            b'%' if s[i..].starts_with("%%") && !joplin() => s[i + 2..].find("%%").map(|close| {
                 let end = i + 2 + close + 2;
                 (Inline { range: base + i..base + end, kind: InlineKind::Comment }, end)
             }),
-            b'#' if i == 0 || s[..i].ends_with(char::is_whitespace) => scan_tag(s, i).map(|end| (Inline { range: base + i..base + end, kind: InlineKind::Tag }, end)),
+            b'#' if !joplin() && (i == 0 || s[..i].ends_with(char::is_whitespace)) => {
+                scan_tag(s, i).map(|end| (Inline { range: base + i..base + end, kind: InlineKind::Tag }, end))
+            }
             b'*' | b'_' | b'~' | b'=' => {
                 let run = count_run(b, i, c);
                 match try_delim(s, i, c, run, base) {
@@ -2217,6 +2420,7 @@ mod tests {
                 InlineKind::Html { .. } => "html",
                 InlineKind::Comment => "comment",
                 InlineKind::Tag => "tag",
+                InlineKind::Entity => "entity",
             })
             .collect()
     }
@@ -2237,6 +2441,84 @@ mod tests {
                 _ => "other",
             })
             .collect()
+    }
+
+    fn html(src: &str) -> String {
+        crate::html::to_html(src).replace("<meta charset=\"utf-8\">", "").replace('\n', "")
+    }
+
+    fn joplin_html(src: &str) -> String {
+        with_joplin(true, || html(src))
+    }
+
+    /// CommonMark details Joplin's notes showed (markdown-it's output in the comments).
+    #[test]
+    fn commonmark_details_from_joplin_notes() {
+        // A marker indented 4 columns under `33.  ` (content at column 5) starts nothing: it goes
+        // on the paragraph. Under `34. ` (content at 4) it is a nested list.
+        // markdown-it: <ol start="33"><li>__<br>1. a</li><li>__<ol><li>b</li></ol></li></ol>
+        let h = html("33.  __\n\t1. a\n34. __\n\t1. b\n");
+        assert!(h.starts_with("<ol start=\"33\"><li>"), "{h}");
+        assert!(h.contains("__<br>1. a</li><li>"), "{h}");
+        assert!(h.contains("<ol><li>b</li></ol></li></ol>"), "{h}");
+        // Lazy continuation of a quote. markdown-it: <blockquote><p>a<br>b</p></blockquote>
+        assert_eq!(html("> a\nb\n"), "<blockquote><p>a<br>b</p></blockquote>");
+        // …but not of a quote ending in something else, nor across a blank line.
+        assert!(html("> ```\nb\n").contains("</blockquote><p>b</p>"), "{}", html("> ```\nb\n"));
+        assert!(html("> a\n\nb\n").ends_with("</blockquote><p>b</p>"));
+        // An empty list item does not interrupt a paragraph. markdown-it: <p>27:<br>1.<br>2. X</p>
+        assert_eq!(html("27:\n1.\n2. X\n"), "<p>27:<br>1.<br>2. X</p>");
+        assert!(html("a\n- b\n").contains("<ul>"), "an item with text still interrupts");
+        // After a task box the line is text. markdown-it: a box, then " 1. 文字".
+        let h = html("- [x] 1. 文字\n");
+        assert!(h.contains("checked") && h.contains("1. 文字") && !h.contains("<ol>"), "{h}");
+        // Character references. markdown-it: <p>a b &lt; &amp; 中</p>
+        let doc = parse_document("a&nbsp;b &lt; &amp; &#x4e2d; &bogus; &#20013;");
+        let mut kinds_seen = Vec::new();
+        visit_inlines(&doc.blocks, &mut |n| kinds_seen.extend(kinds(n)));
+        assert_eq!(kinds_seen.iter().filter(|k| **k == "entity").count(), 5, "{kinds_seen:?}");
+        assert_eq!(entity_text("&#x4e2d;").as_deref(), Some("中"));
+        assert_eq!(entity_text("&nbsp;").as_deref(), Some("\u{A0}"));
+        assert_eq!(entity_text("&bogus;"), None);
+        assert!(html("`&lt;`").contains("<code>&amp;lt;</code>"), "no references in code");
+        // A full-width space indent stays. markdown-it: <p>　　首行<br>　　次行</p>
+        assert_eq!(html("\u{3000}\u{3000}首行\n\u{3000}\u{3000}次行"), "<p>\u{3000}\u{3000}首行<br>\u{3000}\u{3000}次行</p>");
+        // Percent-encoded UTF-8 in addresses is shown decoded; ASCII escapes stay.
+        assert_eq!(display_url("https://zh.wikipedia.org/wiki/%E7%8E%8B").as_deref(), Some("https://zh.wikipedia.org/wiki/王"));
+        assert_eq!(display_url("https://a.com/a%20b"), None);
+        assert_eq!(display_url("https://a.com/%FF"), None);
+    }
+
+    /// Joplin's Markdown: Obsidian's extras are plain text; linkify finds bare domains.
+    #[test]
+    fn joplin_dialect() {
+        // Obsidian reads these…
+        assert!(html("x #chatgpt y").contains("tag") || kinds(&parse_inlines("x #chatgpt y", 0)).contains(&"tag"));
+        // …Joplin does not.
+        with_joplin(true, || {
+            assert_eq!(kinds(&parse_inlines("x #chatgpt y", 0)), vec!["text"]);
+            assert_eq!(kinds(&parse_inlines("a %%hidden%% b", 0)), vec!["text"]);
+            assert!(!kinds(&parse_inlines("see [[Note]] and ![[pic.png]]", 0)).contains(&"wiki"));
+            assert!(!kinds(&parse_inlines("![[pic.png]]", 0)).contains(&"image"));
+            let n = parse_inlines("![a|300](x.png)", 0);
+            assert!(matches!(&n[0].kind, InlineKind::Image { size: (0, 0), .. }), "{n:?}");
+        });
+        assert!(with_joplin(true, || block_kinds(&parse_document("%%\nhidden\n%%\n").blocks)).contains(&"para"));
+        assert!(!joplin_html("> [!note] T\n> body\n").contains("callout"), "{}", joplin_html("> [!note] T\n> body\n"));
+        let t = joplin_html("| a | b |\n|---|---|\n| x | < |\n");
+        assert!(t.contains("&lt;") && !t.contains("colspan"), "{t}");
+        // Task boxes only in bullet lists.
+        assert!(!joplin_html("1. [ ] x\n").contains("checkbox"), "{}", joplin_html("1. [ ] x\n"));
+        assert!(joplin_html("- [ ] x\n").contains("checkbox"));
+        // Linkify: bare domains (two-letter or common top-level domains), addresses after quotes.
+        // markdown-it: pan.baidu.com/s/1, HE.net, duck.ai, c.md are links; a.b is not.
+        with_joplin(true, || {
+            let n = parse_inlines("see \"https://a.com/x\" and pan.baidu.com/s/1 HE.net duck.ai a.b c.md me@x.com", 0);
+            let links: Vec<&str> = n.iter().filter(|x| matches!(x.kind, InlineKind::AutoLink { .. })).map(|x| &"see \"https://a.com/x\" and pan.baidu.com/s/1 HE.net duck.ai a.b c.md me@x.com"[x.range.clone()]).collect();
+            assert_eq!(links, vec!["https://a.com/x", "pan.baidu.com/s/1", "HE.net", "duck.ai", "c.md"]);
+        });
+        // Obsidian (GFM) does not link bare domains.
+        assert!(!kinds(&parse_inlines("pan.baidu.com", 0)).contains(&"auto"));
     }
 
     /// Random edits (Markdown's special characters, Chinese, deletions) all over real documents:

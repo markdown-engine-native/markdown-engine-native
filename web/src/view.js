@@ -12,7 +12,7 @@
 //
 // Markdown text is the only data: setText / text / onTextChange.
 
-import { MdEngine, EDIT, FAMILY, LINK, loadCore } from './core.js'
+import { MdEngine, EDIT, FAMILY, LINK, DIALECT, ATTACHMENT, loadCore } from './core.js'
 import { MdPainter, css } from './painter.js'
 import { fontsOf } from './fonts.js'
 
@@ -68,6 +68,9 @@ export class MarkdownView {
    * @param {string} [o.baseUrl] relative image addresses are resolved against it (default: the page)
    * @param {boolean} [o.drawsBackground=true] false: transparent, the container's background shows
    * @param {{top?:number,left?:number,bottom?:number,right?:number,maxWidth?:number}} [o.page] margins (negative = automatic)
+   * @param {'obsidian'|'joplin'} [o.dialect='obsidian'] which Markdown: Obsidian's extras (#tags, %%comments%%,
+   *   [[links]], callouts, table merges, ![a|300] sizes) or Joplin's (markdown-it with Joplin's defaults)
+   * @param {string} [o.propertiesLabel] title of the properties panel (default: 属性 / Properties by the browser's language)
    */
   constructor(container, core, o = {}) {
     injectStyle()
@@ -110,6 +113,8 @@ export class MarkdownView {
     this._images = new Map() // id → { img, url }
     this._customProviders = new Map() // lang → provider
     this._customEls = new Map() // block id → element
+    this._attachProviders = new Map() // attachment block id → provider | null
+    this._resolveAttachment = null
     this._lastRevision = -1
     this._lastSel = ''
     this._lastFoldRevision = this.engine.foldRevision
@@ -123,6 +128,9 @@ export class MarkdownView {
 
     this._buildDom()
     this._applyPage(o.page)
+    if (o.dialect === 'joplin') this.engine.setDialect(DIALECT.JOPLIN)
+    const zh = typeof navigator !== 'undefined' && /^zh/i.test(navigator.language || '')
+    this.engine.setPropertiesLabel(o.propertiesLabel ?? (zh ? '属性' : 'Properties'))
     this.engine.setEditable(this.editable, this.editable)
     this._applyFonts()
     this._offFonts = this.fonts.onChange(() => {
@@ -150,7 +158,8 @@ export class MarkdownView {
     this.engine.resetImages()
     this.engine.setEmbeds(!!this.resolveEmbed)
     this.engine.setText(text ?? '')
-    this._serve()
+    // Answers given right away (custom block heights, [[…]], notes) need another layout.
+    if (this._serve() && this._width > 0) this.engine.layout(this._width)
     this._lastRevision = this.engine.revision
     this._lastSel = ''
     this.scroller.scrollTop = 0
@@ -300,6 +309,25 @@ export class MarkdownView {
     this._relayout(true)
   }
 
+  /**
+   * Attachments (as Joplin shows them): a link alone on its line, and <video> / <audio>, are offered
+   * to this function: (target, text) where text is the link text or 'video' / 'audio'. Return null
+   * for an ordinary link, or a provider — { height(width) → number | Promise, render(width, ctx) →
+   * HTMLElement } — whose element (player, PDF viewer) is placed below the link (in place of a
+   * <video> / <audio> element), scrolling with the text; ctx.setHeight(h) changes its height later.
+   * Can return a Promise. Set it before setText.
+   */
+  get resolveAttachment() {
+    return this._resolveAttachment
+  }
+
+  set resolveAttachment(f) {
+    this._resolveAttachment = f
+    this._attachProviders.clear()
+    this.engine.setAttachments(!!f)
+    this._relayout(true)
+  }
+
   /** Table operation at the caret (TABLE.*). */
   tableOp(op) {
     if (this.engine.tableOp(op)) this._changed()
@@ -391,7 +419,8 @@ export class MarkdownView {
       let el = this._customEls.get(f.id)
       if (el === undefined) {
         const info = e.customInfo(f.id)
-        const p = info && this._customProviders.get(info.lang.toLowerCase())
+        const attachment = info?.lang === ATTACHMENT
+        const p = attachment ? this._attachProviders.get(f.id) : info && this._customProviders.get(info.lang.toLowerCase())
         el = null
         if (p?.render) {
           const ctx = {
@@ -403,9 +432,15 @@ export class MarkdownView {
               if (fr) this.select(fr.sourceStart, 0)
               this.focus()
             },
+            /** Changes the block's height (after drawing asynchronously). */
+            setHeight: (h) => {
+              if (this._destroyed) return
+              e.setCustomHeight(f.id, Number(h) || 0)
+              this._relayout(true)
+            },
           }
           try {
-            el = p.render(info.source, f.w, ctx) ?? null
+            el = (attachment ? p.render(f.w, ctx) : p.render(info.source, f.w, ctx)) ?? null
           } catch (err) {
             console.warn('[markdown-engine] custom block render:', err)
           }
@@ -501,15 +536,53 @@ export class MarkdownView {
     let any = false
     const e = this.engine
     for (let r; (r = e.nextCustomRequest()); ) {
-      const p = this._customProviders.get(r.lang.toLowerCase())
-      let h = 0
+      const { id, width } = r
+      const token = this._docToken()
+      // A height now, or later (a Promise): then the block is laid out again when it comes.
+      const answer = (h) => {
+        if (h && typeof h.then === 'function') {
+          h.then((v) => {
+            if (this._destroyed || token !== this._docToken()) return
+            e.setCustomHeight(id, Number(v) || 0)
+            this._relayout(true)
+          }, () => {
+            e.setCustomHeight(id, 0)
+            this._relayout(true)
+          })
+          return false
+        }
+        e.setCustomHeight(id, Number(h) || 0)
+        return true
+      }
       try {
-        h = p ? Number(p.height(r.source, r.width)) || 0 : 0
+        if (r.lang === ATTACHMENT) {
+          const nl = r.source.indexOf('\n')
+          const target = nl < 0 ? r.source : r.source.slice(0, nl)
+          const text = nl < 0 ? '' : r.source.slice(nl + 1)
+          if (this._attachProviders.has(id)) {
+            const p = this._attachProviders.get(id)
+            any = answer(p ? p.height(width) : 0) || any
+          } else {
+            const p = this._resolveAttachment ? this._resolveAttachment(target, text) : null
+            if (p && typeof p.then === 'function') {
+              answer(p.then((pp) => {
+                this._attachProviders.set(id, pp ?? null)
+                return pp ? pp.height(width) : 0
+              }))
+            } else {
+              this._attachProviders.set(id, p ?? null)
+              any = answer(p ? p.height(width) : 0) || any
+            }
+          }
+        } else {
+          const p = this._customProviders.get(r.lang.toLowerCase())
+          any = answer(p ? p.height(r.source, width) : 0) || any
+        }
       } catch (err) {
         console.warn('[markdown-engine] custom block height:', err)
+        e.setCustomHeight(id, 0)
+        any = true
       }
-      e.setCustomHeight(r.id, h)
-      any = true
     }
     if (this.resolveWiki) {
       for (let r; (r = e.nextWikiRequest()); ) {
@@ -795,7 +868,15 @@ export class MarkdownView {
   _openLink(link) {
     const l = { kind: link.kind === LINK.WIKI ? 'wiki' : 'url', target: link.target }
     if (this.onLinkClick?.(l)) return
+    // A heading of this document ([x](#标题)): scroll to it.
+    if (l.kind === 'url' && l.target.startsWith('#')) {
+      const pos = this.engine.findHeading(l.target.slice(1))
+      if (pos != null) this.scrollToPosition(pos)
+      return
+    }
     if (l.kind === 'url' && /^(https?:|mailto:)/i.test(l.target)) window.open(l.target, '_blank', 'noopener')
+    // A bare domain (Joplin's linkify): pan.baidu.com/s/1
+    else if (l.kind === 'url' && /^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#:]|$)/i.test(l.target)) window.open('http://' + l.target, '_blank', 'noopener')
   }
 
   _wheel(ev) {
