@@ -186,3 +186,51 @@ after:
 第一行
 
 ‸第二行
+
+=== 行首回车拆成两段后上移：到中间的空行，打字插在两段之间
+ref: Obsidian：空行是一行，能上移进去打字（用户在 UniReader 的截图：i i i i‸asdad 回车两次后中间空行进不去）
+before:
+i i i i‸asdad
+dasda
+keys: <Enter><Enter><Up>x
+after:
+i i i i
+x‸
+asdad
+dasda
+
+=== 行首回车拆成两段后左移：到中间的空行
+ref: 同上
+before:
+i i i i‸asdad
+dasda
+keys: <Enter><Enter><Left>x
+after:
+i i i i
+x‸
+asdad
+dasda
+
+=== 行首回车后先在被推下去的那一行打字，再上移：空行还在
+ref: 同上（空行一直显示成一行，打字时不收起）
+before:
+第一行
+‸第二行
+keys: <Enter>ab<Up>x
+after:
+第一行
+x‸
+ab第二行
+
+=== 行首回车后光标离开这两行：空行只算段落间距
+ref: 和「两行之间回车后不打字就移走」一致
+before:
+第一行
+‸第二行
+第三行
+keys: <Enter><Down><Up><Up>x
+after:
+x‸第一行
+
+第二行
+第三行

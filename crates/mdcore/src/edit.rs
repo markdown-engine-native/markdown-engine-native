@@ -176,6 +176,10 @@ pub struct EditState {
     /// paragraph split by Enter between its lines): the caret may stay there, drawn as a line,
     /// until it moves or text is typed on it.
     pub(crate) open_line: Option<usize>,
+    /// The open line came from Enter at the start of a line (the line's text pushed down, the
+    /// caret with it): it also stays a line while the caret is on that pushed-down line, so the
+    /// caret can go up into it.
+    pub(crate) open_below: bool,
     /// Set while the Enter command runs (its text change may make such a line).
     making_line: bool,
     /// Dragging a wide table's scroll bar: the table's start, the pointer x and the offset at the
@@ -538,10 +542,19 @@ impl Engine {
         // An edit that leaves the caret in a folded section (Enter at a folded heading's end) opens it.
         self.open_folds_at(caret);
         // Enter made an empty line that is only a gap between two blocks: the caret stays on it.
-        if self.ed.making_line && self.snap_to_stop(caret, 0) != caret {
+        if self.ed.making_line {
             let (ls, le) = self.line_bounds(caret);
-            if self.text[ls..le].trim().is_empty() {
+            if self.snap_to_stop(caret, 0) != caret && self.text[ls..le].trim().is_empty() {
                 self.ed.open_line = Some(caret);
+                self.ed.open_below = false;
+            } else if ls > 0 && !self.text[ls..le].trim().is_empty() {
+                // Enter at the start of a line: the empty line it left above the caret is only a
+                // gap between two blocks; it stays a line the caret can go up into.
+                let (ps, pe) = self.line_bounds(ls - 1);
+                if self.text[ps..pe].trim().is_empty() && self.snap_to_stop(ps, 0) != ps {
+                    self.ed.open_line = Some(ps);
+                    self.ed.open_below = true;
+                }
             }
         }
         let caret = self.snap(caret, 0);
@@ -660,9 +673,9 @@ impl Engine {
         if !matches!(code & 0xFF, cmd::UP | cmd::DOWN) {
             self.ed.preferred_x = None;
         }
-        // The empty line Enter made is a line only while the caret stays on it.
-        if let Some(p) = open.filter(|&p| self.ed.open_line == Some(p) && (self.ed.focus != p || self.ed.anchor != p)) {
-            let _ = p;
+        // The empty line Enter made is a line only while the caret stays on it (or, for one left
+        // above the caret by Enter at a line start, on the line Enter pushed down).
+        if open.is_some_and(|p| self.ed.open_line == Some(p) && !self.open_line_kept(p, self.ed.anchor, self.ed.focus)) {
             self.ed.open_line = None;
             self.relayout();
         }
@@ -796,6 +809,35 @@ impl Engine {
         let ls = self.text[..p].rfind('\n').map_or(0, |i| i + 1);
         let le = self.text[p..].find('\n').map_or(self.text.len(), |i| p + i);
         (ls, le)
+    }
+
+    /// Whether the open line at `p` stays a line with the selection `a`..`f`: the caret on it, or
+    /// for one Enter left above the caret, anywhere on the line it pushed down.
+    fn open_line_kept(&self, p: usize, a: usize, f: usize) -> bool {
+        if p > self.text.len() || !self.text.is_char_boundary(p) {
+            return false;
+        }
+        let (ls, le) = self.line_bounds(p);
+        if !self.text[ls..le].trim().is_empty() {
+            return false;
+        }
+        if a == p && f == p {
+            return true;
+        }
+        if !self.ed.open_below || le >= self.text.len() {
+            return false;
+        }
+        let (bs, be) = self.line_bounds(le + 1);
+        (bs..=be).contains(&a) && (bs..=be).contains(&f)
+    }
+
+    /// Typing / composing: the open line goes away, unless the caret is on the line Enter pushed
+    /// down below it (typed there, it stays a line rather than jumping away under the caret).
+    fn drop_open_line_for_typing(&mut self) {
+        if self.ed.open_line.is_some_and(|p| p != self.ed.focus && self.open_line_kept(p, self.ed.anchor, self.ed.focus)) {
+            return;
+        }
+        self.ed.open_line = None;
     }
 
     fn newline(&mut self) {
@@ -1629,7 +1671,7 @@ impl Engine {
     // -----------------------------------------------------------------------
 
     pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
-        self.ed.open_line = None;
+        let open = self.ed.open_line.take();
         self.ed.bar_drag = None;
         // A wide table's scroll bar.
         if self.bar_press(x, y) {
@@ -1670,6 +1712,10 @@ impl Engine {
                 self.ed.anchor = a;
                 return;
             }
+        }
+        // A click on the open line (drawn as a line), or on the line Enter pushed down below it.
+        if clicks <= 1 && !shift && open.is_some_and(|o| self.open_line_kept(o, p, p)) {
+            self.ed.open_line = open;
         }
         let p = self.snap(p, 0);
         match clicks {
@@ -1790,7 +1836,7 @@ impl Engine {
 
     /// Inserts typed or committed text. `repl` (UTF-16 start, length) overrides the target.
     pub fn insert_text(&mut self, s: &str, repl: Option<(usize, usize)>) {
-        self.ed.open_line = None;
+        self.drop_open_line_for_typing();
         self.ed.aside = None;
         if !self.editable {
             return;
@@ -1846,7 +1892,7 @@ impl Engine {
 
     /// The input method's in-progress text: it goes into the source (underlined) right away.
     pub fn set_marked_text(&mut self, s: &str, sel: (usize, usize), repl: Option<(usize, usize)>) {
-        self.ed.open_line = None;
+        self.drop_open_line_for_typing();
         if !self.editable {
             return;
         }
@@ -1934,6 +1980,36 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn click_on_empty_line_left_by_enter_at_line_start() {
+        // "i i i i‸asdad" Enter, Enter at the start of "asdad": the empty line between the two
+        // paragraphs is drawn as a line; a click on it puts the caret there (UniReader report).
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.set_text("i i i iasdad\ndasda".into());
+        e.layout(600.0);
+        e.set_selection(7, 7);
+        e.command(cmd::NEWLINE);
+        e.command(cmd::NEWLINE);
+        assert_eq!(e.source(), "i i i i\n\nasdad\ndasda");
+        assert_eq!(e.ed.focus, 9);
+        let top = e.caret_rect(0, Affinity::Downstream).unwrap();
+        let mid = e.caret_rect(8, Affinity::Downstream).expect("the empty line has a place");
+        let low = e.caret_rect(9, Affinity::Downstream).unwrap();
+        assert!(top.1 + top.3 <= mid.1 + 0.5 && mid.1 + mid.3 <= low.1 + 0.5, "{top:?} {mid:?} {low:?}");
+        e.mouse_down(mid.0 + 2.0, mid.1 + mid.3 / 2.0, 1, false);
+        assert_eq!((e.ed.anchor, e.ed.focus), (8, 8));
+        e.insert_text("x", None);
+        assert_eq!(e.source(), "i i i i\nx\nasdad\ndasda");
+        // Clicking elsewhere afterwards: an empty line between two paragraphs is only the gap.
+        e.set_text("a\n\nb".into());
+        e.layout(600.0);
+        e.set_selection(3, 3);
+        let r = e.caret_rect(3, Affinity::Downstream).unwrap();
+        e.mouse_down(r.0, r.1 - 1.0, 1, false);
+        assert_ne!(e.ed.focus, 2);
+    }
 
     #[test]
     fn host_replacements_are_one_undo_step() {
