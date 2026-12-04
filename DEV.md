@@ -156,6 +156,8 @@ bash scripts/test-web.sh         # 用本机 Chrome（无界面）跑浏览器�
 
 试用：在仓库根目录起任意静态服务（如 `python3 -m http.server`），打开 `/web/demo/`。
 
+**编好的网页包**：每个 tag 的 GitHub Release 附 `markdown-engine-native-web-<tag>.tar.gz` 和 `.sha256`（`scripts/package-web.sh <tag>` 打出，同一个 tag 每次打出来一字不差），给没有 Rust 工具链的环境（CI、Docker、GitHub Pages）直接下载。解开就是 `web/` 的内容：`src/`、`dist/mdcore.wasm`、`index.d.ts`、`package.json`、`fonts/`（随包字体和 OFL 许可证；不带 17 MB 的中文完整版，`cjkFull` 在这个包里不可用）。
+
 ### 在网页里使用
 
 ```js
