@@ -57,7 +57,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 NDK="${ANDROID_NDK_HOME:-$(find "$SDK/ndk" -mindepth 1 -maxdepth 1 -type d | sort | tail -1)}"
 export ANDROID_NDK_HOME="$NDK"
 STRIP="$(find "$NDK/toolchains/llvm/prebuilt" -name llvm-strip | head -1)"
-(cd "$ROOT" && cargo ndk -t arm64-v8a test --offline --release -p mdcore --no-run >/dev/null 2>&1) || { echo "测试程序编译失败"; exit 1; }
+(cd "$ROOT" && cargo ndk -t arm64-v8a test --offline --release -p markdown-engine-native --no-run >/dev/null 2>&1) || { echo "测试程序编译失败"; exit 1; }
 DEPS="$ROOT/target/aarch64-linux-android/release/deps"
 TMP="$(mktemp -d)"
 for t in mdcore editing robustness corpus; do

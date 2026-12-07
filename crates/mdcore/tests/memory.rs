@@ -1,5 +1,5 @@
 //! How much memory one engine keeps (counting allocator): for hosts that keep one engine per
-//! chat reply. Run: cargo test --release -p mdcore --test memory -- --nocapture
+//! chat reply. Run: cargo test --release -p markdown-engine-native --test memory -- --nocapture
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicIsize, Ordering};

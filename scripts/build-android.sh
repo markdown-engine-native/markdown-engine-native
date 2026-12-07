@@ -17,7 +17,7 @@ export ANDROID_HOME="$SDK" ANDROID_NDK_HOME
 cd "$ROOT"
 LIBS="$ROOT/android/markdown-engine/src/main/jniLibs/arm64-v8a"
 mkdir -p "$LIBS"
-cargo ndk -t arm64-v8a rustc --offline --release -p mdcore --lib --crate-type cdylib
+cargo ndk -t arm64-v8a rustc --offline --release -p markdown-engine-native --lib --crate-type cdylib
 STRIP="$(find "$ANDROID_NDK_HOME/toolchains/llvm/prebuilt" -name llvm-strip | head -1)"
 "$STRIP" --strip-debug -o "$LIBS/libmdcore.so" "$ROOT/target/aarch64-linux-android/release/libmdcore.so"
 

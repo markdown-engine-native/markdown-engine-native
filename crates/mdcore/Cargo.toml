@@ -1,13 +1,20 @@
 [package]
-name = "mdcore"
-version = "0.37.0"
+name = "markdown-engine-native"
+version = "0.37.1"
 edition = "2024"
-publish = false
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/markdown-engine-native/markdown-engine-native"
-description = "Demo core of the cross-platform Markdown engine: parse, lay out (parley + RaTeX), emit draw commands"
+homepage = "https://github.com/markdown-engine-native/markdown-engine-native"
+readme = "../../README.md"
+description = "Core of a cross-platform live-preview Markdown editor: parse, lay out (parley + RaTeX math), edit, emit draw commands for native shells (C API)"
+keywords = ["markdown", "editor", "wysiwyg", "latex", "layout"]
+categories = ["text-editors", "text-processing", "gui"]
+# The tests read the repository's cases and samples (outside the package).
+exclude = ["tests/"]
 
 [lib]
+# The library keeps its old name: `use mdcore::…`, libmdcore.a, mdcore.wasm.
+name = "mdcore"
 crate-type = ["staticlib", "rlib"]
 
 [[bin]]

@@ -14,15 +14,15 @@ failed=0
 
 cd "$ROOT" || exit 1
 echo "== 引擎：单元测试"
-if ! cargo test --offline -p mdcore --lib --quiet 2>&1 | grep -E "test result|panicked|^error|FAILED"; then :; fi
-cargo test --offline -p mdcore --lib --quiet >/dev/null 2>&1 || failed=1
+if ! cargo test --offline -p markdown-engine-native --lib --quiet 2>&1 | grep -E "test result|panicked|^error|FAILED"; then :; fi
+cargo test --offline -p markdown-engine-native --lib --quiet >/dev/null 2>&1 || failed=1
 
 echo "== 引擎：编辑场景"
-out="$(cargo test --offline -p mdcore --test editing -- --nocapture 2>&1)" || failed=1
+out="$(cargo test --offline -p markdown-engine-native --test editing -- --nocapture 2>&1)" || failed=1
 printf '%s\n' "$out" | grep -E "^(✗|  - |    want|    got)|^editing scenarios" | awk '!seen[$0]++'
 
 echo "== 引擎：随机文本和真实文档（不许出错退出）"
-out="$(cargo test --offline --release -p mdcore --test robustness --test corpus -- --nocapture 2>&1)" || failed=1
+out="$(cargo test --offline --release -p markdown-engine-native --test robustness --test corpus -- --nocapture 2>&1)" || failed=1
 printf '%s\n' "$out" | grep -E "texts,|inputs panicked|  text " | awk '!seen[$0]++'
 
 echo "== macOS：真实按键路径"

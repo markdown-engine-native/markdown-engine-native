@@ -8,7 +8,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
         按键、输入法、鼠标 ─┘ 编辑命令都在核心里                各平台外壳原样画出来 ◀─┘
 ```
 
-- **Rust 核心 `crates/mdcore`**：解析、排版、编辑逻辑、生成绘制命令，平台无关。
+- **Rust 核心 `crates/mdcore`**：解析、排版、编辑逻辑、生成绘制命令，平台无关。在 crates.io 上叫 `markdown-engine-native`（`mdcore` 已被别人占用），库名仍是 `mdcore`（`use mdcore::…`，编出 `libmdcore.a`、`mdcore.wasm`）；cargo 命令写 `-p markdown-engine-native`。发布：`cargo publish -p markdown-engine-native`（`tests/` 不进包，它们要读仓库里的场景和样张）。
   文字排版用 [parley](https://github.com/linebender/parley)（字体查找 fontique，整形 harfrust），公式用 [RaTeX](https://github.com/erweixin/RaTeX)。
 - **C 接口**：`crates/mdcore/include/mdcore.h`（手写，和 `ffi.rs` 保持一致）。文字位置一律用 UTF-16，和各平台的文本接口一致。
 - **平台外壳**：只负责把绘制命令画出来（字形、矩形、路径、图片）、转发按键和输入法、读图片。macOS（Swift + Core Text，`apple/`、`demo/macos`）、安卓（Kotlin + `Canvas.drawGlyphs`，`android/`；JNI 在 `crates/mdcore/src/jni.rs`）和网页（JavaScript + canvas，`web/`；核心编成 WebAssembly，导出的就是同一套 C 接口）。

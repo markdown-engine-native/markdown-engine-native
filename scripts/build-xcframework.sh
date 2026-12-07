@@ -8,7 +8,7 @@ export PATH="$HOME/.cargo/bin:$PATH"
 cd "$ROOT" || exit 1
 
 for t in aarch64-apple-darwin x86_64-apple-darwin; do
-  cargo build --profile dist --offline -p mdcore --lib --target "$t" --quiet
+  cargo build --profile dist --offline -p markdown-engine-native --lib --target "$t" --quiet
 done
 
 FW="$ROOT/apple/CMarkdownEngineNative.xcframework"

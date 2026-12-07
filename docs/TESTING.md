@@ -10,7 +10,7 @@ scripts/test.sh      # 在 Mac 上跑全部：引擎单元测试 + 编辑场景�
 
 | 跑法 | 命令 | 走的路径 |
 |---|---|---|
-| 引擎层 | `cargo test -p mdcore --test editing -- --nocapture` | 直接调用引擎的编辑接口，快 |
+| 引擎层 | `cargo test -p markdown-engine-native --test editing -- --nocapture` | 直接调用引擎的编辑接口，快 |
 | 真实按键路径 | `MdDemo --cases tests/editing` | 合成的 NSEvent 送进编辑器视图：keyDown → 输入法 / 按键绑定 → doCommand / insertText → 引擎；组字步骤调用 `NSTextInputClient` 的方法 |
 
 列表回车那次的问题就是只在第二种跑法里才会出现（单元测试直接调引擎全过，真实按键走了另一条路）。
@@ -76,7 +76,7 @@ after:
 
 ## 其他
 
-- 单元测试：`cargo test -p mdcore --lib`（解析、映射、编辑命令的细节）。
+- 单元测试：`cargo test -p markdown-engine-native --lib`（解析、映射、编辑命令的细节）。
 - 离屏出图：`MdDemo --snapshot out.png [--find 文字 --around-caret]`、`MdDemo --compare out.png`（和原生 Core Text 对比）。
 - 单条按键脚本：`MdDemo --keytest "find:…|key:return|type:…" --out 图.png`，打印光标附近的源码。
 - 输入日志：创建 `~/Library/Logs/MarkdownEngineNative-input.log` 后，用到这个包的 App 都会记录每次按键走的路径。

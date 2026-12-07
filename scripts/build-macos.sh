@@ -6,8 +6,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:$PATH"
 
 cd "$ROOT"
-cargo test --offline -p mdcore --lib
-cargo build --release --offline -p mdcore --target aarch64-apple-darwin
+cargo test --offline -p markdown-engine-native --lib
+cargo build --release --offline -p markdown-engine-native --target aarch64-apple-darwin
 
 # The Swift package needs the XCFramework before Xcode resolves it.
 bash "$ROOT/scripts/build-xcframework.sh"

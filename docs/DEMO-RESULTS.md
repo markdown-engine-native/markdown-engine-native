@@ -754,3 +754,5 @@ Swift 包接口的宽表格横扫检查改稳：先核对合成滚轮事件落�
 **测试**：单元 136（新加正文、标题、行内代码、代码块、表格里的长箭头不许是缺字形，只在 macOS 上查）；编辑场景、macOS 和网页真实按键 192 个、Swift 包接口、网页完整版接口检查通过。
 
 **v0.37.0（自定义块重新量高度）**：UniReader 要给 grapher / anim 块做折叠，源码不变而高度要变。新接口 `md_custom_remeasure(e, id)`（Swift `MDEngine.remeasureCustom`、`MDCustomBlockContext.remeasure()`）：这一块照常从 `md_custom_next_request` 再问一次，编号不变；回答之前保留原来的高度，所以中间那次排版不会闪成占位框、也不会拆掉视图。编辑视图收到后 `refresh()`：问高度 → 重排 → 视图只改位置和大小，后面的内容跟着移动。只读视图不支持。测试：单元测试（编号、保留旧高度、后文上移）、宿主接口检查（视图是同一个、高度变了、文档高度跟着变）。
+
+**v0.37.1（发布到 crates.io）**：Rust 包改名 `markdown-engine-native`（crates.io 上 `mdcore` 是别人的），发到 crates.io；库名保持 `mdcore`，C 头文件、Swift 包、安卓、网页的产物名都不变。`cargo … -p mdcore` 要改成 `-p markdown-engine-native`（本仓库的脚本、文档已改）。`tests/` 不进包。没有功能变化。

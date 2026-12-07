@@ -13,7 +13,7 @@ cd "$ROOT" || exit 1
 build() { # 输出文件名 cargo 的特性参数…
   local name="$1"
   shift
-  cargo rustc --profile dist --offline -p mdcore --lib --target wasm32-unknown-unknown --crate-type cdylib --quiet "$@"
+  cargo rustc --profile dist --offline -p markdown-engine-native --lib --target wasm32-unknown-unknown --crate-type cdylib --quiet "$@"
   local src="$ROOT/target/wasm32-unknown-unknown/dist/mdcore.wasm"
   local out="$ROOT/web/dist/$name"
   mkdir -p "$ROOT/web/dist"

@@ -4,8 +4,8 @@
 //! By default the corpus is this repository's own Markdown (docs, samples, README). A host can
 //! replay its documents too: MD_CORPUS names a file of texts separated by U+001E.
 //!
-//!     cargo test --release -p mdcore --test corpus -- --nocapture
-//!     MD_CORPUS=path/to/texts cargo test --release -p mdcore --test corpus -- --nocapture
+//!     cargo test --release -p markdown-engine-native --test corpus -- --nocapture
+//!     MD_CORPUS=path/to/texts cargo test --release -p markdown-engine-native --test corpus -- --nocapture
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
