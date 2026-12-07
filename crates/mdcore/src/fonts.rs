@@ -229,6 +229,18 @@ const FALLBACK_FAMILIES: &[&str] = &[
     "Arial Unicode MS",
 ];
 
+/// Symbol fonts tried after every text family list (built-in or the host's): arrows like ⟹ ⟸ ⟺,
+/// math and technical signs that the text fonts lack (SF, SF Mono, Menlo, PingFang have no ⟹).
+/// Families a platform does not have are skipped. Apple: Apple Symbols, STIX Two Math; Windows:
+/// Segoe UI Symbol, Cambria Math; Android / Linux: Noto Sans Math / Symbols, DejaVu Sans.
+pub const SYMBOL_FAMILIES: &str =
+    "\"Apple Symbols\", \"STIX Two Math\", \"Segoe UI Symbol\", \"Cambria Math\", \"Noto Sans Math\", \"Noto Sans Symbols\", \"Noto Sans Symbols 2\", \"DejaVu Sans\"";
+
+/// A family list with the symbol fonts appended (`SYMBOL_FAMILIES`).
+pub fn with_symbols(list: &str) -> String {
+    format!("{list}, {SYMBOL_FAMILIES}")
+}
+
 impl MathFonts {
     /// `body_family`: the text's family list, tried first for characters KaTeX's fonts lack (Chinese).
     pub fn glyph(&mut self, reg: &mut FontRegistry, fcx: &mut FontContext, font: &str, ch: u32, body_family: &str) -> Option<(u32, u16)> {
@@ -276,7 +288,7 @@ fn load_fallback(fcx: &mut FontContext, body_family: &str) -> Vec<(Blob<u8>, u32
     let mut out = Vec::new();
     let generic = ["system-ui", "sans-serif", "serif", "monospace", "ui-sans-serif", "ui-monospace"];
     let body = family_names(body_family).filter(|n| !generic.contains(n));
-    for name in body.chain(FALLBACK_FAMILIES.iter().copied()) {
+    for name in body.chain(FALLBACK_FAMILIES.iter().copied()).chain(family_names(SYMBOL_FAMILIES)) {
         let Some(family) = fcx.collection.family_by_name(name) else { continue };
         let Some(font) = family.default_font() else { continue };
         if let Some(blob) = font.load(Some(&mut fcx.source_cache)) {

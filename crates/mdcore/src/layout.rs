@@ -2815,7 +2815,7 @@ impl Engine {
             return key;
         }
         self.stats.paras_shaped += 1;
-        let (body, mono) = (self.theme.body_family.clone(), self.theme.mono_family.clone());
+        let (body, mono) = (crate::fonts::with_symbols(&self.theme.body_family), crate::fonts::with_symbols(&self.theme.mono_family));
         let text = &f.text;
         let mut b = self.lcx.ranged_builder(&mut self.fcx, text, 1.0, false);
         b.set_base_direction(match st.dir {
@@ -4457,6 +4457,31 @@ mod tests {
         let (a, b) = (src.rfind("iiii").unwrap() - 4, src.rfind("MMMM").unwrap() - 4);
         let (wi, wm) = (x(&mut e, a + 8) - x(&mut e, a), x(&mut e, b + 8) - x(&mut e, b));
         assert!((wi - wm).abs() < 0.5, "inline code: iiiiiiii {wi} vs MMMMMMMM {wm}");
+    }
+
+    #[test]
+    fn arrows_and_symbols_have_their_glyphs() {
+        // ⟹ and friends: the text fonts (SF, SF Mono, Menlo, PingFang) lack them; the symbol fonts
+        // after every family list must draw them, not a missing-glyph box.
+        if !cfg!(target_os = "macos") {
+            return; // which symbol fonts exist depends on the machine elsewhere
+        }
+        for src in ["a ⟹ b ⟸ c ⟺ d ⟶ e ⇒ f\n", "# a ⟹ b\n", "`a ⟹ b`\n", "```\na ⟹ b\n```\n", "| a ⟹ b |\n|---|\n"] {
+            let mut e = Engine::new(false, 15.0);
+            e.set_text(src.into());
+            e.layout(640.0);
+            e.paint(0.0, 1e6);
+            let ids = &e.paint_buf.glyph_ids;
+            let missing: Vec<String> = e
+                .paint_buf
+                .cmds
+                .iter()
+                .filter(|c| c.kind == crate::paint::CMD_GLYPHS)
+                .filter(|c| ids[c.start as usize..(c.start + c.count) as usize].contains(&0))
+                .map(|c| e.fonts.get(c.font).map_or("?".to_string(), |f| f.name.clone()))
+                .collect();
+            assert!(missing.is_empty(), "{src:?}: glyphs missing in fonts {missing:?}");
+        }
     }
 
     #[test]

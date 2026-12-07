@@ -19,7 +19,7 @@ const LOCAL_CANDIDATES = {
   cjk: ['Hiragino Sans GB', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Source Han Sans SC', 'Noto Sans SC', 'WenQuanYi Micro Hei'],
   mono: ['SF Mono', 'Menlo', 'Cascadia Mono', 'Consolas', 'JetBrains Mono', 'DejaVu Sans Mono', 'Noto Sans Mono'],
   // Last in every list: symbols the text fonts lack (▸ ✓ →); the browser has no font fallback here.
-  symbols: ['Apple Symbols', 'Segoe UI Symbol', 'Noto Sans Symbols 2', 'DejaVu Sans'],
+  symbols: ['Apple Symbols', 'STIX Two Math', 'Segoe UI Symbol', 'Cambria Math', 'Noto Sans Math', 'Noto Sans Symbols 2', 'DejaVu Sans'],
 }
 
 /**

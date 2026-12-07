@@ -206,7 +206,9 @@ view.resolveImage = (url) => url.startsWith(':/') ? resourceUrl(url.slice(2)) : 
 
 **其他文字的字体**（`scripts`，默认开）：阿拉伯文（也用于波斯文、乌尔都文）、希伯来文、泰文、老挝文、高棉文、缅甸文、天城文、孟加拉文、泰米尔文、格鲁吉亚文、亚美尼亚文，文档里用到才读（视图在 `setText` 和改动后调 `fonts.coverText(text)`）：先找本机装的（允许读本机字体时，如 Geeza Pro、Arial Hebrew、Thonburi、Segoe UI、Nirmala UI），没有就加载随包的 Noto Sans（每种 0.1~0.8 MB，共约 4.4 MB）。韩文只用本机字体（随包的太大）。`scripts: false` 关掉。
 
-浏览器里没有系统的缺字替换，所以每个字体族列表最后都接一个符号字体（本机的 Apple Symbols / Segoe UI Symbol，或随包的 Noto Sans Symbols 2），`▸`、`✓`、箭头这类正文字体没有的符号用它画。
+浏览器里没有系统的缺字替换，所以每个字体族列表最后都接一个符号字体（本机的 Apple Symbols / STIX Two Math / Segoe UI Symbol 等，找到第一个就用；或随包的 Noto Sans Symbols 2），`▸`、`✓`、箭头这类正文字体没有的符号用它画。随包的 Noto Sans Symbols 2 没有 `⟹` 这类长箭头：只用随包字体时正文（Inter）有，代码里会缺。
+
+各平台的核心排版也一样：引擎只在字体族列表里找字，所以排版时在正文、代码的列表（内置的或宿主设的）最后自动接上 `fonts::SYMBOL_FAMILIES`（Apple Symbols、STIX Two Math、Segoe UI Symbol、Cambria Math、Noto Sans Math / Symbols / Symbols 2、DejaVu Sans，没有的跳过），公式缺字时也找它们。SF、SF Mono、Menlo、苹方都没有 `⟹`，靠这个才不画成方框。
 
 正文和代码的字体族列表由 `fonts.bodyFamily` / `monoFamily` 拼好交给引擎（`md_theme_set_family`）；字体变了视图自动重新排版。canvas 不能按字形编号画字，所以每个字形按引擎给的轮廓（`md_glyph_outline`）画成路径，每个字形只取一次轮廓，位置和断行与引擎排的完全一致。
 

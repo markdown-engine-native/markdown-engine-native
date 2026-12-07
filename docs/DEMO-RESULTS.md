@@ -749,3 +749,6 @@ Swift 包接口的宽表格横扫检查改稳：先核对合成滚轮事件落�
 
 **v0.36.2（完整版 wasm 不再被打进只用标准版的产物）**：jasper 指出 v0.36.1 的 `core.js` 里写了 `new URL('../dist/mdcore-full.wasm', import.meta.url)`，Vite、Rollup、webpack、esbuild 会把源码里出现的每个这样的地址都当资源打进产物，不管运行时走不走那条分支：只用标准版的宿主产物里也多了 11 MB 的完整版。现在完整版的地址单独放在 `src/full.js`（`import { fullWasmUrl } from 'markdown-engine-native/full'`，类型在 `full.d.ts`），`core.js` 只认默认的 `mdcore.wasm` 和宿主给的地址；`loadCore('full')` / `wasm: 'full'` 这个简写去掉了。只改网页层。
 **测试**：网页接口检查和 192 个按键场景（标准版）、完整版的接口检查通过。
+
+**v0.36.3（`⟹` 这类符号不再画成方框）**：正文、标题、代码里的 `⟹ ⟸ ⟺ ⟶`（正文里连 `⇒`）画成了方框：SF、SF Mono、Menlo、苹方都没有这些字，而引擎只在字体族列表里找字，列表里没有符号字体。现在排版时在每个列表（内置的或宿主设的）最后接上一组符号字体（`fonts::SYMBOL_FAMILIES`：Apple Symbols、STIX Two Math、Segoe UI Symbol、Cambria Math、Noto Sans Math / Symbols / Symbols 2、DejaVu Sans，平台上没有的跳过），公式缺字的后备也加上它们；macOS 上这几个箭头由 Apple Symbols 画。网页读本机符号字体的候选加了 STIX Two Math、Cambria Math、Noto Sans Math。公式里的 `\implies` 一直用 KaTeX 字体，不受影响。还没解决：网页只用随包字体时，代码里的 `⟹` 仍缺（JetBrains Mono、Noto Sans Symbols 2 都没有）。
+**测试**：单元 136（新加正文、标题、行内代码、代码块、表格里的长箭头不许是缺字形，只在 macOS 上查）；编辑场景、macOS 和网页真实按键 192 个、Swift 包接口、网页完整版接口检查通过。
