@@ -441,4 +441,46 @@ mod tests {
         e.layout(640.0);
         assert!(!e.set_hover(1.0, y) || e.fold_hover.is_none());
     }
+
+    /// The arrow of the third heading ("# C") at the left margin.
+    fn arrow_of_c(e: &mut Engine) -> (usize, f32, f32) {
+        e.page.left = 40.0;
+        e.layout(640.0);
+        let s = e.sections()[2].clone();
+        let (top, h) = e.heading_line(&s).unwrap();
+        (s.start, e.content_x - 15.0, top + h / 2.0)
+    }
+
+    #[test]
+    fn moving_after_a_press_on_the_arrow_selects_nothing() {
+        let mut e = engine();
+        let (_, x, y) = arrow_of_c(&mut e);
+        let caret = DOC.find("one").unwrap() + 1;
+        e.set_selection(caret, caret);
+        e.mouse_down(x, y, 1, false);
+        // A trackpad click moves a few pixels before it lets go; mouseDragged follows.
+        e.mouse_drag(x + 3.0, y + 2.0);
+        e.mouse_drag(x + 40.0, y + 6.0);
+        assert_eq!((e.ed.anchor, e.ed.focus), (caret, caret));
+        // A press on text afterwards drags a selection as before ("# C" is folded now).
+        let at = DOC.find("two").unwrap();
+        e.layout(640.0);
+        let r = e.caret_rect(at, Affinity::Downstream).unwrap();
+        e.mouse_down(r.0 + 1.0, r.1 + r.3 / 2.0, 1, false);
+        let end = e.caret_rect(at + 3, Affinity::Upstream).unwrap();
+        e.mouse_drag(end.0, end.1 + end.3 / 2.0);
+        assert_eq!((e.ed.anchor, e.ed.focus), (at, at + 3));
+    }
+
+    #[test]
+    fn a_quick_second_press_on_the_arrow_opens_it_again() {
+        let mut e = engine();
+        let (h, x, y) = arrow_of_c(&mut e);
+        e.mouse_down(x, y, 1, false);
+        assert_eq!(e.folds(), &[h]);
+        e.layout(640.0);
+        // The system counts it as a double click.
+        e.mouse_down(x, y, 2, false);
+        assert!(e.folds().is_empty());
+    }
 }

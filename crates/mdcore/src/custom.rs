@@ -231,4 +231,38 @@ mod tests {
         assert_eq!(s.get(b).unwrap().height, Some(20.0));
         assert!(s.next_request().is_none());
     }
+
+    #[test]
+    fn a_press_that_opens_a_custom_block_selects_nothing() {
+        use crate::layout::Engine;
+        let src = "intro text\n\n```grapher\nplane\nparam a = 1.5 [0.5, 3]\n```\n\nafter\n";
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.customs.register("grapher");
+        e.set_text(src.into());
+        e.layout(600.0);
+        while let Some((id, _)) = e.customs.next_request() {
+            e.customs.set_height(id, 200.0);
+        }
+        e.layout(600.0);
+        let f = e.custom_frames()[0].clone();
+        // Lower in the drawing: where the source's first line ends up shorter than the point.
+        let (x, y) = (f.x + f.w * 0.6, f.y + 20.0);
+        e.set_selection(3, 3);
+        e.mouse_down(x, y, 1, false);
+        // The source opens above the drawing, the caret at the start of its body.
+        let block = src.find("plane").unwrap();
+        assert_eq!((e.ed.anchor, e.ed.focus), (block, block));
+        assert!(e.custom_frames()[0].y > f.y + 30.0, "the source is laid out above the drawing");
+        // A trackpad click moves a few pixels before it lets go.
+        e.mouse_drag(x + 2.0, y + 1.0);
+        e.mouse_drag(x + 30.0, y + 25.0);
+        assert_eq!((e.ed.anchor, e.ed.focus), (block, block));
+        // Pressing in the source now drags a selection as usual.
+        let r = e.caret_rect(block, parley::Affinity::Downstream).unwrap();
+        e.mouse_down(r.0 + 1.0, r.1 + r.3 / 2.0, 1, false);
+        let end = e.caret_rect(block + 3, parley::Affinity::Upstream).unwrap();
+        e.mouse_drag(end.0, end.1 + end.3 / 2.0);
+        assert_eq!((e.ed.anchor, e.ed.focus), (block, block + 3));
+    }
 }

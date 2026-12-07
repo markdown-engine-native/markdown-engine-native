@@ -173,6 +173,8 @@ struct Change {
 enum Drag {
     #[default]
     Char,
+    /// The press hit an arrow, a button or a check box: moving the pointer selects nothing.
+    None,
     Word(usize, usize),
     Line(usize, usize),
 }
@@ -1773,20 +1775,23 @@ impl Engine {
     pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
         let open = self.ed.open_line.take();
         self.ed.bar_drag = None;
+        // Paths that start a selection set their own kind; the rest (arrows, buttons) select nothing.
+        self.ed.drag = Drag::None;
         // A wide table's scroll bar.
         if self.bar_press(x, y) {
             return;
         }
-        // A heading's fold arrow, or the ⋯ of a folded one.
+        // A heading's fold arrow, or the ⋯ of a folded one. Every press toggles, so a quick second
+        // press (clicks == 2) opens what the first one folded.
         if let Some(h) = self.fold_target_at(x, y) {
-            if clicks == 1 && !shift {
+            if !shift {
                 self.toggle_fold(h);
             }
             return;
         }
         // The ▸ / ▾ of a `<details>`.
         if let Some(start) = self.details_at(x, y) {
-            if clicks == 1 && !shift {
+            if !shift {
                 self.toggle_details(start);
             }
             return;
@@ -1800,10 +1805,11 @@ impl Engine {
         }
         // Text in an embedded note or an HTML block: selected there (aside.rs).
         if self.aside_press(x, y, clicks, shift) {
+            self.ed.drag = Drag::Char;
             self.relayout();
             return;
         }
-        let (p, affinity, checkbox) = self.hit(x, y);
+        let (p, affinity, checkbox, on_text) = self.hit_at(x, y);
         if let Some(bx) = checkbox {
             if clicks == 1 && !shift && self.editable {
                 let on = self.text[bx.clone()].contains(' ');
@@ -1818,6 +1824,9 @@ impl Engine {
             self.ed.open_line = open;
         }
         let p = self.snap(p, 0);
+        // How the block under the press looks now: a press on a block drawn whole opens its source.
+        let shape = |e: &Self| e.block_index(p).map(|i| (e.placed[i].block.height, e.placed[i].block.places.len()));
+        let before = shape(self);
         match clicks {
             0 | 1 => {
                 if !shift {
@@ -1843,15 +1852,22 @@ impl Engine {
         }
         self.ed.preferred_x = None;
         self.relayout();
+        // It did: what was under the pointer moved away (the source is laid out in its place), so a
+        // trackpad's few pixels of movement would select from the block's start to wherever the
+        // pointer now is in the source. This press selects nothing.
+        if clicks <= 1 && !shift && !on_text && shape(self) != before {
+            self.ed.drag = Drag::None;
+        }
     }
 
     pub fn mouse_drag(&mut self, x: f32, y: f32) {
-        if self.bar_drag(x) || self.aside_drag(x, y) {
+        if self.bar_drag(x) || matches!(self.ed.drag, Drag::None) || self.aside_drag(x, y) {
             return;
         }
         let (p, affinity, _) = self.hit(x, y);
         let p = self.snap(p, 0);
         match self.ed.drag.clone() {
+            Drag::None => return,
             Drag::Char => {
                 self.ed.focus = p;
                 self.ed.affinity = affinity;

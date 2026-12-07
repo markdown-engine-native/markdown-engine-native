@@ -3079,8 +3079,15 @@ impl Engine {
     /// Source offset under the document point (x, y), the affinity there, and the checkbox under
     /// the point if any.
     pub(crate) fn hit(&mut self, x: f32, y: f32) -> (usize, Affinity, Option<R>) {
+        let (p, affinity, checkbox, _) = self.hit_at(x, y);
+        (p, affinity, checkbox)
+    }
+
+    /// `hit`, and whether the point is on text (false: on a block drawn whole, such as a formula,
+    /// an image or a custom block, whose target is its source start).
+    pub(crate) fn hit_at(&mut self, x: f32, y: f32) -> (usize, Affinity, Option<R>, bool) {
         if self.placed.is_empty() {
-            return (0, Affinity::Downstream, None);
+            return (0, Affinity::Downstream, None, false);
         }
         let i = self.placed.partition_point(|b| b.y + b.block.height < y).min(self.placed.len() - 1);
         // In a gap between blocks, take the nearer one.
@@ -3099,7 +3106,7 @@ impl Engine {
         }
         for t in &block.targets {
             if t.kind == TargetKind::Checkbox && px >= t.x && px <= t.x + t.w && py >= t.y && py <= t.y + t.h {
-                return (base + t.src.start, Affinity::Downstream, Some(base + t.src.start..base + t.src.end));
+                return (base + t.src.start, Affinity::Downstream, Some(base + t.src.start..base + t.src.end), false);
             }
         }
         let dist = |x0: f32, y0: f32, w: f32, h: f32| {
@@ -3112,7 +3119,7 @@ impl Engine {
         let in_cell = |p: &&ParaPlace| cell.is_none_or(|c| p.x >= c.x && p.x < c.x + c.w && p.y >= c.y && p.y < c.y + c.h);
         let best_place = block.places.iter().filter(in_cell).map(|p| (dist(p.x, p.y, p.w, p.h), p)).min_by(|a, b| a.0.total_cmp(&b.0));
         if let (Some(c), None) = (cell, &best_place) {
-            return (base + c.src.end, Affinity::Downstream, None);
+            return (base + c.src.end, Affinity::Downstream, None, true);
         }
         let best_target = block
             .targets
@@ -3129,13 +3136,13 @@ impl Engine {
             let (_, place) = best_place.expect("checked above");
             let (lx, ly) = (px - place.x, py - place.y);
             return match self.with_layout(place, |l| Cursor::from_point(l, lx, ly)) {
-                Some(c) => (base + disp_to_src(&place.runs, c.index()), c.affinity(), None),
-                None => (base + place.src.start, Affinity::Downstream, None),
+                Some(c) => (base + disp_to_src(&place.runs, c.index()), c.affinity(), None, true),
+                None => (base + place.src.start, Affinity::Downstream, None, true),
             };
         }
         match best_target {
-            Some((_, t)) => (base + t.src.start, Affinity::Downstream, None),
-            None => (base, Affinity::Downstream, None),
+            Some((_, t)) => (base + t.src.start, Affinity::Downstream, None, false),
+            None => (base, Affinity::Downstream, None, false),
         }
     }
 
