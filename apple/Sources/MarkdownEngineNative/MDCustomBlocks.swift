@@ -7,11 +7,17 @@ public struct MDCustomBlockContext {
     public let replaceSource: (String) -> Void
     /// Puts the caret in the block's source (the source is then shown above the result).
     public let editSource: () -> Void
+    /// The block's drawing changed size while its source did not (folded, expanded): the editor
+    /// asks `height(source:width:)` again and lays out again; the content below moves. The view
+    /// stays (only its frame changes), so state kept in it survives. Does nothing in read-only views.
+    public let remeasure: () -> Void
 
-    public init(id: UInt32, replaceSource: @escaping (String) -> Void, editSource: @escaping () -> Void) {
+    public init(id: UInt32, replaceSource: @escaping (String) -> Void, editSource: @escaping () -> Void,
+                remeasure: @escaping () -> Void = {}) {
         self.id = id
         self.replaceSource = replaceSource
         self.editSource = editSource
+        self.remeasure = remeasure
     }
 }
 
@@ -47,6 +53,7 @@ public final class MDCustomBlocks {
     /// Set by the view showing the blocks.
     var replaceSource: ((UInt32, String) -> Void)?
     var editSource: ((UInt32) -> Void)?
+    var remeasure: ((UInt32) -> Void)?
 
     public init(engine: MDEngine) {
         self.engine = engine
@@ -84,7 +91,8 @@ public final class MDCustomBlocks {
                 let ctx = MDCustomBlockContext(
                     id: id,
                     replaceSource: { [weak self] s in self?.replaceSource?(id, s) },
-                    editSource: { [weak self] in self?.editSource?(id) })
+                    editSource: { [weak self] in self?.editSource?(id) },
+                    remeasure: { [weak self] in self?.remeasure?(id) })
                 view = p.makeView(source: info.source, width: f.rect.width, context: ctx)
                 views[f.id] = view
                 container.addSubview(view)

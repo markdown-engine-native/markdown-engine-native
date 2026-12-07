@@ -284,6 +284,10 @@ bool md_custom_next_request(MdEngine *e, uint32_t *id, const uint8_t **lang, siz
 bool md_custom_info(const MdEngine *e, uint32_t id, const uint8_t **lang, size_t *lang_len,
                     const uint8_t **source, size_t *source_len);
 void md_custom_set_height(MdEngine *e, uint32_t id, float height);
+// Measure block id again with the same source and width (the host's drawing changed size, e.g.
+// folded): it comes back from md_custom_next_request under the same id, the old height staying
+// until md_custom_set_height. Lay out again after answering. False for an unknown id.
+bool md_custom_remeasure(MdEngine *e, uint32_t id);
 size_t md_custom_frames(const MdEngine *e, MdCustomFrame *out, size_t cap);
 
 // Embedded notes: with md_set_embeds(e, true) (off by default: such lines stay links), ![[note]] /

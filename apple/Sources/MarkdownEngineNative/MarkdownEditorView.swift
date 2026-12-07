@@ -453,6 +453,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             self.window?.makeFirstResponder(self)
             self.select(NSRange(location: f.sourceStart, length: 0))
         }
+        customBlocks?.remeasure = { [weak self] id in
+            guard let self, self.engine.remeasureCustom(id) else { return }
+            self.refresh()
+        }
     }
 
     public override func viewDidChangeEffectiveAppearance() {

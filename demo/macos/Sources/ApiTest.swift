@@ -404,6 +404,18 @@ enum ApiTest {
         check(provider.views == 2, "a new source gets a new view")
         provider.context?.editSource()
         check(view.selectedRange().location == 8, "editSource puts the caret in the source")
+        // Folding: the view asks to be measured again; it keeps its view, the text below moves.
+        view.window?.makeFirstResponder(nil)
+        view.setText("```plot\ny = x\n```\n\nbelow")
+        let kept = view.subviews.first
+        let made = provider.views
+        let tallDoc = engine.docHeight
+        provider.height = 20
+        provider.context?.remeasure()
+        check(provider.views == made && view.subviews.first === kept && kept?.frame.height == 20,
+              "remeasure keeps the view and gives it the new height (\(String(describing: kept?.frame.height)))")
+        check(abs(tallDoc - engine.docHeight - 60) < 1, "remeasure moves the text below (\(tallDoc) → \(engine.docHeight))")
+        provider.height = 80
         let stat = MarkdownStaticView()
         let statBlocks = MDCustomBlocks(engine: stat.engine)
         statBlocks.register("plot", provider)
@@ -706,7 +718,8 @@ enum ApiTest {
     final class WriteBackProvider: MDCustomBlockProvider {
         var views = 0
         var context: MDCustomBlockContext?
-        func height(source: String, width: CGFloat) -> CGFloat { 80 }
+        var height: CGFloat = 80
+        func height(source: String, width: CGFloat) -> CGFloat { height }
         func makeView(source: String, width: CGFloat, context: MDCustomBlockContext) -> NSView {
             views += 1
             self.context = context

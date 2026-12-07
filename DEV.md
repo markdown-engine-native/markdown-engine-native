@@ -58,7 +58,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 | `MDVault` | 笔记库里按文件名找文件：`find("cat.png", near: 文档所在文件夹)`；写了部分路径（`img/cat.png`）的按路径结尾匹配；重名时文档所在文件夹优先，其次路径最短；跳过隐藏文件夹（`.obsidian`、`.git`）；第一次查找时读一遍库，文件变了调 `reload()`。`MDImageLoader.vault` 设上后，文档旁边找不到的图片就到库里找 |
 | `engine.wikiEmbedsAreImages` | 每个 `![[…]]` 都当图片，不看扩展名（默认关；C 接口 `md_set_wiki_images`，安卓 `setWikiImages`），给 `![[…]]` 一律是图片、而且除了名称还带别的信息的宿主（Perch 的 `![[名称|UUID]]`）：最后一段是尺寸（`300`、`300x200`）时作为尺寸，其余的整段（`名称|UUID`）作为图片地址交给 `resolve`，同名不同 UUID 是两张图；占位文字用名称。要在设文字之前设（改了会重新解析） |
 | `MDImageViewer` | 内置的大图查看器：单独的窗口，适应屏幕，双指或 ⌘+ / ⌘− / ⌘0 缩放，Esc 关闭；`windows` 是打开着的窗口 |
-| `MDCustomBlocks` + `MDCustomBlockProvider` | 自定义块：宿主报高度、给可交互视图（编辑视图里盖上去）、给静态图（只读视图里画）；视图经 `MDCustomBlockContext` 写回源码、把光标放进源码 |
+| `MDCustomBlocks` + `MDCustomBlockProvider` | 自定义块：宿主报高度、给可交互视图（编辑视图里盖上去）、给静态图（只读视图里画）；视图经 `MDCustomBlockContext` 写回源码、把光标放进源码、`remeasure()` 请引擎重新问高度（源码不变，比如折叠；视图保留，只改位置和大小；C 接口 `md_custom_remeasure`，只读视图里不起作用） |
 | `MDStrings.localize` | 视图里的文字（右键菜单）；默认按 App 的语言选中文或英文，宿主可换成自己的本地化 |
 
 可编辑视图的宿主接口：`setText`（不算用户改动）、`onTextChange`（给出新全文）、`select(_:scrollToVisible:)`、`replace(_:with:)`（一步撤销）、

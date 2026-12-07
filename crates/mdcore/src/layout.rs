@@ -4425,6 +4425,28 @@ mod tests {
     }
 
     #[test]
+    fn custom_blocks_are_measured_again_on_request() {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.customs.register("anim");
+        e.set_text("```anim\nstep 1\n```\n\nbelow".into());
+        e.layout(640.0);
+        let (id, _) = e.customs.next_request().map(|(i, en)| (i, en.width)).unwrap();
+        e.customs.set_height(id, 200.0);
+        let tall = e.layout(640.0);
+        // Folded: same source, asked again under the same id; the old height until answered.
+        assert!(e.customs.remeasure(id));
+        e.layout(640.0);
+        assert_eq!(e.custom_frames()[0].h, 200.0, "keeps its height (and its view) while asked");
+        assert_eq!(e.customs.next_request().map(|(i, _)| i), Some(id));
+        e.customs.set_height(id, 30.0);
+        let short = e.layout(640.0);
+        let f = e.custom_frames();
+        assert_eq!((f.len(), f[0].id, f[0].h), (1, id, 30.0));
+        assert!((tall - short - 170.0).abs() < 0.5, "the text below moves up: {tall} → {short}");
+    }
+
+    #[test]
     fn front_matter_is_a_panel_until_the_caret_enters_it() {
         let mut e = Engine::new(false, 15.0);
         e.editable = true;

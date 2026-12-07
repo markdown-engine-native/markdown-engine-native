@@ -1235,6 +1235,17 @@ pub unsafe extern "C" fn md_custom_set_height(e: *mut Engine, id: u32, height: f
     })
 }
 
+/// Asks to measure custom block `id` again although its source and width did not change (the
+/// host's drawing changed size, e.g. folded). It comes back from md_custom_next_request under the
+/// same id; until md_custom_set_height the old height stays. False for an unknown id.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_custom_remeasure(e: *mut Engine, id: u32) -> bool {
+    guard(move || unsafe { &mut *e }.customs.remeasure(id))
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct MdCustomFrame {

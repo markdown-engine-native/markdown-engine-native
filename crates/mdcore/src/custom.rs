@@ -79,6 +79,8 @@ pub struct CustomEntry {
     /// Answered height for `width`; None while asked / not asked yet.
     pub height: Option<f32>,
     requested: bool,
+    /// The host asked to measure again (same source and width); the old height stays until it answers.
+    stale: bool,
 }
 
 /// Where a custom block is, for the host to place its view (block-relative while laid out,
@@ -128,7 +130,7 @@ impl CustomStore {
             Some(&id) => id,
             None => {
                 let id = self.entries.len() as u32;
-                self.entries.push(CustomEntry { lang: key.0.clone(), source: key.1.clone(), width, height: None, requested: false });
+                self.entries.push(CustomEntry { lang: key.0.clone(), source: key.1.clone(), width, height: None, requested: false, stale: false });
                 self.ids.insert(key, id);
                 id
             }
@@ -138,6 +140,7 @@ impl CustomStore {
             e.width = width;
             e.height = None;
             e.requested = false;
+            e.stale = false;
         }
         id
     }
@@ -146,9 +149,19 @@ impl CustomStore {
         self.entries.get(id as usize)
     }
 
+    /// Asks the host to measure block `id` again at its width (its drawing changed size while the
+    /// source did not, e.g. folded). The old height stays until the answer, so the block keeps its
+    /// id, frame and view. False for an unknown id.
+    pub fn remeasure(&mut self, id: u32) -> bool {
+        let Some(e) = self.entries.get_mut(id as usize) else { return false };
+        e.stale = true;
+        e.requested = false;
+        true
+    }
+
     /// The next block the host has not been asked to measure.
     pub fn next_request(&mut self) -> Option<(u32, &CustomEntry)> {
-        let i = self.entries.iter().position(|e| !e.requested && e.height.is_none())?;
+        let i = self.entries.iter().position(|e| !e.requested && (e.height.is_none() || e.stale))?;
         self.entries[i].requested = true;
         Some((i as u32, &self.entries[i]))
     }
@@ -158,6 +171,7 @@ impl CustomStore {
         if let Some(e) = self.entries.get_mut(id as usize) {
             e.height = Some(height.max(0.0));
             e.requested = true;
+            e.stale = false;
         }
     }
 
@@ -205,6 +219,16 @@ mod tests {
         let mut asked = vec![s.next_request().map(|(i, e)| (i, e.width)).unwrap(), s.next_request().map(|(i, e)| (i, e.width)).unwrap()];
         asked.sort_by_key(|x| x.0);
         assert_eq!(asked, [(a, 400.0), (b, 600.0)]);
+        assert!(s.next_request().is_none());
+        // Measured again on request: same id and width, the old height kept until the answer.
+        s.set_height(a, 120.0);
+        s.set_height(b, 90.0);
+        assert!(s.remeasure(b) && !s.remeasure(99));
+        assert_eq!(s.get(b).unwrap().height, Some(90.0));
+        assert_eq!(s.next_request().map(|(i, e)| (i, e.width)), Some((b, 600.0)));
+        assert!(s.next_request().is_none());
+        s.set_height(b, 20.0);
+        assert_eq!(s.get(b).unwrap().height, Some(20.0));
         assert!(s.next_request().is_none());
     }
 }

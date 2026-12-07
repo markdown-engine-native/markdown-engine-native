@@ -446,6 +446,13 @@ public final class MDEngine {
         md_custom_set_height(raw, id, Float(height))
     }
 
+    /// Measure custom block `id` again with the same source and width (its view changed size, e.g.
+    /// folded): it comes back from `nextCustomRequest` under the same id, keeping its old height
+    /// until answered. False for an unknown id.
+    @discardableResult public func remeasureCustom(_ id: UInt32) -> Bool {
+        md_custom_remeasure(raw, id)
+    }
+
     public func customFrames() -> [CustomFrame] {
         let n = md_custom_frames(raw, nil, 0)
         guard n > 0 else { return [] }
