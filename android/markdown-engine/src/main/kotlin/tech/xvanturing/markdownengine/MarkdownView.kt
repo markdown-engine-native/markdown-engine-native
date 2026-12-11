@@ -129,6 +129,47 @@ open class MarkdownView internal constructor(
             field = v
             invalidate()
         }
+    /** Shows only the first lines (0: all), the last ending in "…" when more follows ([MdEngine.setMaxLines]); the height stops there. */
+    var maxLines: Int = 0
+        set(v) {
+            field = v
+            engine.setMaxLines(v)
+            relayout(force = true)
+        }
+
+    /** Lines were left out ([maxLines]). */
+    val truncated: Boolean get() = engine.truncated
+
+    /** Backgrounds under the text: source ranges (UTF-16) and ARGB colours, replacing the previous ones ([MdEngine.setHighlights]). */
+    fun setHighlights(ranges: List<Pair<IntRange, Int>>) {
+        engine.setHighlights(ranges)
+        invalidate()
+    }
+
+    /**
+     * Off: the view handles no touch at all (no word selection, no handles, no link taps, no
+     * sideways scrolling of wide tables): taps and long presses go to the parent (its onClick),
+     * e.g. an exercise's option chosen by tapping its text. A selection there is cleared.
+     */
+    var selectable = true
+        set(v) {
+            field = v
+            if (!v) {
+                actionMode?.finish()
+                val s = engine.selection
+                if (s[1] > 0) engine.select(s[0], 0)
+                handles = Handles.NONE
+                invalidate()
+            }
+        }
+
+    /**
+     * More items for the menu over a selection, after the view's own (copy, select all…): worked
+     * out each time the menu opens, for the selected source range (UTF-16 [start], [end]). A tap
+     * on one closes the menu, then runs it.
+     */
+    var selectionMenuItems: ((start: Int, end: Int) -> List<Pair<String, () -> Unit>>)? = null
+
     /** Loads the picture for an image source (relative paths are the host's to resolve), or null. */
     var images: ((String) -> Bitmap?)? = null
 
@@ -138,6 +179,28 @@ open class MarkdownView internal constructor(
      * animations off). Its intrinsic size is the picture's size.
      */
     var imageDrawable: ((String) -> Drawable?)? = null
+
+    /**
+     * Asks [imageDrawable] / [images] again for these image sources (null: every picture of the
+     * document), e.g. once a picture fetched in the background is ready. Until then a source
+     * answered with null shows as a placeholder with its alternative text. The callbacks run on
+     * the main thread while laying out: decode large pictures in the background, answer null,
+     * then call this.
+     */
+    fun reloadImages(sources: Collection<String>? = null) {
+        val list = sources ?: generateSequence(0) { it + 1 }.map { engine.imageSource(it) }.takeWhile { it != null }.filterNotNull().toList()
+        var any = false
+        for (src in list.toSet()) {
+            val id = engine.reloadImage(src) ?: continue
+            bitmaps.remove(id)
+            drawables.remove(id)?.let { d ->
+                (d as? Animatable)?.stop()
+                if (d.callback === this) d.callback = null
+            }
+            any = true
+        }
+        if (any) relayout(force = true)
+    }
 
     /** A picture was tapped (in an editor: double-tapped): return true when handled; otherwise it opens in [MdImageViewer]. */
     var onImageClick: ((MdImageClick) -> Boolean)? = null
@@ -278,6 +341,8 @@ open class MarkdownView internal constructor(
         lastRevision = engine.revision
         lastSelection = engine.selection.toList()
         scrollTop = 0f
+        // The pictures are dropped: the engine asks for them again (a list row reused for another reply).
+        engine.resetImages()
         bitmaps.clear()
         clearDrawables()
         removeBlockViews()
@@ -649,6 +714,8 @@ open class MarkdownView internal constructor(
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Not selectable: every touch goes to the parent (an exercise's option is tapped as a whole).
+        if (!selectable) return false
         // An editor scrolls itself; a reader in a list leaves vertical moves to the list.
         if (event.actionMasked == MotionEvent.ACTION_DOWN && !fits) parent?.requestDisallowInterceptTouchEvent(true)
         if (handleTouch(event)) return true
@@ -917,6 +984,8 @@ open class MarkdownView internal constructor(
     // Selection menu and clipboard
     // ---------------------------------------------------------------------------------------
 
+    private var hostItems: List<Pair<String, () -> Unit>> = emptyList()
+
     private fun startSelectionMenu() {
         actionMode?.finish()
         actionMode = startActionMode(object : ActionMode.Callback2() {
@@ -934,12 +1003,21 @@ open class MarkdownView internal constructor(
                     }
                 }
                 menu.add(0, android.R.id.selectAll, 4, android.R.string.selectAll)
+                hostItems = if (selected) engine.selection.let { sel -> selectionMenuItems?.invoke(sel[0], sel[0] + sel[1]) }.orEmpty() else emptyList()
+                hostItems.forEachIndexed { k, (title, _) -> menu.add(0, HOST_ITEM + k, 10 + k, title) }
                 return true
             }
 
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
 
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+                val k = item.itemId - HOST_ITEM
+                if (k in hostItems.indices) {
+                    val run = hostItems[k].second
+                    mode.finish()
+                    run()
+                    return true
+                }
                 contextAction(item.itemId)
                 if (item.itemId != android.R.id.selectAll) mode.finish()
                 return true
@@ -1473,6 +1551,9 @@ open class MarkdownView internal constructor(
     companion object {
         /** Body text size in dp (scaled by the system font size). */
         const val BASE_SIZE = 16f
+
+        /** Menu item ids of [selectionMenuItems] (after the view's own). */
+        private const val HOST_ITEM = 0x4D440000
 
         /** Marks what these views copied (an extra of the clip's description): pasting it back takes the Markdown, not the HTML. */
         const val MARKDOWN_FLAVOUR = "tech.xvanturing.markdownengine.markdown"

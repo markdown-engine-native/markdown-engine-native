@@ -1712,6 +1712,29 @@ pub unsafe extern "C" fn md_custom_replace_source(e: *mut Engine, id: u32, utf8:
     })
 }
 
+/// Shows only the first `lines` lines (0: all), the last one ending in "…" when more follows
+/// (maxlines.rs: wrapped lines, a display formula, a table row each count one). Takes effect at
+/// the next `md_layout`, whose height then stops after that line.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_max_lines(e: *mut Engine, lines: u32) {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.max_lines = lines;
+    })
+}
+
+/// Whether the last layout left lines out (`md_set_max_lines`).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_truncated(e: *const Engine) -> bool {
+    guard(move || unsafe { &*e }.truncation.is_some())
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct MdHighlight {

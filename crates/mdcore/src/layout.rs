@@ -512,6 +512,10 @@ pub struct Engine {
     font_generation: u64,
     /// Host highlights drawn under the text: (source range, colour).
     pub underlays: Vec<(R, u32)>,
+    /// Show only the first lines (maxlines.rs); 0: all.
+    pub max_lines: u32,
+    /// Where the last layout cut the document for `max_lines`.
+    pub(crate) truncation: Option<crate::maxlines::Truncation>,
     /// Properties panel (front matter): collapsed to its header (the host keeps the state).
     pub properties_collapsed: bool,
     /// The panel header's text (the host's language).
@@ -627,6 +631,8 @@ impl Engine {
             theme_families: Vec::new(),
             font_generation: crate::fonts::generation(),
             underlays: Vec::new(),
+            max_lines: 0,
+            truncation: None,
             properties_collapsed: false,
             properties_label: "Properties".to_string(),
             properties_bar: false,
@@ -1159,6 +1165,8 @@ impl Engine {
         let gen_ = self.generation;
         self.para_cache.retain(|_, e| e.used == gen_);
         self.placed = placed;
+        self.truncation = self.work_out_truncation();
+        let y = self.truncation.as_ref().map_or(y, |t| t.cut);
         self.doc_height = y + if pg.bottom >= 0.0 { pg.bottom } else { base * 2.0 };
         self.stats.layout_ms = ms(t0);
         // The caret moved into a wide table's hidden part: scroll the table to show it.
@@ -1211,6 +1219,12 @@ impl Engine {
     pub fn paint(&mut self, y0: f32, y1: f32) {
         let t0 = Instant::now();
         self.paint_buf.clear();
+        // A line limit (maxlines.rs): nothing below the last line shown.
+        let cut = self.truncation.as_ref().map(|t| t.cut);
+        let y1 = cut.map_or(y1, |c| y1.min(c));
+        if let Some(c) = cut {
+            self.paint_buf.push(&Item::Clip { x: -1e6, y: -1e6, w: 2e6, h: c + 1e6 }, 0.0, 0.0);
+        }
         let start = self.placed.partition_point(|p| p.y + p.block.height < y0);
         if let Some((h, items, _)) = &self.bar {
             if self.bar_y < y1 && self.bar_y + h > y0 {
@@ -1241,8 +1255,16 @@ impl Engine {
             if p.y > y1 {
                 break;
             }
-            for it in &p.block.items {
-                self.paint_buf.push(it, self.content_x, p.y);
+            if self.truncation.is_some() {
+                for it in &p.block.items {
+                    if let Some(it) = self.truncated_item(it, self.content_x, p.y) {
+                        self.paint_buf.push(&it, self.content_x, p.y);
+                    }
+                }
+            } else {
+                for it in &p.block.items {
+                    self.paint_buf.push(it, self.content_x, p.y);
+                }
             }
             // Wide tables: a scroll bar under each.
             for s in &p.block.scrolls {
@@ -1284,6 +1306,12 @@ impl Engine {
                     self.paint_buf.push(&item, 0.0, 0.0);
                 }
             }
+        }
+        if let Some(el) = self.truncation.as_ref().and_then(|t| t.ellipsis.as_ref()) {
+            self.paint_buf.push(&el.item, 0.0, 0.0);
+        }
+        if cut.is_some() {
+            self.paint_buf.push(&Item::Unclip, 0.0, 0.0);
         }
         self.stats.cmds = self.paint_buf.cmds.len() as u32;
         self.stats.glyphs = self.paint_buf.glyph_ids.len() as u32;

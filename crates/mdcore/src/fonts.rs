@@ -198,7 +198,7 @@ fn postscript_name(data: &[u8], index: u32) -> Option<String> {
     Some(name.to_string())
 }
 
-fn glyph_in(data: &[u8], index: u32, ch: u32) -> Option<u16> {
+pub(crate) fn glyph_in(data: &[u8], index: u32, ch: u32) -> Option<u16> {
     let font = FontRef::from_index(data, index).ok()?;
     let gid = font.charmap().map(ch)?;
     u16::try_from(gid.to_u32()).ok().filter(|&g| g != 0)

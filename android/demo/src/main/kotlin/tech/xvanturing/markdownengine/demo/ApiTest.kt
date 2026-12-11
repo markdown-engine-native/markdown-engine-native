@@ -226,6 +226,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         embedSelection()
         vault()
         svg()
+        textBlocks()
         staticViews(table, cells)
         next(0)
     }
@@ -706,6 +707,74 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         }
     }
 
+    /**
+     * MdTextBlock (a bubble drawn on a page's canvas): height, a line limit with "…", drawing into a
+     * bitmap, a picture that arrives later; the views' maxLines; a picture asked for again after setText.
+     */
+    private fun textBlocks() {
+        step {
+            val long = "第一行文字，" + "很长的批注内容，".repeat(60)
+            val block = tech.xvanturing.markdownengine.MdTextBlock(240f, 15f)
+            block.markdown = long
+            val full = block.height
+            block.maxLines = 3
+            val cut = block.height
+            check(block.truncated && cut < full / 3 && cut > 15f * 3, "MdTextBlock: three lines of a long note ($cut of $full)")
+            val bmp = android.graphics.Bitmap.createBitmap((240 * density).toInt(), (cut * density).toInt() + 1, android.graphics.Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(bmp)
+            c.drawColor(android.graphics.Color.WHITE)
+            c.scale(density, density)
+            block.draw(c)
+            runCatching { java.io.File(activity.filesDir, "textblock.png").outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+            // Ink on the last line, near its right end (the "…").
+            val y = ((cut - 8f) * density).toInt()
+            val inkRight = (bmp.width - 1 downTo 0).firstOrNull { bmp.getPixel(it, y) != android.graphics.Color.WHITE } ?: -1
+            check(inkRight > bmp.width * 0.8, "MdTextBlock: the last line runs to its end with \"…\" (ink up to ${inkRight}px of ${bmp.width})")
+            block.maxLines = 0
+            check(!block.truncated && block.height == full, "MdTextBlock: no limit, the whole note")
+            // A picture that arrives later: null first, then reloadImages.
+            val pic = android.graphics.Bitmap.createBitmap(200, 120, android.graphics.Bitmap.Config.ARGB_8888)
+            var ready = false
+            var asked = 0
+            var changed = 0
+            block.images = { asked++; if (ready) pic else null }
+            block.onChange = { changed++ }
+            block.markdown = "图：\n\n![](a.png)\n"
+            val before = block.height
+            ready = true
+            block.reloadImages(listOf("a.png"))
+            val after = block.height
+            check(asked == 2 && changed == 1 && after > before + 50f, "MdTextBlock: reloadImages asks again and calls onChange ($asked asks, $changed changes, $before → $after)")
+            block.close()
+        }
+        step {
+            // The view: maxLines, and a picture asked for again after setText (a reused list row).
+            val r = MarkdownStaticView(activity)
+            r.layout(0, 0, (300 * density).toInt(), 10)
+            r.markdown = "很长的回复内容，".repeat(80)
+            val full = r.heightForWidth((300 * density).toInt())
+            r.maxLines = 2
+            val two = r.heightForWidth((300 * density).toInt())
+            check(r.truncated && two < full / 4, "MarkdownStaticView.maxLines: two lines (${two}px of ${full}px)")
+            val pic = android.graphics.Bitmap.createBitmap(200, 120, android.graphics.Bitmap.Config.ARGB_8888)
+            var asked = 0
+            r.maxLines = 0
+            r.images = { asked++; pic }
+            r.markdown = "![](p.png)"
+            r.markdown = "![](p.png)"
+            check(asked == 2, "setText asks for its pictures again ($asked asks)")
+            var later: android.graphics.Bitmap? = null
+            r.images = { later }
+            r.markdown = "![](q.png)"
+            val h0 = r.heightForWidth((300 * density).toInt())
+            later = pic
+            r.reloadImages()
+            val h1 = r.heightForWidth((300 * density).toInt())
+            check(h1 > h0, "MarkdownView.reloadImages: the picture that arrived later is shown (${h0}px → ${h1}px)")
+            r.close()
+        }
+    }
+
     /** MdSvg: an SVG decoded to a drawable of its own size, drawn in the view. */
     private fun svg() {
         val src = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"60\"><rect width=\"120\" height=\"60\" fill=\"#1971C2\"/></svg>"
@@ -814,6 +883,8 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             }
         }
         val input = EditText(activity)
+        var menuAsked: Pair<Int, Int>? = null
+        @Suppress("UNUSED_VARIABLE") var menuRan = false
         var link: MdLink? = null
         var tag: String? = null
         step {
@@ -887,6 +958,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         step(400) {
             check(link?.target == "https://example.com/b", "a tap on a link in a reader in a list calls onLinkClick ($link)")
             check(tag == "读书", "a tap on a tag calls onTagClick ($tag)")
+            readers[0].selectionMenuItems = { a, b -> menuAsked = a to b; listOf("高亮" to { menuRan = true }) }
             val f = readers[0].engine.firstRect(1, 0)!!
             send(MotionEvent.ACTION_DOWN, inScroll(readers[0], f.left * density + 4 * density, (f.top + f.bottom) / 2f * density))
         }
@@ -896,6 +968,14 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         }
         step(300) {
             check(readers[0].engine.selectedText.isNotEmpty() && readers[0].handles == MarkdownView.Handles.SELECTION, "a long press in a reader selects a word (\"${readers[0].engine.selectedText}\")")
+            val sel = readers[0].engine.selection
+            check(menuAsked == sel[0] to sel[0] + sel[1], "the selection menu asks selectionMenuItems for the selected range ($menuAsked, selection ${sel.toList()})")
+            // Not selectable: touches go to the parent.
+            readers[4].selectable = false
+            val f = readers[4].engine.firstRect(1, 0)!!
+            val ev = MotionEvent.obtain(SystemClock.uptimeMillis(), SystemClock.uptimeMillis(), MotionEvent.ACTION_DOWN, f.left * density + 4 * density, (f.top + f.bottom) / 2f * density, 0)
+            check(!readers[4].onTouchEvent(ev), "selectable = false: the view leaves touches to its parent")
+            ev.recycle()
             check(input.hasFocus(), "the input field keeps the focus")
             readers.forEach { it.close() }
         }

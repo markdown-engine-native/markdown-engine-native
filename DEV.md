@@ -101,6 +101,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 ```bash
 bash scripts/fetch-android-deps.sh  # 只在第三方依赖变了时跑一次（联网下载到 Gradle 缓存；现在只有 AndroidSVG）
 bash scripts/build-android.sh     # Rust 核心 → jniLibs/arm64-v8a/libmdcore.so，再编出 android/demo/build/outputs/apk/debug/demo-debug.apk
+bash scripts/build-android.sh --lib-only  # 只编 libmdcore.so（引用这个库的 App 用：库的 Kotlin 代码由 App 自己的 Gradle 编）
 bash scripts/test-android.sh      # 没有设备时后台启动模拟器 mdengine_test；引擎测试在设备上跑一遍；App 里跑按键场景；截图
 ```
 
@@ -124,6 +125,16 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 手动启动测试模式：`adb shell am start -n tech.xvanturing.markdownengine.demo/.MainActivity --es mode snapshot --es file wide-table.md --es find 社会主义 --ef hscroll 300`，结果在 App 的 files 目录（`adb shell run-as tech.xvanturing.markdownengine.demo cat files/snapshot.txt`）。
 
 `MarkdownStaticView`（聊天回复、气泡、习题）：`markdown` 设文字；高度等于内容的高度（`onMeasure` 按给的宽度当场排版，图片、嵌入的笔记都算在内），`heightForWidth(px)` 不经过布局直接给出高度；不自己滚动，竖向滑动交给外面的列表，只有横扫宽表格、宽公式时接手（这时不让列表拦截）；默认没有页边、背景透明（`drawsBackground`），尊重内边距（气泡的留白）；不抢焦点，聊天输入框的键盘不会收起；长按选词、拖把手、复制；`onLinkClick`、`onTagClick`。两个视图的引擎在没人调 `close()` 时，等视图被回收后自动释放（列表里的视图）。
+
+行数上限：`maxLines`（两个视图都有；引擎的 `md_set_max_lines`，Swift 是 `MDEngine.setMaxLines`）只显示前几行，后面还有内容时最后一行末尾是「…」；段落折行后每行算一行，独占一行的公式、表格的一行、横线、图片各算一行。先整篇排完再数行（占满一行的块公式不会被当成放不下），高度到最后一行为止；最后一行是公式、表格或图片时不加「…」，直接截掉。`truncated` 表示有没有截掉。从右往左的文字不加「…」，只截掉。
+
+`MdTextBlock`（不经过视图，画到任意 `Canvas` 上：页面上的批注气泡）：`MdTextBlock(宽度, 字号, maxLines)`，设 `markdown` 后 `height` 给出高度（点），`draw(canvas)` 从画布原点开始画，宿主自己平移、缩放、裁剪；捏合缩放只改缩放比例，不重新排版。`linkAt` / `tagAt` 按块内的点取链接、标签。公式在排版时同步排好。图片：`imageDrawable` / `images` 在排版时同步询问，还在加载的先返回 null（画成占位框），拿到后调 `reloadImages(地址)`，`onChange` 通知高度或画面变了。自定义块不画，位置在 `engine.customFrames`。
+
+图片晚到：两个视图的 `images` / `imageDrawable` 在主线程排版时调用。大图不要在回调里同步解码：先返回 null（画成带替代文字的占位框，不会再来问），后台解码完再调 `reloadImages(地址列表)`（不传就是全部），视图重新询问这些图并重新排版。`setText` 会让引擎忘掉以前的图，新文字里的图都会重新询问（列表复用视图时不会画成空框）。
+
+文字底色：`setHighlights(listOf(范围 to ARGB 颜色))`（`MdEngine` 和视图都有，范围是原文的 UTF-16 位置，和 macOS 的 `setHighlights` 一样），不跟着编辑移动，给只读视图用。
+
+选中菜单：`selectionMenuItems = { start, end -> listOf("高亮" to { … }) }`，选中文字时按原文的 UTF-16 范围现算，排在视图自己的几项后面；点了先关菜单再执行。`selectable = false`：视图不处理任何触摸（不选词、不出把手、不点链接、不横扫表格），点按和长按交给父视图（习题选项整块点选）。
 
 `MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`MdSvg`（安卓系统没有 SVG 解码器，用 AndroidSVG 库：`MdSvg.decode(输入流)` 给出按矢量画的 `Drawable`，尺寸是 SVG 写的宽高，没写时用 viewBox，都没有时 300 × 150；在 `imageDrawable` 里遇到 `MdSvg.isSvg(地址)` 时用它）、`MdVault`（和 macOS 的 `MDVault` 同一套规则：笔记库里按文件名找图片，在 `images` / `imageDrawable` 里文档旁边找不到时用）、`imageDrawable`（按地址给 `Drawable`，比 `images` 先问；`ImageDecoder.decodeDrawable` 解出的 GIF / WebP 动图在屏幕上时播放，系统关了动画时不动）、嵌入笔记和整段 HTML 里的文字长按选词，菜单里复制（没有把手；`engine.asideSelection`）、`onImageClick`（`MdImageClick`：图片编号、地址、在视图里的位置；只读时单击、编辑时双击；返回 false 或不设时用内置的全屏查看器 `MdImageViewer`：双指缩放、拖动、双击放大、单击或返回键关闭）、`resolveWiki` + `reloadWiki()`（`[[目标]]` 在不在、显示什么、悬停提示：`MdWikiInfo`；不在的画成灰色；接鼠标或手写笔时悬停显示提示、链接上是手形指针）、`resolveEmbed` + `reloadEmbeds()`、`onTagClick`、`drawsBackground`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、粘贴为纯文本、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
 视图自己滚动（不要放进 ScrollView），横扫宽表格、宽公式时滚动它们；单击放光标并弹出键盘（只读时打开链接），光标下有把手可以拖动（4 秒后或打字时隐藏）；长按或双击选中一个词，选区两端有把手可以拖（拖的时候显示放大镜），松手弹出剪切、复制、粘贴、全选。把手用系统主题的图标；`handles` 给出现在显示的是哪种。

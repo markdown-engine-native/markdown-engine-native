@@ -813,3 +813,40 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_aside
     }
     unsafe { floats_out(env, &[r.x, r.y, r.w, r.h]) }
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setMaxLines(_: *mut JNIEnv, _: jclass, h: jlong, lines: jint) {
+    unsafe { md_set_max_lines(e(h), lines.max(0) as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_truncated(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
+    unsafe { md_truncated(e(h)) }
+}
+
+/// Highlights under the text: (UTF-16 start, length, 0xRRGGBBAA) triples.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setHighlights(env: *mut JNIEnv, _: jclass, h: jlong, triples: jintArray) {
+    let f = unsafe { fns(env) };
+    let n = if triples.is_null() { 0 } else { unsafe { (f.GetArrayLength)(env, triples) }.max(0) };
+    let mut v = vec![0i32; n as usize];
+    if n > 0 {
+        unsafe { (f.GetIntArrayRegion)(env, triples, 0, n, v.as_mut_ptr()) };
+    }
+    let items: Vec<MdHighlight> =
+        v.chunks_exact(3).map(|c| MdHighlight { start: c[0].max(0) as u32, len: c[1].max(0) as u32, color: c[2] as u32 }).collect();
+    unsafe { md_set_highlights(e(h), items.as_ptr(), items.len()) }
+}
+
+/// Asks for image source `url` again at the next layout: its id (0-based), or -1 when the document has no such source.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_imageReload(env: *mut JNIEnv, _: jclass, h: jlong, url: jbyteArray) -> jint {
+    let u = unsafe { bytes_in(env, url) };
+    (unsafe { md_image_reload(e(h), u.as_ptr(), u.len()) }) as jint - 1
+}
+
+/// Forgets every image source (another document: the host's pictures were dropped too).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_imageReset(_: *mut JNIEnv, _: jclass, h: jlong) {
+    unsafe { md_image_reset(e(h)) }
+}

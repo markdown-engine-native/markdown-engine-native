@@ -441,6 +441,12 @@ bool md_html_to_markdown(const uint8_t *utf8, size_t len, const uint8_t **out, s
 void md_replace_range(MdEngine *e, uint32_t start, uint32_t range_len, const uint8_t *utf8, size_t len);
 bool md_custom_replace_source(MdEngine *e, uint32_t id, const uint8_t *utf8, size_t len);
 
+// Line limit: only the first `lines` lines (0: all; wrapped lines, a display formula, a table row each
+// count one), the last ending in "…" when more follows. From the next md_layout on, whose height stops
+// after that line. md_truncated: the last layout left lines out.
+void md_set_max_lines(MdEngine *e, uint32_t lines);
+bool md_truncated(const MdEngine *e);
+
 // Highlights under the text (UTF-16 ranges, 0xRRGGBBAA), replacing the previous set; count 0 clears.
 // They do not follow edits: meant for read-only views.
 typedef struct { uint32_t start, len, color; } MdHighlight;

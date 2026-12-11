@@ -28,6 +28,7 @@ pub mod layout;
 pub mod links;
 pub mod listfmt;
 pub mod math;
+pub mod maxlines;
 pub mod outline;
 pub mod paint;
 pub mod parse;

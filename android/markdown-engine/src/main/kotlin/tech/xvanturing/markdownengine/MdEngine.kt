@@ -110,6 +110,31 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     fun setPage(top: Float, left: Float, bottom: Float, right: Float, maxWidth: Float = 0f) =
         MdNative.setPage(h(), top, left, bottom, right, maxWidth)
 
+    /**
+     * Shows only the first [lines] lines (0: all), the last one ending in "…" when more follows:
+     * every line of a wrapped paragraph, a display formula, a table row count one each. The next
+     * [layout] lays out in full, then its height stops after that line; [truncated] tells whether
+     * lines were left out.
+     */
+    fun setMaxLines(lines: Int) = MdNative.setMaxLines(h(), lines)
+
+    /** The last [layout] left lines out ([setMaxLines]). */
+    val truncated: Boolean get() = MdNative.truncated(h())
+
+    /**
+     * Backgrounds under the text: source ranges (UTF-16, as in [source]) and ARGB colours, replacing
+     * the previous ones; empty clears them. They do not move with edits (read-only views).
+     */
+    fun setHighlights(ranges: List<Pair<IntRange, Int>>) {
+        val v = IntArray(ranges.size * 3)
+        ranges.forEachIndexed { k, (r, argb) ->
+            v[3 * k] = r.first
+            v[3 * k + 1] = (r.last - r.first + 1).coerceAtLeast(0)
+            v[3 * k + 2] = (argb shl 8) or (argb ushr 24)
+        }
+        MdNative.setHighlights(h(), v)
+    }
+
     /** Lays out at [width] points; returns the document height. */
     fun layout(width: Float): Float = MdNative.layout(h(), width)
 
@@ -370,6 +395,12 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
 
     /** The natural size of image [id] (0 × 0: it cannot be loaded); lay out again afterwards. */
     fun setImageSize(id: Int, width: Float, height: Float) = MdNative.imageSetSize(h(), id, width, height)
+
+    /** Forgets every image source: each is asked for again at the next [layout] (ids handed out before are no longer valid). */
+    fun resetImages() = MdNative.imageReset(h())
+
+    /** Asks for image source [source] again at the next [layout] ([nextImageRequest]): its id, or null when the document has none such. */
+    fun reloadImage(source: String): Int? = MdNative.imageReload(h(), source.toByteArray()).takeIf { it >= 0 }
 
     /** The document y of text position [pos]. */
     fun yOf(pos: Int): Float = MdNative.yOf(h(), pos)

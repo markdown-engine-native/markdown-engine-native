@@ -645,6 +645,14 @@ public final class MDEngine {
         md_set_highlights(raw, &buf, buf.count)
     }
 
+    /// Shows only the first lines (0: all), the last ending in "…" when more follows: every line of a
+    /// wrapped paragraph, a display formula, a table row count one each. From the next layout on,
+    /// whose height stops after that line.
+    public func setMaxLines(_ lines: Int) { md_set_max_lines(raw, UInt32(max(lines, 0))) }
+
+    /// The last layout left lines out (`setMaxLines`).
+    public var truncated: Bool { md_truncated(raw) }
+
     /// Frees layout caches (off screen); lay out again before drawing.
     public func purgeCaches() { md_purge_caches(raw) }
 

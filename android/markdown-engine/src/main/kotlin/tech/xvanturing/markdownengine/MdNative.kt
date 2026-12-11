@@ -50,6 +50,8 @@ internal object MdNative {
     @JvmStatic external fun setAutoPair(h: Long, on: Boolean)
     @JvmStatic external fun imageNextRequest(h: Long): ByteArray?
     @JvmStatic external fun imageSetSize(h: Long, id: Int, w: Float, h2: Float)
+    @JvmStatic external fun imageReload(h: Long, url: ByteArray): Int
+    @JvmStatic external fun imageReset(h: Long)
     @JvmStatic external fun yOf(h: Long, pos: Int): Float
     @JvmStatic external fun contentX(h: Long): Float
     @JvmStatic external fun canUndo(h: Long): Boolean
@@ -82,6 +84,9 @@ internal object MdNative {
     @JvmStatic external fun replaceFound(h: Long, utf8: ByteArray, all: Boolean): Int
     @JvmStatic external fun findClear(h: Long)
     @JvmStatic external fun setFoldArrows(h: Long, on: Boolean)
+    @JvmStatic external fun setMaxLines(h: Long, lines: Int)
+    @JvmStatic external fun truncated(h: Long): Boolean
+    @JvmStatic external fun setHighlights(h: Long, triples: IntArray)
     @JvmStatic external fun foldRevision(h: Long): Long
     @JvmStatic external fun folds(h: Long): IntArray
     @JvmStatic external fun readableText(h: Long): ByteArray
