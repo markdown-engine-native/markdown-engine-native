@@ -1726,6 +1726,20 @@ pub unsafe extern "C" fn md_set_max_lines(e: *mut Engine, lines: u32) {
     })
 }
 
+/// Tables too wide for the column shown as cards, one per row ("header  cell" lines), while the
+/// caret is not in them: 0 never (the default; they scroll sideways), 1 when the column is narrow
+/// (under about 28 characters: a phone held upright), 2 always.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_table_cards(e: *mut Engine, mode: u32) {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.table_cards = mode.min(2) as u8;
+    })
+}
+
 /// Whether the last layout left lines out (`md_set_max_lines`).
 ///
 /// # Safety

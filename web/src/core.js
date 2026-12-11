@@ -243,6 +243,8 @@ export class MdEngine {
   setPropertiesLabel(label) { this.core.withBytes(label, (p, n) => this.x.md_properties_set_label(this.e, p, n)) }
   setWikiImages(on) { this.x.md_set_wiki_images(this.e, on) }
   setFoldArrows(on) { this.x.md_set_fold_arrows(this.e, on) }
+  setMaxLines(n) { this.x.md_set_max_lines(this.e, n) }
+  setTableCards(mode) { this.x.md_set_table_cards(this.e, mode) }
   setAutoPair(on) { this.x.md_set_auto_pair(this.e, on) }
   purgeCaches() { this.x.md_purge_caches(this.e) }
 

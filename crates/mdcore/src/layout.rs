@@ -514,6 +514,8 @@ pub struct Engine {
     pub underlays: Vec<(R, u32)>,
     /// Show only the first lines (maxlines.rs); 0: all.
     pub max_lines: u32,
+    /// Tables too wide for the column as cards (`table_cards`): 0 never, 1 on narrow columns, 2 always.
+    pub table_cards: u8,
     /// Where the last layout cut the document for `max_lines`.
     pub(crate) truncation: Option<crate::maxlines::Truncation>,
     /// Properties panel (front matter): collapsed to its header (the host keeps the state).
@@ -632,6 +634,7 @@ impl Engine {
             font_generation: crate::fonts::generation(),
             underlays: Vec::new(),
             max_lines: 0,
+            table_cards: 0,
             truncation: None,
             properties_collapsed: false,
             properties_label: "Properties".to_string(),
@@ -1074,6 +1077,10 @@ impl Engine {
                     }
                     self.span_align(&b.range).hash(&mut h);
                     self.default_rtl.hash(&mut h);
+                    // Tables as cards turn back into tables with the caret in them.
+                    if self.table_cards != 0 && block_has_table(b) {
+                        (self.table_cards, rv.caret.is_some_and(|c| b.range.start <= c && c <= b.range.end)).hash(&mut h);
+                    }
                     if self.source_view() {
                         (self.source_mono, self.source_sig(&b.range)).hash(&mut h);
                     }
@@ -2083,6 +2090,11 @@ impl Engine {
         };
         let table_w: f32 = col_w.iter().sum();
         let wide = scrolls && table_w > w + 0.5;
+        // A narrow screen (a phone held upright): a table that would scroll sideways is shown as
+        // cards, one per row, unless the caret is in it (then it is the table, to edit).
+        if wide && rows.len() > 1 && self.cards_at(w) && !rv.caret.is_some_and(|p| at <= p && p <= rows.last().map_or(at, |r| r.line.end)) {
+            return self.table_cards(src, rows, n, &owner, x, y, w, ctx, lx);
+        }
         // Left edge of each column, and the table's right edge.
         let mut col_x = Vec::with_capacity(n + 1);
         col_x.push(x);
@@ -2206,6 +2218,124 @@ impl Engine {
             }
         }
         (h + bar, first)
+    }
+
+    /// Whether a table that does not fit a column `w` wide is shown as cards (`md_set_table_cards`).
+    pub(crate) fn cards_at(&self, w: f32) -> bool {
+        match self.table_cards {
+            1 => w < self.theme.base_size * 28.0,
+            2 => true,
+            _ => false,
+        }
+    }
+
+    /// A table as cards, one per body row: the first column's header and cell at the top of the card
+    /// (in the header colour, the cell in bold), then every other column as "header  cell" (the
+    /// headers in a column of their own, up to about two fifths of the card; under each other when
+    /// the card is too narrow). Empty cells are left out; a merged cell shows in each row it covers.
+    #[allow(clippy::too_many_arguments)]
+    fn table_cards(&mut self, src: &str, rows: &[Row], n: usize, owner: &[Vec<(usize, usize)>], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let (pad_x, pad_y, field_gap, card_gap, col_gap) = (base * 0.75, base * 0.55, base * 0.35, base * 0.7, base * 0.75);
+        let rv = lx.rv;
+        let ctx = Ctx { rtl: false, ..ctx };
+        let label_st = ParaStyle { color: self.theme.muted, line_height: 1.5, align: Align::None, ..self.body(ctx) };
+        let value_st = ParaStyle { line_height: 1.5, align: Align::None, ..self.body(ctx) };
+        let empty = Cell { content: 0..0, inlines: Inlines::default(), merge: Merge::No };
+        let flat = |me: &mut Self, cell: &Cell, st: &ParaStyle| {
+            let mut f = Flat::new(w);
+            me.flatten(src, &cell.inlines.nodes, st, SpanState::default(), rv, &mut f);
+            f.placeholder(cell.content.start);
+            f
+        };
+        // The header of column c (a merged header cell: the one it belongs to).
+        let header = |c: usize| -> &Cell {
+            let (hr, hc) = owner.first().map_or((0, c), |o| o[c]);
+            rows.get(hr).and_then(|r| r.cells.get(hc)).unwrap_or(&empty)
+        };
+        // The header column: as wide as the widest header, up to two fifths of the card.
+        let inner = w - 2.0 * pad_x;
+        let mut label_w: f32 = 0.0;
+        for c in 1..n {
+            let f = flat(&mut *self, header(c), &label_st);
+            label_w = label_w.max(self.flat_widths(f, &label_st, lx).max);
+        }
+        let label_w = label_w.min(inner * 0.4).ceil();
+        let stacked = inner - label_w - col_gap < base * 6.0;
+        let mut cy = y;
+        let mut first = None;
+        for r in 1..rows.len() {
+            let top = cy;
+            let mark = lx.items.len();
+            let mut fy = top + pad_y;
+            let mut band = None;
+            let mut fields = 0;
+            for c in 0..n {
+                let (or, oc) = owner[r][c];
+                // Joined to the cell on its left: that cell shows it.
+                if oc != c {
+                    continue;
+                }
+                let cell = rows[or].cells.get(c).unwrap_or(&empty);
+                if src[cell.content.clone()].trim().is_empty() {
+                    continue;
+                }
+                // A cell over several rows is the source in its first row only (the others repeat it).
+                let own = or == r && c < rows[or].cells.len();
+                let lf = flat(&mut *self, header(c), &label_st);
+                let title = fields == 0;
+                let vst = if title { ParaStyle { bold: true, ..value_st } } else { value_st };
+                let vf = flat(&mut *self, cell, &vst);
+                let (vx, vy, vw, field_h) = if stacked {
+                    let l = self.place(lf, &label_st, inner, x + pad_x, fy, lx, false);
+                    let vy = fy + l.height;
+                    let v = self.place(vf, &vst, inner, x + pad_x, vy, lx, own);
+                    first.get_or_insert(fy + l.first_baseline);
+                    (x + pad_x, vy, inner, l.height + v.height)
+                } else {
+                    let l = self.place(lf, &label_st, label_w, x + pad_x, fy, lx, false);
+                    let vx = x + pad_x + label_w + col_gap;
+                    let v = self.place(vf, &vst, inner - label_w - col_gap, vx, fy, lx, own);
+                    first.get_or_insert(fy + l.first_baseline.min(v.first_baseline));
+                    (vx, fy, inner - label_w - col_gap, l.height.max(v.height))
+                };
+                if own {
+                    lx.targets.push(Target { src: lx.rel(&cell.content), x: vx, y: vy, w: vw, h: fy + field_h - vy, kind: TargetKind::Cell });
+                }
+                fy += field_h;
+                if title {
+                    // The card's top: the first column, in the header colour, a line under it.
+                    fy += pad_y * 0.8;
+                    band = Some(fy);
+                    fy += pad_y * 0.8;
+                } else {
+                    fy += field_gap;
+                }
+                fields += 1;
+            }
+            if fields == 0 {
+                continue;
+            }
+            // Only the first column: the band is the whole card.
+            let bottom = if fields == 1 { band.unwrap_or(fy) } else { fy - field_gap + pad_y };
+            let h = bottom - top;
+            let mut back = Vec::new();
+            if let Some(b) = band {
+                let full = b >= bottom - 0.5;
+                back.push(if full {
+                    Item::Rect { x, y: top, w, h, color: self.theme.table_header_bg, radius: 6.0 }
+                } else {
+                    top_rounded_rect(x, top, w, b - top, 6.0, self.theme.table_header_bg)
+                });
+                if !full {
+                    back.push(Item::Rect { x, y: b - 0.5, w, h: 1.0, color: self.theme.table_border, radius: 0.0 });
+                }
+            }
+            lx.items.splice(mark..mark, back);
+            lx.items.push(Item::StrokeRect { x: x + 0.5, y: top + 0.5, w: w - 1.0, h: h - 1.0, color: self.theme.table_border, radius: 6.0, width: 1.0 });
+            cy = bottom + card_gap;
+        }
+        ((cy - card_gap - y).max(0.0), first)
     }
 
     /// What was drawn from `mark` on is `content_w` wide, more than the column `w`: when laying
@@ -3766,6 +3896,16 @@ fn optical_size(size: f32) -> StyleProperty<'static, Paint> {
     StyleProperty::FontVariations(FontVariations::List(Cow::Owned(vec![FontVariation::new(Tag::new(b"opsz"), size)])))
 }
 
+/// Whether block `b` is or holds a table (in a list, a quote…).
+fn block_has_table(b: &Block) -> bool {
+    match &b.kind {
+        BlockKind::Table { .. } => true,
+        BlockKind::Quote { children, .. } | BlockKind::Callout { children, .. } => children.iter().any(block_has_table),
+        BlockKind::List { items, .. } => items.iter().any(|i| i.children.iter().any(block_has_table)),
+        _ => false,
+    }
+}
+
 fn top_rounded_rect(x: f32, y: f32, w: f32, h: f32, r: f32, color: u32) -> Item {
     // Quarter circles approximated with cubic Béziers (k = 0.5523).
     let k = 0.5523 * r;
@@ -4121,6 +4261,61 @@ mod tests {
         assert!(!shown(&mut e), "the last column starts hidden");
         assert!(e.scroll_table_at(200.0, h / 2.0, 3000.0), "the swipe is taken");
         assert!(shown(&mut e), "the last column shows after the swipe");
+    }
+
+    const CARD_TABLE: &str = "| 概念 | 提出者 | 年代 | 主要内容 |\n|---|---|---|---|\n| 剩余价值 | 马克思 | 1867 | 工人在剩余劳动时间里创造的、被资本家无偿占有的价值 |\n| 边际效用 | 杰文斯 |  | 消费者每增加一单位商品所得到的满足程度的增量 |\n";
+
+    fn card_engine(editable: bool, cards: u8, width: f32) -> Engine {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = editable;
+        e.reveal_markers = editable;
+        e.table_cards = cards;
+        e.page = Page { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0, max_width: 0.0 };
+        e.set_text(format!("前面一段\n\n{CARD_TABLE}\n后面一段\n"));
+        e.layout(width);
+        e
+    }
+
+    #[test]
+    fn wide_tables_on_narrow_columns_become_cards() {
+        let md = format!("前面一段\n\n{CARD_TABLE}\n后面一段\n");
+        let off = card_engine(false, 0, 320.0);
+        assert!(off.placed.iter().any(|p| !p.block.scrolls.is_empty()), "without cards the table scrolls");
+        let mut on = card_engine(false, 1, 320.0);
+        assert!(on.placed.iter().all(|p| p.block.scrolls.is_empty()), "as cards nothing scrolls");
+        // Every cell can be found (selected, searched) where it is drawn; the empty one is left out.
+        for cell in ["剩余价值", "马克思", "1867", "无偿占有的价值", "杰文斯", "满足程度的增量"] {
+            let i = md.find(cell).unwrap();
+            let r = on.range_rects(i, i + cell.len(), -1e6, 1e6);
+            assert!(!r.is_empty() && r.iter().all(|q| q.0 >= 0.0 && q.0 + q.2 <= 320.5), "{cell}: {r:?}");
+        }
+        // The headers are drawn once per card (two cards: four columns, minus the empty cell's).
+        let card_h = on.doc_height;
+        assert!(card_h > off.doc_height * 0.8, "cards are taller than one wide row ({card_h} vs {})", off.doc_height);
+        // A wide column keeps its table; so does a document that never asks for cards.
+        let wide = card_engine(false, 1, 900.0);
+        assert!(wide.placed.iter().all(|p| p.block.scrolls.is_empty()) && wide.doc_height < card_h, "it fits at 900 pt: a table");
+        // Tapping a cell puts the caret in it.
+        let mut ed = card_engine(true, 1, 320.0);
+        let i = md.find("杰文斯").unwrap();
+        let q = ed.range_rects(i, i + 3, -1e6, 1e6)[0];
+        ed.mouse_down(q.0 + 2.0, q.1 + q.3 / 2.0, 1, false);
+        let at = ed.ed.focus;
+        assert!(at >= i && at <= i + "杰文斯".len(), "tap at {at}, cell at {i}");
+    }
+
+    #[test]
+    fn the_caret_in_a_card_table_shows_the_table() {
+        let md = format!("前面一段\n\n{CARD_TABLE}\n后面一段\n");
+        let mut e = card_engine(true, 1, 320.0);
+        assert!(e.placed.iter().all(|p| p.block.scrolls.is_empty()));
+        let i = md.find("马克思").unwrap();
+        e.set_selection(i, i);
+        e.layout(320.0);
+        assert!(e.placed.iter().any(|p| !p.block.scrolls.is_empty()), "caret in it: the table, scrolling");
+        e.set_selection(0, 0);
+        e.layout(320.0);
+        assert!(e.placed.iter().all(|p| p.block.scrolls.is_empty()), "caret out: cards again");
     }
 
     fn flat_engine(md: &str, width: f32) -> Engine {

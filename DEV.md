@@ -132,6 +132,12 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 图片晚到：两个视图的 `images` / `imageDrawable` 在主线程排版时调用。大图不要在回调里同步解码：先返回 null（画成带替代文字的占位框，不会再来问），后台解码完再调 `reloadImages(地址列表)`（不传就是全部），视图重新询问这些图并重新排版。`setText` 会让引擎忘掉以前的图，新文字里的图都会重新询问（列表复用视图时不会画成空框）。
 
+宽表格变卡片：`tableCards`（两个视图和 `MdTextBlock` 默认 `MdEngine.CARDS_NARROW`；引擎的 `md_set_table_cards`，默认关；Swift `MDEngine.setTableCards`）。内容区窄于约 28 个字（竖屏手机）、表格又比它宽时，每行画成一张卡片：第一列在顶部（表头底色、加粗），其余逐条「表头　内容」，表头一栏最多占四成宽，卡片太窄时表头放在内容上面；空格子不显示，合并的格子在它跨过的每一行都显示。光标进表格时变回普通表格（可以左右滑），离开后又是卡片。格子里的文字照常能选、能查找、点了能把光标放进去。`CARDS_NEVER` 关掉，`CARDS_ALWAYS` 宽屏上也用。
+
+外观：`MdEngine.setThemeColor(MdThemeColor.TEXT…, argb)`、`setThemeValue(MdThemeValue.LIST_INDENT, 点)`、`setHeadingScales` / `setHeadingGaps`（1~6 级，× 正文字号）、`setFontFamily(mono, "字体族列表")`、`resetTheme()`，和 macOS 的同名接口对应，换深浅色后仍保留；改完视图要 `relayout(force = true)`，`MdTextBlock` 要 `relayout()`。
+
+点按位置：视图的 `positionAt(x, y)`（视图像素）给出点到的字的原文 UTF-16 位置，不在字上时是 null。
+
 文字底色：`setHighlights(listOf(范围 to ARGB 颜色))`（`MdEngine` 和视图都有，范围是原文的 UTF-16 位置，和 macOS 的 `setHighlights` 一样），不跟着编辑移动，给只读视图用。
 
 选中菜单：`selectionMenuItems = { start, end -> listOf("高亮" to { … }) }`，选中文字时按原文的 UTF-16 范围现算，排在视图自己的几项后面；点了先关菜单再执行。`selectable = false`：视图不处理任何触摸（不选词、不出把手、不点链接、不横扫表格），点按和长按交给父视图（习题选项整块点选）。

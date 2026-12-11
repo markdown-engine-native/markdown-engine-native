@@ -103,6 +103,27 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
 
     fun setTheme(dark: Boolean, baseSize: Float) = MdNative.setTheme(h(), dark, baseSize)
 
+    /**
+     * Theme colour [key] as ARGB, on top of the light / dark theme (kept across [setTheme];
+     * [resetTheme] drops it). Takes effect at the next [layout] (views: `relayout(force = true)`).
+     */
+    fun setThemeColor(key: MdThemeColor, argb: Int) = MdNative.themeSetColor(h(), key.key, (argb shl 8) or (argb ushr 24))
+
+    /** A layout value ([MdThemeValue.LIST_INDENT]: points per list level, 0 = by marker kind). */
+    fun setThemeValue(key: MdThemeValue, value: Float) = MdNative.themeSetValue(h(), key.key, value)
+
+    /** Heading sizes for levels 1–6, × the text size (defaults 2.0 1.5 1.25 1.0 0.875 0.85). */
+    fun setHeadingScales(scales: FloatArray) = scales.take(6).forEachIndexed { i, v -> MdNative.themeSetValue(h(), HEADING_SCALE_1 + i, v) }
+
+    /** Space above headings for levels 1–6, × the text size (defaults 1.5 1.5 1.2 1.2 1.2 1.2). */
+    fun setHeadingGaps(gaps: FloatArray) = gaps.take(6).forEachIndexed { i, v -> MdNative.themeSetValue(h(), HEADING_GAP_1 + i, v) }
+
+    /** The body or code font families, CSS-style (`"Noto Serif CJK SC", serif`); empty: the built-in list. */
+    fun setFontFamily(mono: Boolean, families: String) = MdNative.themeSetFamily(h(), if (mono) 2 else 1, families.toByteArray())
+
+    /** Drops every theme override (colours, values, families). */
+    fun resetTheme() = MdNative.themeReset(h())
+
     /** Editable: a caret, and markers shown where it is ([revealMarkers]). */
     fun setEditable(editable: Boolean, revealMarkers: Boolean = true) = MdNative.setEditable(h(), editable, revealMarkers)
 
@@ -117,6 +138,13 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
      * lines were left out.
      */
     fun setMaxLines(lines: Int) = MdNative.setMaxLines(h(), lines)
+
+    /**
+     * Tables too wide for the column shown as cards, one per row ("header  cell" lines), while the
+     * caret is not in them: [CARDS_NEVER] (they scroll sideways), [CARDS_NARROW] (when the column is
+     * narrow, under about 28 characters: a phone held upright), [CARDS_ALWAYS].
+     */
+    fun setTableCards(mode: Int) = MdNative.setTableCards(h(), mode)
 
     /** The last [layout] left lines out ([setMaxLines]). */
     val truncated: Boolean get() = MdNative.truncated(h())
@@ -409,6 +437,12 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     val contentX: Float get() = MdNative.contentX(h())
 
     companion object {
+        private const val HEADING_SCALE_1 = 101
+        private const val HEADING_GAP_1 = 111
+        const val CARDS_NEVER = 0
+        const val CARDS_NARROW = 1
+        const val CARDS_ALWAYS = 2
+
         /** The engine's colours are RGBA; Android's are ARGB. */
         fun argb(rgba: Int): Int = (rgba ushr 8) or (rgba shl 24)
 
@@ -442,4 +476,17 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
             if (live.remove(this)) MdNative.free(handle)
         }
     }
+}
+
+/** Theme colours a host can override ([MdEngine.setThemeColor]); the same keys as macOS's `MDThemeColor`. */
+enum class MdThemeColor(internal val key: Int) {
+    TEXT(1), MUTED(2), LINK(3), MARKER(4), CODE_BLOCK_BACKGROUND(5), CODE_BACKGROUND(6), QUOTE_BAR(7), TABLE_BORDER(8),
+    TABLE_HEADER_BACKGROUND(9), BACKGROUND(10), ACCENT(11), HIGHLIGHT_BACKGROUND(12), RULE(13), ERROR(14), FIND_BACKGROUND(15),
+    TABLE_STRIPE(16), CURRENT_LINE(17),
+}
+
+/** Layout values a host can override ([MdEngine.setThemeValue]; headings: [MdEngine.setHeadingScales] / [MdEngine.setHeadingGaps]). */
+enum class MdThemeValue(internal val key: Int) {
+    /** Indent of each list level in points (0 = by marker kind). */
+    LIST_INDENT(120),
 }

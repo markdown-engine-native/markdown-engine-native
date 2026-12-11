@@ -53,6 +53,7 @@ class MdTextBlock @JvmOverloads constructor(
         engine.setFoldArrows(false)
         engine.setPage(0f, 0f, 0f, 0f, 0f)
         engine.setMaxLines(maxLines)
+        engine.setTableCards(MdEngine.CARDS_NARROW)
         painter.image = { bitmaps[it] }
         painter.drawable = { drawables[it] }
     }
@@ -89,6 +90,12 @@ class MdTextBlock @JvmOverloads constructor(
     /** Dark or light colours, and the body text size in points. */
     fun setTheme(dark: Boolean, baseSize: Float) {
         engine.setTheme(dark, baseSize)
+        painter.clear()
+        dirty = true
+    }
+
+    /** Lays out again at the next use: after changing the look through [engine] (theme colours, heading sizes…). */
+    fun relayout() {
         painter.clear()
         dirty = true
     }

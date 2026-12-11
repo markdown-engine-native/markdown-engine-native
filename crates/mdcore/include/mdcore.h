@@ -445,6 +445,9 @@ bool md_custom_replace_source(MdEngine *e, uint32_t id, const uint8_t *utf8, siz
 // count one), the last ending in "…" when more follows. From the next md_layout on, whose height stops
 // after that line. md_truncated: the last layout left lines out.
 void md_set_max_lines(MdEngine *e, uint32_t lines);
+// Tables too wide for the column as cards, one per row, while the caret is not in them:
+// 0 never (default: they scroll sideways), 1 on narrow columns (a phone held upright), 2 always.
+void md_set_table_cards(MdEngine *e, uint32_t mode);
 bool md_truncated(const MdEngine *e);
 
 // Highlights under the text (UTF-16 ranges, 0xRRGGBBAA), replacing the previous set; count 0 clears.

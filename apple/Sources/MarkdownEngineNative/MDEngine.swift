@@ -650,6 +650,10 @@ public final class MDEngine {
     /// whose height stops after that line.
     public func setMaxLines(_ lines: Int) { md_set_max_lines(raw, UInt32(max(lines, 0))) }
 
+    /// Tables too wide for the column as cards, one per row, while the caret is not in them:
+    /// 0 never (the default: they scroll sideways), 1 on narrow columns, 2 always.
+    public func setTableCards(_ mode: Int) { md_set_table_cards(raw, UInt32(max(mode, 0))) }
+
     /// The last layout left lines out (`setMaxLines`).
     public var truncated: Bool { md_truncated(raw) }
 

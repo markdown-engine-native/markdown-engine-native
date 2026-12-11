@@ -86,6 +86,11 @@ internal object MdNative {
     @JvmStatic external fun setFoldArrows(h: Long, on: Boolean)
     @JvmStatic external fun setMaxLines(h: Long, lines: Int)
     @JvmStatic external fun truncated(h: Long): Boolean
+    @JvmStatic external fun setTableCards(h: Long, mode: Int)
+    @JvmStatic external fun themeSetColor(h: Long, key: Int, rgba: Int)
+    @JvmStatic external fun themeSetValue(h: Long, key: Int, value: Float)
+    @JvmStatic external fun themeReset(h: Long)
+    @JvmStatic external fun themeSetFamily(h: Long, key: Int, families: ByteArray)
     @JvmStatic external fun setHighlights(h: Long, triples: IntArray)
     @JvmStatic external fun foldRevision(h: Long): Long
     @JvmStatic external fun folds(h: Long): IntArray

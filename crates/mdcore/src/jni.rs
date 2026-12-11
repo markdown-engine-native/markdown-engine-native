@@ -850,3 +850,30 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_image
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_imageReset(_: *mut JNIEnv, _: jclass, h: jlong) {
     unsafe { md_image_reset(e(h)) }
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setTableCards(_: *mut JNIEnv, _: jclass, h: jlong, mode: jint) {
+    unsafe { md_set_table_cards(e(h), mode.max(0) as u32) }
+}
+
+/// Theme overrides (colours 0xRRGGBBAA; values: heading scales / gaps, list indent), kept across setTheme.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_themeSetColor(_: *mut JNIEnv, _: jclass, h: jlong, key: jint, rgba: jint) {
+    unsafe { md_theme_set_color(e(h), key as u32, rgba as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_themeSetValue(_: *mut JNIEnv, _: jclass, h: jlong, key: jint, value: jfloat) {
+    unsafe { md_theme_set_value(e(h), key as u32, value) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_themeReset(_: *mut JNIEnv, _: jclass, h: jlong) {
+    unsafe { md_theme_reset(e(h)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_themeSetFamily(env: *mut JNIEnv, _: jclass, h: jlong, key: jint, families: jbyteArray) {
+    let b = unsafe { bytes_in(env, families) };
+    unsafe { md_theme_set_family(e(h), key as u32, b.as_ptr(), b.len()) }
+}

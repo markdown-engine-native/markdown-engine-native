@@ -745,6 +745,17 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             block.reloadImages(listOf("a.png"))
             val after = block.height
             check(asked == 2 && changed == 1 && after > before + 50f, "MdTextBlock: reloadImages asks again and calls onChange ($asked asks, $changed changes, $before → $after)")
+            // The look: smaller headings, a fixed text colour (a paper-coloured bubble).
+            block.markdown = "# 标题\n\n## 小标题\n\n正文"
+            val tall = block.height
+            block.engine.setHeadingScales(floatArrayOf(1.15f, 1.1f, 1.05f, 1f, 1f, 1f))
+            block.engine.setHeadingGaps(floatArrayOf(0.6f, 0.6f, 0.5f, 0.5f, 0.5f, 0.5f))
+            block.engine.setThemeColor(tech.xvanturing.markdownengine.MdThemeColor.TEXT, 0xFF1F1F21.toInt())
+            block.relayout()
+            val compact = block.height
+            val list = block.engine.paint(0f, compact)
+            val colors = (0 until list.count).filter { list.cmds.getInt(it * 48) == 1 }.map { list.cmds.getInt(it * 48 + 4) }
+            check(compact < tall * 0.85f && 0x1F1F21FF in colors, "theme overrides: smaller headings ($tall → $compact), text colour (${colors.map { Integer.toHexString(it) }.distinct()})")
             block.close()
         }
         step {
@@ -771,6 +782,24 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             r.reloadImages()
             val h1 = r.heightForWidth((300 * density).toInt())
             check(h1 > h0, "MarkdownView.reloadImages: the picture that arrived later is shown (${h0}px → ${h1}px)")
+            // A wide table at a phone's width: cards (nothing scrolls sideways); every cell findable.
+            val table = "| 概念 | 提出者 | 年代 | 主要内容 |\n|---|---|---|---|\n| 剩余价值 | 马克思 | 1867 | 工人在剩余劳动时间里创造的、被资本家无偿占有的价值 |\n"
+            r.markdown = table
+            val narrow = r.heightForWidth((320 * density).toInt())
+            val cell = table.indexOf("无偿占有")
+            val inside = r.engine.rangeRects(cell, 4).all { it.right <= 320f + 0.5f }
+            check(!r.engine.scrollTable(10f, 30f, 200f) && inside, "a wide table at 320 dp shows as cards (no sideways scroll, cell inside: $inside)")
+            r.tableCards = tech.xvanturing.markdownengine.MdEngine.CARDS_NEVER
+            check(r.heightForWidth((320 * density).toInt()) < narrow && r.engine.scrollTable(10f, 30f, 200f), "tableCards = CARDS_NEVER: the table scrolls sideways")
+            // A tap's source position (a blank's number in a passage); nothing past the line's end.
+            val passage = "短文里的空 **(21)** 要点到。"
+            r.markdown = passage
+            r.heightForWidth((320 * density).toInt())
+            val k = passage.indexOf("21")
+            val q = r.engine.rangeRects(k, 1).first()
+            val hit = r.positionAt(q.centerX() * density + r.paddingLeft, q.centerY() * density + r.paddingTop)
+            val miss = r.positionAt(310 * density, q.centerY() * density + r.paddingTop)
+            check(hit == k && miss == null, "positionAt: the character under a tap ($hit, wanted $k), null past the line's end ($miss)")
             r.close()
         }
     }
@@ -876,6 +905,8 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         )
         val readers = messages.map { m ->
             MarkdownStaticView(activity).apply {
+                // The swipe below needs a table that scrolls (on a phone a wide one would be cards).
+                tableCards = tech.xvanturing.markdownengine.MdEngine.CARDS_NEVER
                 markdown = m
                 // As a bubble would: the text inside the padding.
                 val pad = (10 * density).toInt()

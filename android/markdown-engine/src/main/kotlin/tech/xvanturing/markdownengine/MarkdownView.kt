@@ -137,8 +137,38 @@ open class MarkdownView internal constructor(
             relayout(force = true)
         }
 
+    /**
+     * Tables too wide for the view as cards, one per row, while the caret is not in them
+     * ([MdEngine.setTableCards]): by default on narrow views (a phone held upright); a tablet or a
+     * phone turned sideways keeps tables that scroll sideways.
+     */
+    var tableCards: Int = MdEngine.CARDS_NARROW
+        set(v) {
+            field = v
+            engine.setTableCards(v)
+            relayout(force = true)
+        }
+
     /** Lines were left out ([maxLines]). */
     val truncated: Boolean get() = engine.truncated
+
+    /**
+     * The source position (UTF-16) of the character under view pixel ([x], [y]), or null when the
+     * point is not on a character (between lines, past a line's end, in the margin). E.g. a tap on
+     * a blank's number in a passage: the parent's click handler asks this (with [selectable] off).
+     */
+    fun positionAt(x: Float, y: Float): Int? {
+        val px = (x - paddingLeft) / density
+        val py = (y - paddingTop) / density + scrollTop
+        val i = engine.indexAt(px, py)
+        val n = engine.source.length
+        for (at in intArrayOf(i, i - 1)) {
+            if (at < 0 || at >= n) continue
+            val len = if (Character.isHighSurrogate(engine.source[at]) && at + 1 < n) 2 else 1
+            if (engine.rangeRects(at, len).any { it.contains(px, py) }) return at
+        }
+        return null
+    }
 
     /** Backgrounds under the text: source ranges (UTF-16) and ARGB colours, replacing the previous ones ([MdEngine.setHighlights]). */
     fun setHighlights(ranges: List<Pair<IntRange, Int>>) {
@@ -307,6 +337,7 @@ open class MarkdownView internal constructor(
         setWillNotDraw(false)
         engine.setEditable(editable, revealMarkers)
         engine.setFoldArrows(true)
+        engine.setTableCards(MdEngine.CARDS_NARROW)
         painter.image = { bitmaps[it] }
         painter.drawable = { drawables[it] }
         engine.setPropertiesLabel(context.getString(R.string.md_properties))

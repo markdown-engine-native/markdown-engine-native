@@ -46,6 +46,12 @@ class MainActivity : Activity() {
             setTurnScreenOn(true)
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
+        if (intent.getStringExtra("mode") == "perf") {
+            // Before any engine exists: the first one is measured cold.
+            setContentView(FrameLayout(this))
+            window.decorView.post { finish(Perf.run(this), "perf.txt") }
+            return
+        }
         view = MarkdownView(this)
         view.images = { src ->
             runCatching {
@@ -116,7 +122,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        view.close()
+        if (::view.isInitialized) view.close()
     }
 
     /** Copies a pasted picture into files/pasted/ and returns the path the document refers to it by. */
