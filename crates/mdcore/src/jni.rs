@@ -877,3 +877,17 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_theme
     let b = unsafe { bytes_in(env, families) };
     unsafe { md_theme_set_family(e(h), key as u32, b.as_ptr(), b.len()) }
 }
+
+/// Whether RaTeX can lay out `tex` (no `$`; `display` = block formula): null when it can, else its message.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_mathCheck(env: *mut JNIEnv, _: jclass, tex: jbyteArray, display: jboolean) -> jbyteArray {
+    let t = unsafe { bytes_in(env, tex) };
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    if unsafe { md_math_check(t.as_ptr(), t.len(), display, &mut p, &mut n) } {
+        return ptr::null_mut();
+    }
+    if p.is_null() || n == 0 {
+        return unsafe { bytes_out(env, b"RaTeX could not lay this out") };
+    }
+    unsafe { returned(env, p, n) }
+}

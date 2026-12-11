@@ -136,6 +136,8 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 外观：`MdEngine.setThemeColor(MdThemeColor.TEXT…, argb)`、`setThemeValue(MdThemeValue.LIST_INDENT, 点)`、`setHeadingScales` / `setHeadingGaps`（1~6 级，× 正文字号）、`setFontFamily(mono, "字体族列表")`、`resetTheme()`，和 macOS 的同名接口对应，换深浅色后仍保留；改完视图要 `relayout(force = true)`，`MdTextBlock` 要 `relayout()`。
 
+公式检查：`MdEngine.mathError(tex, display)`（静态方法，不用建引擎；C 接口 `md_math_check`，Swift `MDEngine.mathError`）：RaTeX 能排时是 null，排不出来时是它的报错原文。
+
 点按位置：视图的 `positionAt(x, y)`（视图像素）给出点到的字的原文 UTF-16 位置，不在字上时是 null。
 
 文字底色：`setHighlights(listOf(范围 to ARGB 颜色))`（`MdEngine` 和视图都有，范围是原文的 UTF-16 位置，和 macOS 的 `setHighlights` 一样），不跟着编辑移动，给只读视图用。

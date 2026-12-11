@@ -446,6 +446,12 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
         /** The engine's colours are RGBA; Android's are ARGB. */
         fun argb(rgba: Int): Int = (rgba ushr 8) or (rgba shl 24)
 
+        /**
+         * Whether RaTeX can typeset [tex] (without `$`; [display]: a block formula): null when it can,
+         * otherwise RaTeX's message (what a document shows as the formula's source in red). No engine needed.
+         */
+        fun mathError(tex: String, display: Boolean = false): String? = MdNative.mathCheck(tex.toByteArray(), display)?.let { String(it) }
+
         /** Markdown → HTML (the clipboard's second flavour: a copied table pastes as a table elsewhere). */
         fun html(markdown: String): String = String(MdNative.toHtml(markdown.toByteArray()))
 

@@ -799,6 +799,9 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             val q = r.engine.rangeRects(k, 1).first()
             val hit = r.positionAt(q.centerX() * density + r.paddingLeft, q.centerY() * density + r.paddingTop)
             val miss = r.positionAt(310 * density, q.centerY() * density + r.paddingTop)
+            val ok = listOf("a \\xlongequal{x} b", "\\begin{cases} 1 & x>0 \\\\ 0 & x \\le 0 \\end{cases}", "\\boxed{x}").map { tech.xvanturing.markdownengine.MdEngine.mathError(it, true) }
+            val bad = tech.xvanturing.markdownengine.MdEngine.mathError("\\frac{1}", true)
+            check(ok.all { it == null } && !bad.isNullOrEmpty(), "MdEngine.mathError: null for formulas RaTeX lays out ($ok), its message otherwise ($bad)")
             check(hit == k && miss == null, "positionAt: the character under a tap ($hit, wanted $k), null past the line's end ($miss)")
             r.close()
         }

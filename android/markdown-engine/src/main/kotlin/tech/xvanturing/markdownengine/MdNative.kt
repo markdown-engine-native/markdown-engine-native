@@ -101,6 +101,7 @@ internal object MdNative {
     @JvmStatic external fun propertiesSetBar(h: Long, show: Boolean)
     @JvmStatic external fun propertiesAdd(h: Long): Boolean
     @JvmStatic external fun toHtml(utf8: ByteArray): ByteArray
+    @JvmStatic external fun mathCheck(tex: ByteArray, display: Boolean): ByteArray?
     @JvmStatic external fun htmlToMarkdown(utf8: ByteArray): ByteArray?
     @JvmStatic external fun proseRanges(h: Long, y0: Float, y1: Float): IntArray
     @JvmStatic external fun caretInCode(h: Long): Boolean
