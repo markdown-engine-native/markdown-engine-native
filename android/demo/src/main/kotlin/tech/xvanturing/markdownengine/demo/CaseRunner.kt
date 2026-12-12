@@ -251,6 +251,8 @@ class CaseRunner(private val activity: MainActivity) {
         view.revealMarkers = c.options["reveal"] != "off"
         engine.setAutoPair(c.options["auto_pair"] != "off")
         engine.setCjkLatinSpacing(c.options["cjk"] == "on")
+        // `link_urls=collapse`: links' addresses drawn as icons (as mdcore::testkit has it).
+        view.collapseLinkUrls = c.options["link_urls"] == "collapse"
         // ![[note]] boxes, as mdcore::testkit has them (no note given).
         view.resolveEmbed = { null }
         // `custom=anim:80`: a custom block language measured at 80 pt (as mdcore::testkit does).

@@ -1,0 +1,97 @@
+# 链接地址收成图标（link_urls=collapse，UniReader 要的）：光标进到 [文字](地址) 里时，文字和方括号照常露出，
+# (地址 "标题") 整段画成一个链接图标，光标把它当一个字跳过；退格 / 删除先选中整段，再按一次才删。
+
+=== 右移：从链接文字末尾越过 ] 再越过图标
+options: link_urls=collapse
+before:
+see [docs‸](https://e.com/a) end
+keys: <Right><Right>
+after:
+see [docs](https://e.com/a)‸ end
+
+=== 左移：从链接后面一步跳到图标前
+options: link_urls=collapse
+before:
+see [docs](https://e.com/a)‸ end
+keys: <Left>
+after:
+see [docs]‸(https://e.com/a) end
+
+=== 带标题的地址整段一起收
+options: link_urls=collapse
+before:
+[a](https://e.com/a "标题")‸
+keys: <Left>
+after:
+[a]‸(https://e.com/a "标题")
+
+=== 图标后退格：第一次选中整段地址，第二次删掉
+options: link_urls=collapse
+before:
+[docs](https://e.com/a)‸ x
+keys: <BS>
+after:
+[docs]⟦(https://e.com/a)⟧ x
+
+=== 图标后退格两次：地址删掉，文字留下
+options: link_urls=collapse
+before:
+[docs](https://e.com/a)‸ x
+keys: <BS><BS>
+after:
+[docs]‸ x
+
+=== 图标前按 Delete 两次：地址删掉
+options: link_urls=collapse
+before:
+[docs]‸(https://e.com/a) x
+keys: <Del><Del>
+after:
+[docs]‸ x
+
+=== 表格单元格里的链接也收
+options: link_urls=collapse
+before:
+| a | b |
+|---|---|
+| [x](https://e.com/q)‸ | y |
+keys: <Left>
+after:
+| a | b |
+|---|---|
+| [x]‸(https://e.com/q) | y |
+
+=== 加粗里的链接也收
+options: link_urls=collapse
+before:
+**see [x](https://e.com/q)‸**
+keys: <Left>
+after:
+**see [x]‸(https://e.com/q)**
+
+=== 图片不收
+options: link_urls=collapse
+before:
+a ![p](pic.png)‸ b
+keys: <Left>
+after:
+a ![p](pic.png‸) b
+
+=== 引用式链接不收
+options: link_urls=collapse
+before:
+[x][d]‸ b
+
+[d]: https://e.com
+keys: <Left>
+after:
+[x][d‸] b
+
+[d]: https://e.com
+
+=== 默认不收：光标照常走进地址
+before:
+[docs](https://e.com/a)‸
+keys: <Left>
+after:
+[docs](https://e.com/a‸)

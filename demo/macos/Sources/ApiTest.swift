@@ -33,6 +33,7 @@ enum ApiTest {
         contentInsets()
         vaultAndSVG()
         wikiImages()
+        linkIcons()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -442,6 +443,109 @@ enum ApiTest {
     }
 
     /// Hosts whose `![[…]]` always name pictures by an id (Perch: `![[name|uuid]]`, `![[name|uuid|300]]`).
+    /// Ordinary links described by the host (status icons) and addresses drawn as icons while
+    /// editing (UniReader's exercise links).
+    private static func linkIcons() {
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let win = window(scroll)
+        win.makeFirstResponder(view)
+        var asked: [String] = []
+        view.resolveLink = { t in
+            asked.append(t)
+            return t.hasPrefix("unireader:") ? MDLinkInfo(tooltip: "做对了", symbolName: "checkmark.circle.fill", symbolColor: .systemGreen) : nil
+        }
+        view.collapseLinkURLs = true
+        let ex = "unireader://open?ws=%2FUsers%2Fx%2F%E7%AC%94%E8%AE%B0&ex=09C0A673"
+        view.setText("做题 [2024 #21](\(ex)) 和 [网页](https://e.com/a)\n\n| 题 | 链接 |\n|---|---|\n| 1 | [2024 #21](\(ex)) |\n")
+        check(asked == [ex, "https://e.com/a"], "resolveLink asked once per address (\(asked))")
+        check(engine.linkInfoTooltip(ex) == "做对了", "link hover text kept")
+        let icons = { () -> Int in
+            let list = engine.paint(y0: 0, y1: 100_000)
+            guard let cmds = list.cmds else { return 0 }
+            return (0..<list.cmd_count).filter { cmds[$0].kind == 11 }.count
+        }
+        check(icons() == 2, "an icon before each exercise link, the table's too (\(icons()))")
+
+        // Into the link: the address is one icon.
+        let text = view.text as NSString
+        let inLink = text.range(of: "2024").location + 2
+        view.select(NSRange(location: inLink, length: 0))
+        let paren = text.range(of: "(\(ex))")
+        let iconRects = engine.rangeRects(paren)
+        check(iconRects.count == 1 && iconRects[0].width < 30, "the address is drawn as one small icon (\(iconRects))")
+        var clicked: MDLinkURLClick?
+        view.onLinkURLClick = { clicked = $0; return true }
+        if let r = iconRects.first,
+           let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(NSPoint(x: r.midX, y: r.midY), to: nil), modifierFlags: [],
+                                       timestamp: 0, windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+            view.mouseDown(with: ev)
+        }
+        let urlRange = NSRange(location: paren.location + 1, length: paren.length - 2)
+        check(clicked?.url == ex && clicked?.urlRange == urlRange && clicked?.range == paren && (clicked?.rect.width ?? 0) > 0,
+              "onLinkURLClick: the address, its range and the icon's rect (\(String(describing: clicked)))")
+        check(view.selectedRange() == NSRange(location: NSMaxRange(paren), length: 0), "a click on the icon puts the caret after it")
+        // The host writes a new address back: the caret stays in the link, after the icon.
+        let ex2 = "unireader://open?ex=NEW"
+        view.replace(urlRange, with: ex2)
+        let paren2 = (view.text as NSString).range(of: "(\(ex2))")
+        check(paren2.location != NSNotFound && view.selectedRange() == NSRange(location: NSMaxRange(paren2), length: 0),
+              "replace of the address keeps the caret after the icon (\(view.selectedRange()))")
+        check(engine.rangeRects(paren2).first.map { $0.width < 30 } == true, "the new address is an icon too")
+        // ← steps over the icon as one character.
+        let left = String(Character(UnicodeScalar(NSLeftArrowFunctionKey)!))
+        key(view, win, left, 123)
+        check(view.selectedRange() == NSRange(location: paren2.location, length: 0), "← steps over the icon (\(view.selectedRange()))")
+        // Asked again on reloadLinks (an exercise was done).
+        asked = []
+        view.reloadLinks()
+        check(asked.contains(ex2) && asked.contains(ex), "reloadLinks asks again (\(asked))")
+        // Off: the address is text again.
+        view.collapseLinkURLs = false
+        check(engine.rangeRects(paren2).first.map { $0.width > 60 } == true, "collapseLinkURLs off: the address is text")
+
+        // The read-only view draws the status icons too.
+        let sv = MarkdownStaticView()
+        sv.resolveLink = { $0.hasPrefix("unireader:") ? MDLinkInfo(exists: false, symbolName: "circle") : nil }
+        sv.markdown = "[2024 #21](\(ex)) and <https://e.com/b>"
+        _ = sv.height(forWidth: 400)
+        let list = sv.engine.paint(y0: 0, y1: 10_000)
+        var n = 0
+        if let c = list.cmds { n = (0..<list.cmd_count).filter { c[$0].kind == 11 }.count }
+        check(n == 1, "MarkdownStaticView: the host's icon before the link (\(n))")
+
+        // Pictures to look at (next to the app): the editor with the caret in an exercise link,
+        // and a read-only view with the three states.
+        view.collapseLinkURLs = true
+        view.resolveLink = { t in
+            switch t {
+            case let s where s.hasSuffix("ok"): return MDLinkInfo(tooltip: "做对了", symbolName: "checkmark.circle.fill", symbolColor: .systemGreen)
+            case let s where s.hasSuffix("bad"): return MDLinkInfo(tooltip: "做错了", symbolName: "xmark.circle.fill", symbolColor: .systemRed)
+            case let s where s.hasPrefix("unireader:"): return MDLinkInfo(tooltip: "没做过", symbolName: "circle", symbolColor: .systemGray)
+            default: return nil
+            }
+        }
+        let sample = "做对的 [2024 #21](unireader://open?ex=ok)，做错的 [2023 #5](unireader://open?ex=bad)，没做过的 [2022 #1](unireader://open?ex=new)。\n\n| 年份 | 题 |\n|---|---|\n| 2024 | [第 21 题](unireader://open?ex=ok) |\n\n# 标题里的 [链接](unireader://open?ex=bad)\n"
+        view.setText(sample)
+        view.select(NSRange(location: (sample as NSString).range(of: "2023").location + 2, length: 0))
+        let dir = Bundle.main.bundleURL.deletingLastPathComponent()
+        func save(_ v: NSView, _ name: String) {
+            guard let rep = v.bitmapImageRepForCachingDisplay(in: v.bounds) else { return }
+            v.cacheDisplay(in: v.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name))
+        }
+        view.display()
+        save(view, "link-icons-editor.png")
+        let sv2 = MarkdownStaticView()
+        sv2.resolveLink = view.resolveLink
+        sv2.drawsBackground = true
+        sv2.markdown = sample
+        sv2.frame = NSRect(x: 0, y: 0, width: 560, height: sv2.height(forWidth: 560))
+        save(sv2, "link-icons-static.png")
+    }
+
     private static func wikiImages() {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("md-api-wiki-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)

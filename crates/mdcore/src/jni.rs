@@ -575,6 +575,84 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_wikiR
     unsafe { md_wiki_reset(e(h)) }
 }
 
+/// Turns asking about ordinary links on or off (see `md_set_link_info`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setLinkInfo(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean) {
+    unsafe { md_set_link_info(e(h), on) }
+}
+
+/// The next link address the host has not been asked about: its id as four bytes (little-endian),
+/// then the address as written; null when there is none.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_linkInfoNextRequest(env: *mut JNIEnv, _: jclass, h: jlong) -> jbyteArray {
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    let id = unsafe { md_link_info_next_request(e(h), &mut p, &mut n) };
+    if id == 0 {
+        return ptr::null_mut();
+    }
+    let mut v = (id - 1).to_le_bytes().to_vec();
+    if !p.is_null() {
+        v.extend_from_slice(unsafe { std::slice::from_raw_parts(p, n) });
+    }
+    unsafe { bytes_out(env, &v) }
+}
+
+/// The host's answer for link address `id`: exists, whether it draws an icon, the hover text (null: none).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_linkInfoSet(
+    env: *mut JNIEnv,
+    _: jclass,
+    h: jlong,
+    id: jint,
+    exists: jboolean,
+    icon: jboolean,
+    tooltip: jbyteArray,
+) {
+    let t = unsafe { bytes_in(env, tooltip) };
+    unsafe { md_link_info_set(e(h), id as u32, exists, icon, t.as_ptr(), t.len()) }
+}
+
+/// The hover text the host gave for a link address, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_linkInfoTooltip(env: *mut JNIEnv, _: jclass, h: jlong, target: jbyteArray) -> jbyteArray {
+    let t = unsafe { bytes_in(env, target) };
+    let (mut p, mut n) = (ptr::null(), 0usize);
+    if !unsafe { md_link_info_tooltip(e(h), t.as_ptr(), t.len(), &mut p, &mut n) } {
+        return ptr::null_mut();
+    }
+    unsafe { returned(env, p, n) }
+}
+
+/// Asks again about every link address.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_linkInfoReset(_: *mut JNIEnv, _: jclass, h: jlong) {
+    unsafe { md_link_info_reset(e(h)) }
+}
+
+/// Replaces UTF-16 range [start, start + len) with `utf8` as one undo step; the caret goes after it
+/// (see `md_replace_range`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_replaceRange(env: *mut JNIEnv, _: jclass, h: jlong, start: jint, len: jint, utf8: jbyteArray) {
+    let b = unsafe { bytes_in(env, utf8) };
+    unsafe { md_replace_range(e(h), start.max(0) as u32, len.max(0) as u32, b.as_ptr(), b.len()) }
+}
+
+/// While editing, links' addresses are drawn as icons (see `md_set_collapse_link_urls`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setCollapseLinkUrls(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean) {
+    unsafe { md_set_collapse_link_urls(e(h), on) }
+}
+
+/// The link icon at a document point: [start, len, url start, url len (UTF-16), x, y, w, h], or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_linkUrlAt(env: *mut JNIEnv, _: jclass, h: jlong, x: jfloat, y: jfloat) -> jfloatArray {
+    let mut u = MdLinkUrl::default();
+    if !unsafe { md_link_url_at(e(h), x, y, &mut u) } {
+        return ptr::null_mut();
+    }
+    unsafe { floats_out(env, &[u.start as f32, u.len as f32, u.url_start as f32, u.url_len as f32, u.x, u.y, u.w, u.h]) }
+}
+
 /// Registers a fenced block language the host draws (```anim …).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_customRegister(env: *mut JNIEnv, _: jclass, h: jlong, lang: jbyteArray) {

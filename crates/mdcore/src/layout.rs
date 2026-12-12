@@ -129,6 +129,9 @@ pub struct LaidBlock {
     /// `[[…]]` targets shown (same idea: stale once the host answers).
     pub wikis: Vec<u32>,
     pub wiki_sig: u64,
+    /// Ordinary links' addresses the host was asked about (same idea).
+    pub link_infos: Vec<u32>,
+    pub link_info_sig: u64,
     /// Notes embedded (`![[note]]`), and where their boxes are.
     pub embeds: Vec<u32>,
     pub embed_sig: u64,
@@ -170,6 +173,10 @@ impl HScroll {
 pub(crate) enum BoxObj {
     Math(Arc<MathBox>),
     Image(u32),
+    /// A link's collapsed `(address)` while editing: a link icon drawn in `color`.
+    LinkIcon(u32),
+    /// The host's icon for a link's address `id` (linkinfo.rs), in a square at the box's left.
+    HostIcon { id: u32, color: u32 },
 }
 
 pub(crate) struct Placed {
@@ -454,6 +461,12 @@ pub struct Engine {
     /// `[[…]]` targets and what the host said about them.
     pub wikis: crate::wiki::WikiStore,
     block_wikis: Vec<u32>,
+    /// Ordinary links' addresses and what the host said about them (linkinfo.rs).
+    pub link_infos: crate::linkinfo::LinkInfoStore,
+    block_link_infos: Vec<u32>,
+    /// While editing, a link's `(address "title")` is drawn as one link icon the caret steps
+    /// over (the text and brackets still show). Off by default.
+    pub collapse_link_urls: bool,
     /// `![[note]]` embeds: the notes' Markdown the host gave.
     pub embeds: crate::embed::EmbedStore,
     block_embeds: Vec<u32>,
@@ -600,6 +613,9 @@ impl Engine {
             block_customs: Vec::new(),
             wikis: crate::wiki::WikiStore::default(),
             block_wikis: Vec::new(),
+            link_infos: crate::linkinfo::LinkInfoStore::default(),
+            block_link_infos: Vec::new(),
+            collapse_link_urls: false,
             embeds: crate::embed::EmbedStore::default(),
             block_embeds: Vec::new(),
             embed_depth: 0,
@@ -704,6 +720,31 @@ impl Engine {
         if self.wiki_images != on {
             self.wiki_images = on;
             self.reparse();
+            self.relayout();
+        }
+    }
+
+    /// While editing, a link's `(address "title")` shows as one link icon (see `collapse_link_urls`).
+    pub fn set_collapse_link_urls(&mut self, on: bool) {
+        if self.collapse_link_urls != on {
+            self.collapse_link_urls = on;
+            let (a, f) = (self.ed.anchor, self.ed.focus);
+            self.ed.anchor = self.snap(a, 0);
+            self.ed.focus = self.snap(f, 0);
+            self.relayout();
+        }
+    }
+
+    /// Whether links' addresses are drawn as icons now (editing, markers shown, not source mode).
+    pub(crate) fn collapsing_urls(&self) -> bool {
+        self.collapse_link_urls && self.editable && self.reveal_markers && !self.source_view()
+    }
+
+    /// The host describes ordinary links (`linkinfo.rs`); off forgets every answer.
+    pub fn set_link_info(&mut self, on: bool) {
+        if self.link_infos.on != on {
+            self.link_infos.on = on;
+            self.link_infos.reset();
             self.relayout();
         }
     }
@@ -1061,6 +1102,7 @@ impl Engine {
                     // Read-only views hide link definitions and empty HTML.
                     self.editable.hash(&mut h);
                     (self.embeds_on, self.wiki_images).hash(&mut h);
+                    (self.collapsing_urls(), self.link_infos.on).hash(&mut h);
                     // `[x]` / `[^x]` are references only while something defines them.
                     if info.bracket {
                         self.doc.refs_sig.hash(&mut h);
@@ -1091,6 +1133,7 @@ impl Engine {
                     (lb.images.is_empty() || lb.image_sig == self.images.signature(&lb.images))
                         && (lb.customs.is_empty() || lb.custom_sig == self.customs.signature(&lb.customs))
                         && (lb.wikis.is_empty() || lb.wiki_sig == self.wikis.signature(&lb.wikis))
+                        && (lb.link_infos.is_empty() || lb.link_info_sig == self.link_infos.signature(&lb.link_infos))
                         && (lb.embeds.is_empty() || lb.embed_sig == self.embeds.signature(&lb.embeds))
                 });
                 let lb = match cached {
@@ -1110,6 +1153,7 @@ impl Engine {
                         self.block_images.clear();
                         self.block_customs.clear();
                         self.block_wikis.clear();
+                        self.block_link_infos.clear();
                         self.block_embeds.clear();
                         let laid = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.layout_block(&text, b, 0.0, 0.0, content_w, ctx, &mut lx)));
                         let h = match laid {
@@ -1134,6 +1178,10 @@ impl Engine {
                         wikis.sort_unstable();
                         wikis.dedup();
                         let wiki_sig = self.wikis.signature(&wikis);
+                        let mut link_infos = std::mem::take(&mut self.block_link_infos);
+                        link_infos.sort_unstable();
+                        link_infos.dedup();
+                        let link_info_sig = self.link_infos.signature(&link_infos);
                         let embeds = std::mem::take(&mut self.block_embeds);
                         let embed_sig = self.embeds.signature(&embeds);
                         let lb = Arc::new(LaidBlock {
@@ -1149,6 +1197,8 @@ impl Engine {
                             frames: lx.frames,
                             wikis,
                             wiki_sig,
+                            link_infos,
+                            link_info_sig,
                             embeds,
                             embed_sig,
                             embed_boxes: lx.embeds,
@@ -1206,7 +1256,7 @@ impl Engine {
             let mut h = FastHasher::default();
             // The block is laid out again under the same key when an image, a custom block, a
             // link target or an embed got its answer: those change the copy too.
-            (key, "scrolled", lb.image_sig, lb.custom_sig, lb.wiki_sig, lb.embed_sig).hash(&mut h);
+            (key, "scrolled", lb.image_sig, lb.custom_sig, lb.wiki_sig, lb.link_info_sig, lb.embed_sig).hash(&mut h);
             for o in &offs {
                 o.to_bits().hash(&mut h);
             }
@@ -2795,17 +2845,36 @@ impl Engine {
                     }
                 }
                 InlineKind::Link { text, children } => {
-                    let link = SpanState { color: self.theme.link, underline: true, ..span };
+                    let dest = crate::links::link_dest(src, &self.doc, &r, text);
+                    let exists = self.link_info_icon(dest.map(|d| &src[d]), r.start, st, span, f);
+                    let link = SpanState { color: if exists { self.theme.link } else { self.theme.muted }, underline: true, ..span };
                     if rv.marks(&r) {
                         f.src(src, r.start..text.start, marker);
                         self.flatten(src, children, st, link, rv, f);
-                        f.src(src, text.end..r.end, marker);
+                        match collapsible_url(src, &r, text).filter(|_| self.collapsing_urls()) {
+                            // `(address "title")` as one link icon (the caret steps over it).
+                            Some(p) => {
+                                f.src(src, text.end..p.start, marker);
+                                let side = (st.size * 0.9).round();
+                                let w = side + (st.size * 0.2).round();
+                                let key = {
+                                    let mut h = FastHasher::default();
+                                    ("link icon", side.to_bits(), w.to_bits(), link.color).hash(&mut h);
+                                    h.finish()
+                                };
+                                f.push_box(BoxObj::LinkIcon(link.color), key, p, span, w, side, icon_baseline(side, st.size));
+                            }
+                            None => f.src(src, text.end..r.end, marker),
+                        }
                     } else {
                         self.flatten(src, children, st, link, rv, f);
                     }
                 }
                 InlineKind::AutoLink { url } => {
-                    let link = SpanState { color: self.theme.link, underline: true, ..span };
+                    // `<address>` is described by the host too (a bare address is not).
+                    let bracketed = url.start > r.start && src[r.clone()].starts_with('<');
+                    let exists = !bracketed || self.link_info_icon(Some(&src[url.clone()]), r.start, st, span, f);
+                    let link = SpanState { color: if exists { self.theme.link } else { self.theme.muted }, underline: true, ..span };
                     if rv.marks(&r) {
                         f.src(src, r.start..url.start, marker);
                         f.src(src, url.clone(), link);
@@ -2847,6 +2916,29 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Asks the host about a link's `address` (linkinfo.rs) and, when it answered with an icon,
+    /// puts the icon's square before the link (at source offset `at`, standing for no source).
+    /// Whether the target exists (false: drawn grey).
+    fn link_info_icon(&mut self, address: Option<&str>, at: usize, st: &ParaStyle, span: SpanState, f: &mut Flat) -> bool {
+        let Some(address) = address.filter(|a| self.link_infos.on && !a.is_empty()) else { return true };
+        let id = self.link_infos.id(address);
+        self.block_link_infos.push(id);
+        let Some(crate::linkinfo::LinkInfoState::Resolved { exists, icon, .. }) = self.link_infos.state(id) else { return true };
+        let (exists, icon) = (*exists, *icon);
+        if icon {
+            let side = (st.size * 0.9).round();
+            let w = side + (st.size * 0.25).round();
+            let color = if exists { self.theme.link } else { self.theme.muted };
+            let key = {
+                let mut h = FastHasher::default();
+                ("host icon", id, side.to_bits(), w.to_bits(), color).hash(&mut h);
+                h.finish()
+            };
+            f.push_box(BoxObj::HostIcon { id, color }, key, at..at, span, w, side, icon_baseline(side, st.size));
+        }
+        exists
     }
 
     /// An inline HTML element: `<br>` a line break, `<img>` a picture, the others their style
@@ -3567,6 +3659,13 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
                     Some(BoxObj::Image(id)) => {
                         fg.push(Item::Image { id: *id, x: ox + ib.x, y: oy + ib.y, w: ib.width, h: ib.height });
                     }
+                    Some(BoxObj::LinkIcon(color)) => {
+                        let s = ib.height;
+                        fg.extend(link_icon(ox + ib.x + (ib.width - s) / 2.0, oy + ib.y, s, *color));
+                    }
+                    Some(BoxObj::HostIcon { id, color }) => {
+                        fg.push(Item::Icon { id: *id, x: ox + ib.x, y: oy + ib.y, w: ib.height, h: ib.height, color: *color });
+                    }
                     None => {}
                 },
             }
@@ -3575,6 +3674,55 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
     out.extend(bg);
     out.extend(fg);
     ParaOut { height: layout.height(), first_baseline: layout.first_baseline().unwrap_or(0.0) }
+}
+
+/// `[text](address "title")`: the `(…)` part, which editing may draw as one link icon. None for
+/// other links (`[text][label]`, `[label]`).
+pub(crate) fn collapsible_url(src: &str, r: &R, text: &R) -> Option<R> {
+    let b = src.as_bytes();
+    (b.get(text.end) == Some(&b']') && b.get(text.end + 1) == Some(&b'(') && r.end >= text.end + 3 && b[r.end - 1] == b')').then(|| text.end + 1..r.end)
+}
+
+/// Distance from the top of an icon of side `side` to the baseline: the icon is centred on the
+/// middle of lowercase letters of font size `size`.
+fn icon_baseline(side: f32, size: f32) -> f32 {
+    side / 2.0 + size * 0.3
+}
+
+/// A link icon (two chain links) in the square of side `s` at (x, y), stroked in `color`.
+fn link_icon(x: f32, y: f32, s: f32, color: u32) -> Vec<Item> {
+    let d = (std::f32::consts::FRAC_1_SQRT_2, -std::f32::consts::FRAC_1_SQRT_2);
+    let n = (-d.1, d.0);
+    let (half, rho) = (0.2 * s, 0.155 * s);
+    let k = 0.5523 * rho;
+    let pt = |c: (f32, f32), a: f32, b: f32| (c.0 + d.0 * a + n.0 * b, c.1 + d.1 * a + n.1 * b);
+    let capsule = |cx: f32, cy: f32| {
+        let c = (x + cx * s, y + cy * s);
+        let (a, b) = (pt(c, -half, 0.0), pt(c, half, 0.0));
+        let at = |p: (f32, f32), u: f32, v: f32| pt(p, u, v);
+        let mut ops = vec![PathOp::Move(at(a, 0.0, rho).0, at(a, 0.0, rho).1)];
+        let l = at(b, 0.0, rho);
+        ops.push(PathOp::Line(l.0, l.1));
+        // Round the far end (b), then back along the other side and round the near end (a).
+        for (end, sign) in [(b, 1.0f32), (a, -1.0)] {
+            let p0 = at(end, 0.0, rho * sign);
+            let p1 = at(end, rho * sign, 0.0);
+            let p2 = at(end, 0.0, -rho * sign);
+            let c1 = (p0.0 + d.0 * k * sign, p0.1 + d.1 * k * sign);
+            let c2 = (p1.0 + n.0 * k * sign, p1.1 + n.1 * k * sign);
+            ops.push(PathOp::Cubic(c1.0, c1.1, c2.0, c2.1, p1.0, p1.1));
+            let c3 = (p1.0 - n.0 * k * sign, p1.1 - n.1 * k * sign);
+            let c4 = (p2.0 + d.0 * k * sign, p2.1 + d.1 * k * sign);
+            ops.push(PathOp::Cubic(c3.0, c3.1, c4.0, c4.1, p2.0, p2.1));
+            if sign > 0.0 {
+                let l = at(a, 0.0, -rho);
+                ops.push(PathOp::Line(l.0, l.1));
+            }
+        }
+        ops.push(PathOp::Close);
+        Item::Path { ops, color, fill: false, width: (0.095 * s).max(1.0) }
+    };
+    vec![capsule(0.36, 0.64), capsule(0.64, 0.36)]
 }
 
 /// Parley allows a line break around an inline box (formula, picture) by default (UAX #14 LB20),
@@ -3647,6 +3795,8 @@ fn shift_tables(lb: &LaidBlock, offs: &[f32]) -> LaidBlock {
         frames: lb.frames.clone(),
         wikis: lb.wikis.clone(),
         wiki_sig: lb.wiki_sig,
+        link_infos: lb.link_infos.clone(),
+        link_info_sig: lb.link_info_sig,
         embeds: lb.embeds.clone(),
         embed_sig: lb.embed_sig,
         embed_boxes: lb.embed_boxes.clone(),
@@ -3682,6 +3832,8 @@ fn blank_block(lines: &[R], base: usize, edge: bool, gap: f32, line_h: f32, w: f
         frames: Vec::new(),
         wikis: Vec::new(),
         wiki_sig: 0,
+        link_infos: Vec::new(),
+        link_info_sig: 0,
         embeds: Vec::new(),
         embed_sig: 0,
         embed_boxes: Vec::new(),

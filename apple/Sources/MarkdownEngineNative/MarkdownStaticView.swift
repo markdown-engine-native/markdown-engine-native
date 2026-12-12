@@ -25,6 +25,15 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     }
     public var customBlocks: MDCustomBlocks?
     public var resolveWiki: ((String) -> MDWikiInfo)?
+    /// Says what an ordinary link is (as `MarkdownEditorView.resolveLink`); `reloadLinks()` asks again.
+    public var resolveLink: ((String) -> MDLinkInfo?)? {
+        didSet {
+            engine.setLinkInfoEnabled(resolveLink != nil)
+            linkIcons.reset()
+            invalidateLayout()
+        }
+    }
+    private let linkIcons = MDLinkIcons()
     /// `![[note]]` alone on its line: the note's Markdown, or nil when there is no such note.
     public var resolveEmbed: ((String) -> String?)? {
         didSet { engine.setEmbedsEnabled(resolveEmbed != nil) }
@@ -83,6 +92,8 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         set {
             engine.setTextWithoutLayout(newValue)
             engine.wikiReset()
+            engine.linkInfoReset()
+            linkIcons.reset()
             engine.embedReset()
             invalidateLayout()
         }
@@ -109,6 +120,13 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
     /// Asks `resolveWiki` again for every `[[…]]`.
     public func reloadWiki() {
         engine.wikiReset()
+        invalidateLayout()
+    }
+
+    /// Asks `resolveLink` again for every link (the host's state changed).
+    public func reloadLinks() {
+        engine.linkInfoReset()
+        linkIcons.reset()
         invalidateLayout()
     }
 
@@ -164,7 +182,8 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
                 c = true
             }
         }
-        return a || b || c
+        let d = linkIcons.serve(engine, resolveLink)
+        return a || b || c || d
     }
 
     /// An answer arrived later (a web image): lay out again and report the new height.
@@ -214,7 +233,7 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
             ctx.restoreGState()
         }
         let list = engine.paint(y0: dirtyRect.minY, y1: dirtyRect.maxY)
-        MDPainter.draw(list, in: ctx, fonts: fonts, images: images)
+        MDPainter.draw(list, in: ctx, fonts: fonts, images: images, icons: linkIcons)
         // Snapshots follow the engine's light / dark theme (a bubble pinned light in dark mode stays light).
         let appearance = NSAppearance(named: engine.dark ? .darkAqua : .aqua) ?? effectiveAppearance
         customBlocks?.drawSnapshots(in: ctx, visible: dirtyRect, appearance: appearance)
@@ -294,7 +313,7 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         let note = link == nil ? engine.footnote(at: p) : nil
         let tag = link == nil && note == nil && onTagClick != nil ? engine.tag(at: p) : nil
         (link != nil || note != nil || tag != nil ? NSCursor.pointingHand : NSCursor.iBeam).set()
-        let tip = link.flatMap { $0.kind == .wiki ? engine.wikiTooltip($0.target) : nil } ?? note.flatMap { $0.text.isEmpty ? nil : $0.text }
+        let tip = engine.hoverText(at: p, link: link, note: note)
         if toolTip != tip { toolTip = tip }
     }
 

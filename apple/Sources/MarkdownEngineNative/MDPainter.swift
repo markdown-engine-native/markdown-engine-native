@@ -41,7 +41,7 @@ public final class MDFontCache {
 /// Draws the engine's flat command list with Core Graphics / Core Text.
 public enum MDPainter {
     private enum Kind: UInt32 {
-        case glyphs = 1, fillRect, strokeRect, line, fillPath, strokePath, image, custom, clip, unclip
+        case glyphs = 1, fillRect, strokeRect, line, fillPath, strokePath, image, custom, clip, unclip, icon
     }
 
     private static var colors: [UInt32: CGColor] = [:]
@@ -55,6 +55,10 @@ public enum MDPainter {
     }
 
     public static func draw(_ list: MdPaintList, in ctx: CGContext, fonts: MDFontCache, images: MDImageLoader? = nil) {
+        draw(list, in: ctx, fonts: fonts, images: images, icons: nil)
+    }
+
+    static func draw(_ list: MdPaintList, in ctx: CGContext, fonts: MDFontCache, images: MDImageLoader?, icons: MDLinkIcons?) {
         guard let cmds = list.cmds else { return }
         var positions: [CGPoint] = []
         for i in 0..<list.cmd_count {
@@ -131,6 +135,9 @@ public enum MDPainter {
                 }
             case .custom:
                 continue // drawn by the custom block's own view or snapshot (MDCustomBlocks)
+            case .icon:
+                let rect = CGRect(x: CGFloat(c.x), y: CGFloat(c.y), width: CGFloat(c.w), height: CGFloat(c.h))
+                icons?.draw(c.font, in: rect, linkColor: c.color, ctx: ctx)
             case .clip:
                 // A table or block formula wider than the text column: only its part inside the column.
                 ctx.saveGState()

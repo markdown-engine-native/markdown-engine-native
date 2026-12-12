@@ -25,6 +25,7 @@ pub mod image;
 #[cfg(target_os = "android")]
 pub mod jni;
 pub mod layout;
+pub mod linkinfo;
 pub mod links;
 pub mod listfmt;
 pub mod math;

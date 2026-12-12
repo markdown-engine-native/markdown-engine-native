@@ -228,6 +228,8 @@ export class MdEngine {
   setThemeFamily(key, families) { this.core.withBytes(families ?? '', (p, n) => this.x.md_theme_set_family(this.e, key, p, n)) }
   resetTheme() { this.x.md_theme_reset(this.e) }
   setCjkSpacing(on) { this.x.md_set_cjk_spacing(this.e, on) }
+  /** While editing, a link's (address "title") is drawn as one link icon the caret steps over (off by default). */
+  setCollapseLinkUrls(on) { this.x.md_set_collapse_link_urls(this.e, on) }
   setDefaultRtl(rtl) { this.x.md_set_default_rtl(this.e, rtl) }
   /** DIALECT.OBSIDIAN (default) or DIALECT.JOPLIN; parses again — set before setText. */
   setDialect(dialect) { this.x.md_set_dialect(this.e, dialect) }

@@ -29,6 +29,9 @@ pub enum Item {
     Image { id: u32, x: f32, y: f32, w: f32, h: f32 },
     /// The rectangle of custom block `id` (see `custom.rs`): the host draws it or places a view.
     Custom { id: u32, x: f32, y: f32, w: f32, h: f32 },
+    /// A square in front of a link where the host draws its own icon for the link's address `id`
+    /// (linkinfo.rs), in colour `color` (the link's).
+    Icon { id: u32, x: f32, y: f32, w: f32, h: f32, color: u32 },
     /// What follows up to the matching `Unclip` is drawn only inside this rectangle (a table
     /// wider than the text column, scrolled sideways).
     Clip { x: f32, y: f32, w: f32, h: f32 },
@@ -74,6 +77,7 @@ impl Item {
             },
             Item::Image { id, x, y, w, h } => Item::Image { id: *id, x: x + dx, y: y + dy, w: *w, h: *h },
             Item::Custom { id, x, y, w, h } => Item::Custom { id: *id, x: x + dx, y: y + dy, w: *w, h: *h },
+            Item::Icon { id, x, y, w, h, color } => Item::Icon { id: *id, x: x + dx, y: y + dy, w: *w, h: *h, color: *color },
             Item::Clip { x, y, w, h } => Item::Clip { x: x + dx, y: y + dy, w: *w, h: *h },
             Item::Unclip => Item::Unclip,
         }
@@ -112,6 +116,7 @@ pub const CMD_IMAGE: u32 = 7;
 pub const CMD_CUSTOM: u32 = 8;
 pub const CMD_CLIP: u32 = 9;
 pub const CMD_UNCLIP: u32 = 10;
+pub const CMD_ICON: u32 = 11;
 
 pub const PATH_MOVE: u32 = 0;
 pub const PATH_LINE: u32 = 1;
@@ -214,6 +219,10 @@ impl PaintBuffer {
             Item::Custom { id, x, y, w, h } => {
                 cmd.kind = CMD_CUSTOM;
                 (cmd.font, cmd.x, cmd.y, cmd.w, cmd.h) = (*id, x + dx, y + dy, *w, *h);
+            }
+            Item::Icon { id, x, y, w, h, color } => {
+                cmd.kind = CMD_ICON;
+                (cmd.font, cmd.x, cmd.y, cmd.w, cmd.h, cmd.color) = (*id, x + dx, y + dy, *w, *h, *color);
             }
             Item::Clip { x, y, w, h } => {
                 cmd.kind = CMD_CLIP;

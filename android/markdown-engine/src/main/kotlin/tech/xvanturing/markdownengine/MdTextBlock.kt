@@ -45,6 +45,16 @@ class MdTextBlock @JvmOverloads constructor(
     /** What a `[[…]]` stands for (exists, text shown); without it every target looks like an ordinary link. */
     var resolveWiki: ((String) -> MdWikiInfo)? = null
 
+    /** What an ordinary link is (as [MarkdownView.resolveLink]); [reloadLinks] asks again. */
+    var resolveLink: ((String) -> MdLinkInfo?)? = null
+        set(v) {
+            field = v
+            engine.setLinkInfoEnabled(v != null)
+            linkIcons.reset()
+            dirty = true
+        }
+    private val linkIcons = MdLinkIcons()
+
     /** The height or the drawing changed after a [reloadImages]: size the bubble again and redraw. */
     var onChange: (() -> Unit)? = null
 
@@ -56,6 +66,7 @@ class MdTextBlock @JvmOverloads constructor(
         engine.setTableCards(MdEngine.CARDS_NARROW)
         painter.image = { bitmaps[it] }
         painter.drawable = { drawables[it] }
+        painter.icon = { id, r, c -> linkIcons.draw(id, r, c) }
     }
 
     /** The text shown. */
@@ -148,6 +159,14 @@ class MdTextBlock @JvmOverloads constructor(
         }
     }
 
+    /** Asks [resolveLink] again about every link, then calls [onChange]. */
+    fun reloadLinks() {
+        engine.linkInfoReset()
+        linkIcons.reset()
+        dirty = true
+        onChange?.invoke()
+    }
+
     /** Asks [resolveWiki] again about every `[[…]]`, then calls [onChange]. */
     fun reloadWiki() {
         engine.wikiReset()
@@ -171,6 +190,7 @@ class MdTextBlock @JvmOverloads constructor(
                 any = true
             }
         }
+        if (linkIcons.serve(engine, resolveLink)) any = true
         while (true) {
             val (id, src) = engine.nextImageRequest() ?: break
             val d = imageDrawable?.invoke(src)?.takeIf { it.intrinsicWidth > 0 && it.intrinsicHeight > 0 }

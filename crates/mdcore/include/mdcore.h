@@ -37,6 +37,8 @@ enum {
     MD_CMD_CUSTOM = 8,      // font = custom block id (md_custom_*), x, y, w, h: the host draws there / places its view
     MD_CMD_CLIP = 9,        // x, y, w, h: save the drawing state and clip to the rect (a table scrolled sideways)
     MD_CMD_UNCLIP = 10,     // restore the state saved by the matching MD_CMD_CLIP
+    MD_CMD_ICON = 11,       // font = link address id (md_link_info_*), x, y, w, h, color = the link's colour:
+                            // the host draws its icon for that address into the square
 };
 
 enum {
@@ -360,6 +362,33 @@ void md_wiki_set(MdEngine *e, uint32_t id, bool exists, const uint8_t *display, 
                  const uint8_t *tooltip, size_t tooltip_len);
 bool md_wiki_tooltip(const MdEngine *e, const uint8_t *target, size_t len, const uint8_t **out, size_t *out_len);
 void md_wiki_reset(MdEngine *e);
+
+// Ordinary links described by the host (md_set_link_info(e, true) turns it on). After md_layout,
+// md_link_info_next_request hands out each new address of [text](address) / <address> as written
+// (id + 1, 0 = none; bare web addresses are not asked about); answer with md_link_info_set: exists
+// (false: drawn grey), icon (true: a square before the link's text where the host draws its own
+// icon, MD_CMD_ICON with this id), a hover text (len 0 = none); then lay out again. md_link_info_target
+// gives an id's address back; md_link_info_reset asks again for everything (the host's state changed).
+void md_set_link_info(MdEngine *e, bool on);
+uint32_t md_link_info_next_request(MdEngine *e, const uint8_t **target, size_t *target_len);
+void md_link_info_set(MdEngine *e, uint32_t id, bool exists, bool icon, const uint8_t *tooltip, size_t tooltip_len);
+bool md_link_info_target(const MdEngine *e, uint32_t id, const uint8_t **out, size_t *out_len);
+bool md_link_info_tooltip(const MdEngine *e, const uint8_t *target, size_t len, const uint8_t **out, size_t *out_len);
+void md_link_info_reset(MdEngine *e);
+
+// While editing (markers shown, not source mode), a link's (address "title") is drawn as one link
+// icon: the caret steps over it as one character, Backspace right after it (Delete right before it)
+// first selects it, md_replace_range of the address keeps the caret after the icon. Copy, find, undo work
+// on the source as always. [text][label], <address>, bare addresses and images are not collapsed.
+// md_link_url_at: the icon under a document point (start/len: the whole (...), url_start/url_len:
+// the address alone, UTF-16; x, y, w, h: the icon). Off by default.
+typedef struct {
+    uint32_t start, len;
+    uint32_t url_start, url_len;
+    float x, y, w, h;
+} MdLinkUrl;
+void md_set_collapse_link_urls(MdEngine *e, bool on);
+bool md_link_url_at(MdEngine *e, float x, float y, MdLinkUrl *out);
 
 // Formula check, no engine needed: can RaTeX lay out this TeX (without $; display = block formula)?
 // On false, err / err_len (may be NULL) get the reason, valid until the next call on this thread.

@@ -52,6 +52,7 @@ const T = {
     e.setEditable(true, c.options.reveal !== 'off')
     e.setAutoPair(c.options.auto_pair !== 'off')
     e.setCjkSpacing(c.options.cjk === 'on')
+    e.setCollapseLinkUrls(c.options.link_urls === 'collapse')
     view.resolveEmbed = () => null
     const img = c.options.images
     if (img) {

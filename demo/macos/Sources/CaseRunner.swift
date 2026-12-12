@@ -210,6 +210,8 @@ enum CaseRunner {
         engine.setAutoPair(c.options["auto_pair"] != "off")
         // `cjk=on`: the gap between CJK and Latin text (as mdcore::testkit has it).
         engine.setCJKLatinSpacing(c.options["cjk"] == "on")
+        // `link_urls=collapse`: links' addresses drawn as icons (as mdcore::testkit has it).
+        engine.collapseLinkURLs = c.options["link_urls"] == "collapse"
         engine.setText(text)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         let scroll = NSScrollView(frame: window.contentLayoutRect)

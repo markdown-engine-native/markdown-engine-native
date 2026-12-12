@@ -313,6 +313,8 @@ export declare class MdEngine {
   setThemeFamily(key: number, families: string): void
   resetTheme(): void
   setCjkSpacing(on: boolean): void
+  /** While editing, a link's `(address "title")` is drawn as one link icon the caret steps over (off by default). */
+  setCollapseLinkUrls(on: boolean): void
   setDefaultRtl(rtl: boolean): void
   setWikiImages(on: boolean): void
   setAutoPair(on: boolean): void

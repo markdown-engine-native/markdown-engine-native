@@ -244,7 +244,69 @@ fn definition_text(src: &str, blocks: &[Block], at: usize) -> Option<String> {
     None
 }
 
+/// A link's address drawn as an icon while editing (`Engine::collapse_link_urls`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinkUrlHit {
+    /// The whole `(address "title")` in the source (the icon stands for it).
+    pub range: R,
+    /// The address alone (no angle brackets, no title).
+    pub url: R,
+    /// The icon in document coordinates: x, y, width, height.
+    pub rect: (f32, f32, f32, f32),
+}
+
+/// The collapsible `(…)` of a link in `nodes` with `p` in it (inclusive ends).
+fn url_part_at(src: &str, nodes: &[Inline], p: usize) -> Option<(R, R)> {
+    for n in nodes {
+        if p < n.range.start || p > n.range.end {
+            continue;
+        }
+        match &n.kind {
+            InlineKind::Link { text, .. } => {
+                if let Some(part) = crate::layout::collapsible_url(src, &n.range, text)
+                    && part.start <= p
+                {
+                    return Some((part, link_destination(src, text.end + 2, n.range.end - 1)));
+                }
+            }
+            InlineKind::Delim { children, .. } | InlineKind::Html { children, .. } => {
+                if let Some(h) = url_part_at(src, children, p) {
+                    return Some(h);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 impl Engine {
+    /// The `(address "title")` drawn as one icon that contains source offset `p` (inclusive
+    /// ends), and the address in it. None while addresses are not collapsed.
+    pub(crate) fn collapsed_url_at(&self, p: usize) -> Option<(R, R)> {
+        if !self.collapsing_urls() {
+            return None;
+        }
+        let blocks = &self.doc.blocks;
+        let i = blocks.partition_point(|b| b.range.end < p);
+        let b = blocks.get(i).filter(|b| b.range.start <= p)?;
+        let mut found = None;
+        visit_inlines(std::slice::from_ref(b), &mut |nodes| {
+            if found.is_none() {
+                found = url_part_at(&self.text, nodes, p);
+            }
+        });
+        found
+    }
+
+    /// The link icon (a collapsed address) under document point (x, y).
+    pub fn link_url_at(&mut self, x: f32, y: f32) -> Option<LinkUrlHit> {
+        let (p, _, _) = self.hit(x, y);
+        let (range, url) = self.collapsed_url_at(p)?;
+        let rect = self.range_rects(range.start, range.end, y - 1.0, y + 1.0).into_iter().find(|q| x >= q.0 - 1.0 && x <= q.0 + q.2 + 1.0 && y >= q.1 && y <= q.1 + q.3)?;
+        Some(LinkUrlHit { range, url, rect })
+    }
+
     /// The link drawn under document point (x, y), if any: the point must be on the link's own
     /// text, not just on its line.
     pub fn link_at(&mut self, x: f32, y: f32) -> Option<LinkHit> {
@@ -367,6 +429,106 @@ mod tests {
         // Far to the right of the line's end is not on the link.
         let (_, y) = point_of(&mut e, "alias");
         assert_eq!(e.link_at(630.0, y), None);
+    }
+
+    /// The host describes ordinary links: asked once per address, an icon square before the
+    /// link (MD_CMD_ICON with the address's id), grey when missing, asked again after a reset.
+    #[test]
+    fn the_host_describes_ordinary_links() {
+        use crate::linkinfo::LinkInfoState;
+        let src = "a [做题](unireader://open?ex=1) b <https://e.com/x> c https://bare.org d [again](unireader://open?ex=1)\n\n| [t](unireader://open?ex=2) |\n|---|\n";
+        let mut e = Engine::new(false, 15.0);
+        e.set_text(src.into());
+        e.layout(640.0);
+        // Off by default: nothing is asked.
+        assert_eq!(e.link_infos.next_request(), None);
+        e.set_link_info(true);
+        e.layout(640.0);
+        let mut asked = Vec::new();
+        while let Some((id, t)) = e.link_infos.next_request() {
+            asked.push((id, t.to_string()));
+        }
+        let targets: Vec<&str> = asked.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(targets, ["unireader://open?ex=1", "https://e.com/x", "unireader://open?ex=2"]);
+        let icons = |e: &mut Engine| {
+            e.layout(640.0);
+            e.placed.iter().flat_map(|p| p.block.items.iter()).filter_map(|it| match it {
+                crate::paint::Item::Icon { id, w, h, color, .. } => Some((*id, *w, *h, *color)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let before_w = e.range_rects(src.find("b <").unwrap(), src.find("b <").unwrap() + 1, 0.0, 1e6)[0].0;
+        assert!(icons(&mut e).is_empty());
+        e.link_infos.set(asked[0].0, true, true, "做对了");
+        e.link_infos.set(asked[1].0, false, false, "");
+        e.link_infos.set(asked[2].0, true, true, "");
+        let got = icons(&mut e);
+        // Both links to ex=1 and the one in the table.
+        assert_eq!(got.iter().filter(|g| g.0 == asked[0].0).count(), 2);
+        assert_eq!(got.iter().filter(|g| g.0 == asked[2].0).count(), 1);
+        assert!(got.iter().all(|g| g.1 == g.2 && g.1 > 8.0 && g.3 == e.theme.link));
+        // The icon takes room before the link.
+        let after_w = e.range_rects(src.find("b <").unwrap(), src.find("b <").unwrap() + 1, 0.0, 1e6)[0].0;
+        assert!(after_w > before_w + 8.0, "{before_w} → {after_w}");
+        // A missing target is grey: no link-coloured glyphs for `e.com/x`.
+        assert_eq!(e.link_infos.by_target("https://e.com/x"), Some(&LinkInfoState::Resolved { exists: false, icon: false, tooltip: None }));
+        // Draw commands carry the id.
+        let mut buf = crate::paint::PaintBuffer::default();
+        for p in &e.placed {
+            for it in &p.block.items {
+                buf.push(it, 0.0, p.y);
+            }
+        }
+        assert_eq!(buf.cmds.iter().filter(|c| c.kind == crate::paint::CMD_ICON).count(), 3);
+        // The host's state changed: asked again.
+        e.link_infos.reset();
+        e.layout(640.0);
+        assert!(e.link_infos.next_request().is_some());
+        assert!(icons(&mut e).is_empty());
+    }
+
+    /// While editing, a link's `(address)` is one icon: found under the pointer with its ranges,
+    /// and the address written back through `replace_range` keeps the caret in the link.
+    #[test]
+    fn collapsed_addresses_are_hit_and_written_back() {
+        let src = "see [docs](https://e.com/a \"t\") end";
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.set_text(src.into());
+        e.set_collapse_link_urls(true);
+        let at = src.find("docs").unwrap() + 2;
+        e.set_selection(at, at);
+        e.layout(640.0);
+        let paths = |e: &Engine| e.placed.iter().flat_map(|p| p.block.items.iter()).filter(|it| matches!(it, crate::paint::Item::Path { fill: false, .. })).count();
+        assert_eq!(paths(&e), 2, "the two chain links");
+        let part = src.find('(').unwrap()..src.len() - " end".len();
+        let r = e.range_rects(part.start, part.end, 0.0, 1e6);
+        assert_eq!(r.len(), 1);
+        let hit = e.link_url_at(r[0].0 + r[0].2 / 2.0, r[0].1 + r[0].3 / 2.0).expect("the icon");
+        assert_eq!(hit.range, part);
+        assert_eq!(&src[hit.url.clone()], "https://e.com/a");
+        // Not drawn as text: the icon is narrower than the address would be.
+        assert!(r[0].2 < 30.0, "{:?}", r[0]);
+        // On the text: not the icon.
+        let t = e.range_rects(at, at + 1, 0.0, 1e6)[0];
+        assert!(e.link_url_at(t.0 + 1.0, t.1 + t.3 / 2.0).is_none());
+        // Written back: the caret after the icon, the address still an icon.
+        e.replace_range(hit.url.clone(), "https://e.com/changed");
+        let now = e.text.clone();
+        assert_eq!(now, "see [docs](https://e.com/changed \"t\") end");
+        let end = now.find(") end").unwrap() + 1;
+        assert_eq!(e.ed.range(), (end, end));
+        e.layout(640.0);
+        assert_eq!(paths(&e), 2);
+        // Caret elsewhere: the link shows only its text.
+        e.set_selection(now.len(), now.len());
+        e.layout(640.0);
+        assert_eq!(paths(&e), 0);
+        // Off: the address is text again.
+        e.set_selection(at, at);
+        e.set_collapse_link_urls(false);
+        e.layout(640.0);
+        assert_eq!(paths(&e), 0);
     }
 
     #[test]

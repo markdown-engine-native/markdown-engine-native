@@ -28,6 +28,9 @@ class MdPainter(private val engine: MdEngine) {
     /** Pictures for image commands, by the engine's image id (null: a frame is drawn). */
     var image: ((Int) -> Bitmap?)? = null
 
+    /** The host's icon for link address `id` (command 11): (id, square in document points, canvas). */
+    internal var icon: ((Int, RectF, Canvas) -> Unit)? = null
+
     /** Pictures given as drawables (an animated GIF), tried before [image]. */
     var drawable: ((Int) -> Drawable?)? = null
 
@@ -131,6 +134,7 @@ class MdPainter(private val engine: MdEngine) {
                     canvas.clipRect(x, y, x + w, y + h)
                 }
                 UNCLIP -> canvas.restore()
+                ICON -> icon?.invoke(c.getInt(o + 8), RectF(x, y, x + w, y + h), canvas)
                 // CUSTOM: drawn by the host's own views.
             }
         }
@@ -182,5 +186,6 @@ class MdPainter(private val engine: MdEngine) {
         const val IMAGE = 7
         const val CLIP = 9
         const val UNCLIP = 10
+        const val ICON = 11
     }
 }

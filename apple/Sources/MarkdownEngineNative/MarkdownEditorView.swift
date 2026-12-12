@@ -108,6 +108,34 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     }
     /// Says what a `[[target]]` is. Nil: every target looks like an ordinary link.
     public var resolveWiki: ((String) -> MDWikiInfo)?
+    /// Says what an ordinary link is: asked for the address of every `[text](address)` and
+    /// `<address>` as written (bare web addresses are not asked about). Return nil for an ordinary
+    /// link; `MDLinkInfo` can grey it out, give a hover text and an SF Symbol before its text.
+    /// Call `reloadLinks()` when the answers change.
+    public var resolveLink: ((String) -> MDLinkInfo?)? {
+        didSet {
+            engine.setLinkInfoEnabled(resolveLink != nil)
+            linkIcons.reset()
+            refresh()
+        }
+    }
+    /// While editing, a link's `(address "title")` is drawn as one link icon (the text and its
+    /// brackets still show): the caret steps over it, Backspace right after it first selects it,
+    /// hovering shows the whole address, clicking calls `onLinkURLClick`. Copy, cut, find and undo
+    /// work on the text as written. Off by default.
+    public var collapseLinkURLs: Bool {
+        get { engine.collapseLinkURLs }
+        set {
+            guard newValue != engine.collapseLinkURLs else { return }
+            engine.collapseLinkURLs = newValue
+            engineDidChange(scroll: false)
+        }
+    }
+    /// A link's address icon was clicked (`collapseLinkURLs`); the caret is already after the
+    /// icon. Return true when handled (a popover to edit the address, written back with
+    /// `replace(click.urlRange, with:)`); false places the caret as an ordinary click does.
+    public var onLinkURLClick: ((MDLinkURLClick) -> Bool)?
+    let linkIcons = MDLinkIcons()
     /// `![[note]]` / `![[note#heading]]` alone on its line: the note's Markdown (the whole note is
     /// fine; the engine shows the section), or nil when there is no such note. Without it embeds
     /// show only the note's name. Call `reloadEmbeds()` when a note changed.
@@ -281,6 +309,8 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// same as `setText` without touching the engine. `[[…]]` targets are asked again.
     public func documentReplaced() {
         engine.wikiReset()
+        engine.linkInfoReset()
+        linkIcons.reset()
         engine.embedReset()
         customBlocks?.removeViews()
         lastRevision = engine.revision
@@ -373,6 +403,13 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         refresh()
     }
 
+    /// Asks `resolveLink` again for every link (the host's state changed: an exercise was done).
+    public func reloadLinks() {
+        engine.linkInfoReset()
+        linkIcons.reset()
+        refresh()
+    }
+
     /// Lays out again (after changing the page, the theme or anything the host answered).
     public func refresh() {
         relayout(force: true)
@@ -451,7 +488,8 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
                 c = true
             }
         }
-        return a || b || c
+        let d = linkIcons.serve(engine, resolveLink)
+        return a || b || c || d
     }
 
     private func wireCustomBlocks() {
@@ -488,7 +526,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             ctx.restoreGState()
         }
         let list = engine.paint(y0: dirtyRect.minY, y1: dirtyRect.maxY)
-        MDPainter.draw(list, in: ctx, fonts: fonts, images: images)
+        MDPainter.draw(list, in: ctx, fonts: fonts, images: images, icons: linkIcons)
         drawMisspellings(in: ctx, dirty: dirtyRect)
         if let placeholder, !placeholder.isEmpty, engine.lengthU16 == 0, !hasMarkedText() {
             let font = NSFont.systemFont(ofSize: CGFloat(engine.baseSize))
@@ -865,6 +903,17 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             MDImageViewer.clicked(hit.id, rect: hit.rect, engine: engine, images: images, handler: onImageClick, from: self)
             return
         }
+        // A link's address icon: the host edits the address (the caret goes after the icon, so
+        // the link stays open and the icon where it was).
+        if !opens, event.clickCount == 1, !event.modifierFlags.contains(.shift), let onLinkURLClick, let hit = engine.linkURL(at: p) {
+            engine.selectedRange = NSRange(location: NSMaxRange(hit.range), length: 0)
+            engineDidChange(scroll: false)
+            let now = engine.linkURL(at: p) ?? hit
+            let url = (engine.source as NSString).substring(with: now.urlRange)
+            if onLinkURLClick(MDLinkURLClick(range: now.range, urlRange: now.urlRange, url: url, rect: now.rect)) {
+                return
+            }
+        }
         let collapsed = engine.propertiesCollapsed
         let sel = engine.selectedRange
         engine.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
@@ -919,13 +968,16 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         let link = engine.link(at: p)
         let note = link == nil ? engine.footnote(at: p) : nil
         let tag = link == nil && note == nil && onTagClick != nil ? engine.tag(at: p) : nil
+        let icon = onLinkURLClick != nil && engine.linkURL(at: p) != nil
         if flags.contains(.command) || !engine.isEditable, link != nil || note != nil || tag != nil {
+            NSCursor.pointingHand.set()
+        } else if icon {
             NSCursor.pointingHand.set()
         } else {
             NSCursor.iBeam.set()
         }
-        // Hover text: a [[…]] the host described, or a footnote's definition.
-        let tip = link.flatMap { $0.kind == .wiki ? engine.wikiTooltip($0.target) : nil } ?? note.flatMap { $0.text.isEmpty ? nil : $0.text }
+        // Hover text: a link icon's address, a link or [[…]] the host described, or a footnote's definition.
+        let tip = engine.hoverText(at: p, link: link, note: note)
         if toolTip != tip { toolTip = tip }
     }
 

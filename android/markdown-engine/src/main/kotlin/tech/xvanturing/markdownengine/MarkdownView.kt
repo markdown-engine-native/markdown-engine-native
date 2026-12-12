@@ -265,6 +265,57 @@ open class MarkdownView internal constructor(
         relayout(force = true)
     }
 
+    /**
+     * Says what an ordinary link is: asked for the address of every `[text](address)` and
+     * `<address>` as written (bare web addresses are not asked about). Return null for an ordinary
+     * link; [MdLinkInfo] can grey it out, give a hover text and an icon before its text. Call
+     * [reloadLinks] when the answers change.
+     */
+    var resolveLink: ((String) -> MdLinkInfo?)? = null
+        set(v) {
+            field = v
+            engine.setLinkInfoEnabled(v != null)
+            linkIcons.reset()
+            relayout(force = true)
+        }
+    private val linkIcons = MdLinkIcons()
+
+    /** Asks [resolveLink] again about every link (the host's state changed: an exercise was done). */
+    fun reloadLinks() {
+        engine.linkInfoReset()
+        linkIcons.reset()
+        relayout(force = true)
+    }
+
+    /**
+     * While editing, a link's `(address "title")` is drawn as one link icon (the text and its
+     * brackets still show): the caret steps over it, Backspace right after it first selects it,
+     * a tap calls [onLinkUrlClick]. Copy, cut, find and undo work on the text as written. Off by default.
+     */
+    var collapseLinkUrls = false
+        set(v) {
+            if (field == v) return
+            field = v
+            engine.setCollapseLinkUrls(v)
+            relayout(force = true)
+            afterChange(scroll = false)
+        }
+
+    /**
+     * A link's address icon was tapped ([collapseLinkUrls]); the caret is already after the icon.
+     * Return true when handled (a popup to edit the address, written back with
+     * `replace(click.urlStart, click.urlLength, address)`); false places the caret as a tap does.
+     */
+    var onLinkUrlClick: ((MdLinkUrlClick) -> Boolean)? = null
+
+    /** Replaces UTF-16 range [start, start + length) with [text] as one undo step (the caret goes after it; [onTextChange] is called). */
+    fun replace(start: Int, length: Int, text: String) {
+        if (!editable) return
+        engine.replace(start, length, text)
+        relayout(force = true)
+        afterChange()
+    }
+
     /** The user collapsed / expanded the properties panel (keep it; set [propertiesCollapsed] on other documents). */
     var onPropertiesCollapsedChange: ((Boolean) -> Unit)? = null
     private var lastPropertiesCollapsed = false
@@ -340,6 +391,7 @@ open class MarkdownView internal constructor(
         engine.setTableCards(MdEngine.CARDS_NARROW)
         painter.image = { bitmaps[it] }
         painter.drawable = { drawables[it] }
+        painter.icon = { id, r, c -> linkIcons.draw(id, r, c) }
         engine.setPropertiesLabel(context.getString(R.string.md_properties))
         lastPropertiesCollapsed = engine.propertiesCollapsed
         if (fits) {
@@ -560,6 +612,7 @@ open class MarkdownView internal constructor(
                 any = true
             }
         }
+        if (linkIcons.serve(engine, resolveLink)) any = true
         while (true) {
             val (id, target) = engine.nextEmbedRequest() ?: break
             engine.setEmbed(id, resolveEmbed?.invoke(target))
@@ -727,8 +780,10 @@ open class MarkdownView internal constructor(
     // A mouse or a stylus over the text: a hand over links, the hover text of a `[[…]]`.
     override fun onHoverEvent(event: MotionEvent): Boolean {
         if (event.actionMasked == MotionEvent.ACTION_HOVER_MOVE || event.actionMasked == MotionEvent.ACTION_HOVER_ENTER) {
-            val link = engine.linkAt(docX(event.x), docY(event.y))
-            val tip = link?.takeIf { it.wiki }?.let { engine.wikiTooltip(it.target) }
+            val (x, y) = docX(event.x) to docY(event.y)
+            val link = engine.linkAt(x, y)
+            val tip = engine.linkUrlAt(x, y)?.let { u -> engine.substring(u.urlStart, u.urlLength).let { Uri.decode(it) } }
+                ?: link?.let { if (it.wiki) engine.wikiTooltip(it.target) else engine.linkInfoTooltip(it.target) }
             if (tooltipText?.toString() != tip) tooltipText = tip
         }
         return super.onHoverEvent(event)
@@ -898,6 +953,23 @@ open class MarkdownView internal constructor(
     fun tap(x: Float, y: Float) {
         actionMode?.finish()
         tapImage = engine.imageAt(x, y)
+        // A link's address icon (while editing): the host edits the address; the caret goes after
+        // the icon, so the link stays open and the icon where it was.
+        val urlClick = onLinkUrlClick
+        if (editable && urlClick != null) {
+            engine.linkUrlAt(x, y)?.let { u ->
+                engine.select(u.start + u.length)
+                relayout(force = true)
+                afterChange(scroll = false)
+                val now = engine.linkUrlAt(x, y) ?: u
+                val px = android.graphics.RectF(
+                    now.rect.left * density + paddingLeft, (now.rect.top - scrollTop) * density + paddingTop,
+                    now.rect.right * density + paddingLeft, (now.rect.bottom - scrollTop) * density + paddingTop,
+                )
+                val click = MdLinkUrlClick(now.start, now.length, now.urlStart, now.urlLength, engine.substring(now.urlStart, now.urlLength), px)
+                if (urlClick(click)) return
+            }
+        }
         engine.linkAt(x, y)?.let { link ->
             if (onLinkClick?.invoke(link) != true && !link.wiki) openUrl(link.target)
             return

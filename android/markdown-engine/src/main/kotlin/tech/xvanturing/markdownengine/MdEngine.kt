@@ -343,6 +343,36 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** Asks again about every `[[…]]` target. */
     fun wikiReset() = MdNative.wikiReset(h())
 
+    /** Ask about ordinary links ([nextLinkInfoRequest]); off forgets every answer. */
+    fun setLinkInfoEnabled(on: Boolean) = MdNative.setLinkInfo(h(), on)
+
+    /** The next address of a `[text](address)` / `<address>` to describe: (id, address as written), or null. */
+    fun nextLinkInfoRequest(): Pair<Int, String>? = MdNative.linkInfoNextRequest(h())?.let {
+        val id = (it[0].toInt() and 0xFF) or ((it[1].toInt() and 0xFF) shl 8) or ((it[2].toInt() and 0xFF) shl 16) or ((it[3].toInt() and 0xFF) shl 24)
+        id to String(it, 4, it.size - 4)
+    }
+
+    /** What link address [id] is: [icon] true = the host draws an icon before the link (draw command 11 with this id). */
+    fun setLinkInfo(id: Int, exists: Boolean, icon: Boolean, tooltip: String?) =
+        MdNative.linkInfoSet(h(), id, exists, icon, tooltip?.toByteArray())
+
+    /** The hover text given for a link address, or null. */
+    fun linkInfoTooltip(target: String): String? = MdNative.linkInfoTooltip(h(), target.toByteArray())?.let { String(it) }
+
+    /** Asks again about every link address. */
+    fun linkInfoReset() = MdNative.linkInfoReset(h())
+
+    /** While editing, a link's `(address "title")` is drawn as one link icon the caret steps over (off by default). */
+    fun setCollapseLinkUrls(on: Boolean) = MdNative.setCollapseLinkUrls(h(), on)
+
+    /** The link icon (a collapsed address) at document point ([x], [y]), or null. */
+    fun linkUrlAt(x: Float, y: Float): MdLinkUrl? = MdNative.linkUrlAt(h(), x, y)?.let {
+        MdLinkUrl(it[0].toInt(), it[1].toInt(), it[2].toInt(), it[3].toInt(), RectF(it[4], it[5], it[4] + it[6], it[5] + it[7]))
+    }
+
+    /** Replaces UTF-16 range [start, start + length) with [text] as one undo step; the caret goes after it. */
+    fun replace(start: Int, length: Int, text: String) = MdNative.replaceRange(h(), start, length, text.toByteArray())
+
     /**
      * Starts (or updates) a search: every match is highlighted, the first from the caret on
      * selected. Returns the number of matches; an empty query ends it. Searches the text as shown

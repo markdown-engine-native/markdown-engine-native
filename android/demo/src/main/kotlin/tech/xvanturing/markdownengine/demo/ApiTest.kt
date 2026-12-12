@@ -32,6 +32,8 @@ import tech.xvanturing.markdownengine.MarkdownView
 import tech.xvanturing.markdownengine.MdLink
 import tech.xvanturing.markdownengine.MdPastedImage
 import tech.xvanturing.markdownengine.MdWikiInfo
+import tech.xvanturing.markdownengine.MdLinkInfo
+import tech.xvanturing.markdownengine.MdLinkUrlClick
 
 /**
  * Checks the Android view's host interface and touch handling with synthesized touches on the
@@ -219,6 +221,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         folding()
         customBlocks()
         wikiLinks()
+        linkInfos()
         properties()
         pasting()
         spelling()
@@ -446,6 +449,68 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             view.reloadWiki()
             check(asked.size == 3, "reloadWiki asks again ($asked)")
             view.resolveWiki = null
+        }
+    }
+
+    /**
+     * Ordinary links described by the host (an icon before exercise links) and, while editing,
+     * addresses drawn as one icon: a tap on it calls onLinkUrlClick, the address written back keeps
+     * the caret after the icon.
+     */
+    private fun linkInfos() {
+        val ex = "unireader://open?ws=%2FUsers%2Fx&ex=09C0A673"
+        val doc = "做题 [2024 #21]($ex) 和 [网页](https://e.com/a)\n\n| 题 | 链接 |\n|---|---|\n| 1 | [2024 #21]($ex) |\n"
+        val asked = ArrayList<String>()
+        var clicked: MdLinkUrlClick? = null
+        val wasEditable = view.editable
+        val paren = doc.indexOf("($ex)")
+        step {
+            view.editable = true
+            view.onLinkClick = { true }
+            view.setText(doc)
+            view.resolveLink = { t ->
+                asked += t
+                if (t.startsWith("unireader:")) MdLinkInfo(tooltip = "做对了", icon = android.graphics.drawable.ColorDrawable(0xFF2E7D32.toInt()).apply { setBounds(0, 0, 10, 10) }) else null
+            }
+            view.collapseLinkUrls = true
+            view.onLinkUrlClick = { clicked = it; true }
+        }
+        step(200) {
+            check(asked == listOf(ex, "https://e.com/a"), "resolveLink is asked about each address once ($asked)")
+            check(view.engine.linkInfoTooltip(ex) == "做对了", "the link's hover text is kept")
+            // Into the link: its address is one icon.
+            view.engine.select(doc.indexOf("2024") + 2)
+            view.relayout(force = true)
+        }
+        step(200) {
+            val r = view.engine.rangeRects(paren, ex.length + 2)
+            check(r.size == 1 && r[0].width() < 30f, "the address is drawn as one small icon (${r.map { it.width() }})")
+            if (r.isNotEmpty()) {
+                val x = r[0].centerX() * density
+                val y = (r[0].centerY() - view.scrollTop) * density
+                touch(MotionEvent.ACTION_DOWN, x, y)
+                touch(MotionEvent.ACTION_UP, x, y)
+            }
+        }
+        step(400) {
+            val c = clicked
+            check(c != null && c.url == ex && c.urlStart == paren + 1 && c.urlLength == ex.length && c.start == paren && c.rect.width() > 0f,
+                "a tap on the icon calls onLinkUrlClick with the address, its range and the icon's rect (${c?.url} ${c?.urlStart} ${c?.rect})")
+            check(view.engine.selection.toList() == listOf(paren + ex.length + 2, 0), "a tap on the icon puts the caret after it (${view.engine.selection.toList()})")
+            val ex2 = "unireader://open?ex=NEW"
+            view.replace(paren + 1, ex.length, ex2)
+            check(view.text.contains("[2024 #21]($ex2)") && view.engine.selection.toList() == listOf(paren + ex2.length + 2, 0),
+                "replace of the address keeps the caret after the icon (${view.engine.selection.toList()})")
+            check(view.engine.rangeRects(paren, ex2.length + 2).let { it.size == 1 && it[0].width() < 30f }, "the new address is an icon too")
+            asked.clear()
+            view.reloadLinks()
+            check(asked.contains(ex) && asked.contains(ex2), "reloadLinks asks again ($asked)")
+            view.collapseLinkUrls = false
+            check(view.engine.rangeRects(paren, ex2.length + 2).sumOf { it.width().toDouble() } > 60.0, "collapseLinkUrls off: the address is text")
+            view.resolveLink = null
+            view.onLinkUrlClick = null
+            view.onLinkClick = null
+            view.editable = wasEditable
         }
     }
 

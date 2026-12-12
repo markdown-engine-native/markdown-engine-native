@@ -176,7 +176,7 @@ impl Engine {
                 }
                 &Item::Glyphs { font: *font, size: *size, color: *color, embolden: *embolden, skew: *skew, glyphs: kept }
             }
-            Item::Rect { y, .. } | Item::StrokeRect { y, .. } | Item::Image { y, .. } | Item::Custom { y, .. } if below(*y) => return None,
+            Item::Rect { y, .. } | Item::StrokeRect { y, .. } | Item::Image { y, .. } | Item::Custom { y, .. } | Item::Icon { y, .. } if below(*y) => return None,
             Item::Line { y0, y1, .. } if below(y0.min(*y1)) => return None,
             _ => it,
         };
@@ -191,7 +191,7 @@ impl Engine {
                 let kept: Vec<GlyphPos> = glyphs.iter().filter(|g| !(inside(g.y) && g.x >= cut)).copied().collect();
                 (!kept.is_empty()).then(|| Item::Glyphs { font: *font, size: *size, color: *color, embolden: *embolden, skew: *skew, glyphs: kept })
             }
-            Item::Image { x, y, h, .. } if inside(*y) && inside(y + h) && *x >= cut => None,
+            Item::Image { x, y, h, .. } | Item::Icon { x, y, h, .. } if inside(*y) && inside(y + h) && *x >= cut => None,
             // Backgrounds and underlines of the line's text: up to the "…".
             Item::Rect { x, y, w, h, color, radius } if inside(*y) && inside(y + h) && x + w > cut => {
                 (*x < cut).then(|| Item::Rect { x: *x, y: *y, w: cut - x, h: *h, color: *color, radius: *radius })

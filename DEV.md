@@ -68,6 +68,9 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 按标题折叠（`onFoldChange` 给出折叠的标题；要记住就存起来，下次 `setText` 之后设回 `engine.folds`；`engine.foldAll(_:)`、`engine.foldAtCaret(_:)`、`engine.unfold(at:)`）。
 折叠的三角画在左页边里，页边太窄（小于字号的 1.2 倍）时不画；`setText` 会清空折叠。
 
+**普通链接**（两个视图都有）：`resolveLink`（排版时对每个 `[文字](地址)`、`<地址>` 问一次，参数是地址原文；光秃的网址不问）返回 `MDLinkInfo`：`exists`（false 画成灰色）、`tooltip`（悬停提示）、`symbolName` + `symbolColor`（在链接文字前面画一个 SF Symbol，颜色不给时用链接色），返回 nil 按普通链接画；宿主那边的状态变了调 `reloadLinks()`。C 接口 `md_set_link_info`、`md_link_info_*`，图标是绘制命令 `MD_CMD_ICON`（`font` 是地址编号，宿主画自己的图标）。
+**地址收成图标**（只有可编辑视图）：`collapseLinkURLs`（默认关）打开后，光标进到 `[文字](地址 "标题")` 里时文字和方括号照常露出，`(地址 "标题")` 整段画成一个链接图标：左右移动把它当一个字跳过，图标后退格（图标前按 Delete）第一次选中整段地址、第二次才删，鼠标悬停显示完整地址（百分号解码），拷贝、剪切、查找替换、撤销都照原文。表格里的链接也收；`[文字][标签]`、`<地址>`、光秃的网址、图片不收。点图标调 `onLinkURLClick(MDLinkURLClick)`：`range` 是整段 `(…)`，`urlRange` 是地址本身（不含尖括号和标题），`url` 是地址原文，`rect` 是图标在视图里的位置（放 `NSPopover` 用）；点之前光标已经放到图标后面，宿主用 `replace(urlRange, with:)` 写回后光标还在图标后面、地址还是图标；返回 false 按普通点击放光标。C 接口 `md_set_collapse_link_urls`、`md_link_url_at`。
+
 合并单元格（写法同 Obsidian 插件 Sheets Extended）：只写 `<` 的格子并入左边，只写 `^` 的并入上面；合并区域必须是矩形，表头不和正文合并，对不上的 `<` / `^` 照原样显示，`\<` 显示成 `<`。规则在 `parse::table_spans`，排版、转 HTML（`colspan` / `rowspan`）、读屏、查找都按它。光标在被合并的格子里时这一格照原样显示（刚打下的 `<` 看得见，可以删）；Tab、回车跳过被合并的格子。表格操作 `MD_TABLE_MERGE_RIGHT` / `MERGE_DOWN` / `UNMERGE`（合并时被并进来的文字接在后面，中间用 `<br>`），`md_table_span`（Swift `engine.tableSpan`）给出光标所在格子占几列几行；在合并区域里插入行列，区域跟着变大，跨行 / 跨列的格子所在的行 / 列不能移动。从网页粘贴的表格，`colspan` / `rowspan` 转成 `<` / `^`。
 比页面宽的表格横向滚动，两个视图自己处理：横向的触控板 / 鼠标滚动（`scrollWheel` 里交给 `engine.scrollTable(with:in:)`，竖向的照常交给外面的滚动视图）、拖动表格下面的滚动条、光标移进看不见的格子时自动滚过去。
 自己画的宿主要处理两条新的绘制命令：`MD_CMD_CLIP`（保存绘制状态并裁剪到矩形）和 `MD_CMD_UNCLIP`（恢复），`MDPainter` 已经处理。滚动位置按表格在文中的位置记住，跟着编辑移动；`setText` 换了前面的文字时清掉（流式输出只在后面追加，不受影响）。
@@ -77,7 +80,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 
 可编辑视图在 `engine.setEditable(false)` 时按只读处理：不画光标、不启输入法，菜单只有拷贝和全选，⌘X / ⌘V / 撤销不响应，普通点击就打开链接。
 
-只读视图：`markdown`、`height(forWidth:)`、`onHeightChange`（网络图片到了）、`onLinkClick`（普通点击）、`menuCustomizer`、`resolveWiki`、
+只读视图：`markdown`、`height(forWidth:)`、`onHeightChange`（网络图片到了）、`onLinkClick`（普通点击）、`menuCustomizer`、`resolveWiki`、`resolveLink` + `reloadLinks()`、
 `setHighlights`（文字底下的底色）、`clearSelection()`、`purgeCaches()`（滚出屏幕时）、`drawsBackground`、`onAppearanceChange`、
 `acceptsMouse`（关掉后不接鼠标、不设指针，外面的卡片接管点击和拖动）。页边默认 0。`MDCustomBlockProvider` 和 `MDCustomBlocks` 在主线程上（`@MainActor`）。
 
@@ -144,7 +147,7 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 选中菜单：`selectionMenuItems = { start, end -> listOf("高亮" to { … }) }`，选中文字时按原文的 UTF-16 范围现算，排在视图自己的几项后面；点了先关菜单再执行。`selectable = false`：视图不处理任何触摸（不选词、不出把手、不点链接、不横扫表格），点按和长按交给父视图（习题选项整块点选）。
 
-`MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`MdSvg`（安卓系统没有 SVG 解码器，用 AndroidSVG 库：`MdSvg.decode(输入流)` 给出按矢量画的 `Drawable`，尺寸是 SVG 写的宽高，没写时用 viewBox，都没有时 300 × 150；在 `imageDrawable` 里遇到 `MdSvg.isSvg(地址)` 时用它）、`MdVault`（和 macOS 的 `MDVault` 同一套规则：笔记库里按文件名找图片，在 `images` / `imageDrawable` 里文档旁边找不到时用）、`imageDrawable`（按地址给 `Drawable`，比 `images` 先问；`ImageDecoder.decodeDrawable` 解出的 GIF / WebP 动图在屏幕上时播放，系统关了动画时不动）、嵌入笔记和整段 HTML 里的文字长按选词，菜单里复制（没有把手；`engine.asideSelection`）、`onImageClick`（`MdImageClick`：图片编号、地址、在视图里的位置；只读时单击、编辑时双击；返回 false 或不设时用内置的全屏查看器 `MdImageViewer`：双指缩放、拖动、双击放大、单击或返回键关闭）、`resolveWiki` + `reloadWiki()`（`[[目标]]` 在不在、显示什么、悬停提示：`MdWikiInfo`；不在的画成灰色；接鼠标或手写笔时悬停显示提示、链接上是手形指针）、`resolveEmbed` + `reloadEmbeds()`、`onTagClick`、`drawsBackground`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、粘贴为纯文本、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
+`MarkdownView` 的接口：`setText`（不算用户改动）、`text`、`editable`（关掉是只读：点链接打开）、`revealMarkers`、`onTextChange`、`onSelectionChange`、`onLinkClick`、`images`（按图片地址给 `Bitmap`）、`MdSvg`（安卓系统没有 SVG 解码器，用 AndroidSVG 库：`MdSvg.decode(输入流)` 给出按矢量画的 `Drawable`，尺寸是 SVG 写的宽高，没写时用 viewBox，都没有时 300 × 150；在 `imageDrawable` 里遇到 `MdSvg.isSvg(地址)` 时用它）、`MdVault`（和 macOS 的 `MDVault` 同一套规则：笔记库里按文件名找图片，在 `images` / `imageDrawable` 里文档旁边找不到时用）、`imageDrawable`（按地址给 `Drawable`，比 `images` 先问；`ImageDecoder.decodeDrawable` 解出的 GIF / WebP 动图在屏幕上时播放，系统关了动画时不动）、嵌入笔记和整段 HTML 里的文字长按选词，菜单里复制（没有把手；`engine.asideSelection`）、`onImageClick`（`MdImageClick`：图片编号、地址、在视图里的位置；只读时单击、编辑时双击；返回 false 或不设时用内置的全屏查看器 `MdImageViewer`：双指缩放、拖动、双击放大、单击或返回键关闭）、`resolveWiki` + `reloadWiki()`（`[[目标]]` 在不在、显示什么、悬停提示：`MdWikiInfo`；不在的画成灰色；接鼠标或手写笔时悬停显示提示、链接上是手形指针）、`resolveLink` + `reloadLinks()`（普通链接 `[文字](地址)`、`<地址>`：`MdLinkInfo` 的 `exists`、`tooltip`、`icon`（`Drawable`，画在链接文字前面一个字大小的方块里）、`iconTint`（ARGB，给了就把图标染成这个颜色，null 保留图标本来的颜色）；`MdTextBlock` 也有）、`collapseLinkUrls` + `onLinkUrlClick`（编辑时地址收成一个链接图标，规则同 macOS；点图标给 `MdLinkUrlClick`：整段 `(…)` 和地址的 UTF-16 范围、地址原文、图标在视图里的像素矩形；用 `replace(urlStart, urlLength, 新地址)` 写回）、`replace(start, length, text)`（宿主替换一段文字，一步撤销）、`resolveEmbed` + `reloadEmbeds()`、`onTagClick`、`drawsBackground`、`relayout()`、`scrollToY()`、`contextAction()`（剪切、复制、粘贴、粘贴为纯文本、全选）、`close()`（释放引擎）；更多功能在 `view.engine`（`MdEngine`：选区、命令、撤销、表格操作、折叠、中英文间距、整理列表……）。
 视图自己滚动（不要放进 ScrollView），横扫宽表格、宽公式时滚动它们；单击放光标并弹出键盘（只读时打开链接），光标下有把手可以拖动（4 秒后或打字时隐藏）；长按或双击选中一个词，选区两端有把手可以拖（拖的时候显示放大镜），松手弹出剪切、复制、粘贴、全选。把手用系统主题的图标；`handles` 给出现在显示的是哪种。
 
 自定义块：`customBlocks = MdCustomBlocks().register("anim", provider)`；`MdCustomBlockProvider` 给出高度（点）和视图，视图用 `MdCustomBlockContext` 写回源码（一次撤销）或把光标放进源码。视图是文字视图的子视图（两个视图都是 ViewGroup），跟着文字滚动；它不处理的点按落回编辑器（光标进源码），从它上面开始的竖向拖动由编辑器滚动。源码一改就换新视图。

@@ -401,6 +401,17 @@ impl Engine {
     /// Moves `p` to the nearest place the caret may rest: inside a line's content, never inside a
     /// hidden container prefix. `dir` picks the side when `p` is between stops (0 = nearest).
     pub(crate) fn snap(&self, p: usize, dir: i32) -> usize {
+        let q = self.snap_lines(p, dir);
+        // A link's address drawn as one icon: before it or after it, never inside.
+        match self.collapsed_url_at(q) {
+            Some((part, _)) if part.start < q && q < part.end => {
+                if dir < 0 || (dir == 0 && q - part.start < part.end - q) { part.start } else { part.end }
+            }
+            _ => q,
+        }
+    }
+
+    fn snap_lines(&self, p: usize, dir: i32) -> usize {
         if self.ed.open_line == Some(p) {
             return p;
         }
@@ -771,6 +782,10 @@ impl Engine {
             return self.replace(lo..hi, "", lo, false);
         }
         let f = self.ed.focus;
+        // Right after a link's address drawn as an icon: the first press selects the address.
+        if let Some((part, _)) = self.collapsed_url_at(f).filter(|(p, _)| p.end == f) {
+            return self.select_collapsed(part);
+        }
         if self.auto_pair && !word {
             let prev = self.text[..f].chars().next_back();
             let next = self.text[f..].chars().next();
@@ -812,6 +827,15 @@ impl Engine {
         self.replace(q..f, "", q, false);
     }
 
+    /// Selects a link's address drawn as an icon (Backspace / Delete next to it: the next press
+    /// deletes it).
+    fn select_collapsed(&mut self, part: Range<usize>) {
+        self.ed.anchor = part.start;
+        self.ed.focus = part.end;
+        self.ed.affinity = Affinity::Upstream;
+        self.relayout();
+    }
+
     fn delete_forward(&mut self) {
         if self.ed.marked.is_some() {
             return;
@@ -824,6 +848,9 @@ impl Engine {
             return self.replace(lo..hi, "", lo, false);
         }
         let f = self.ed.focus;
+        if let Some((part, _)) = self.collapsed_url_at(f).filter(|(p, _)| p.start == f) {
+            return self.select_collapsed(part);
+        }
         let q = next_grapheme(&self.text, f);
         if q == f {
             return;
@@ -1913,6 +1940,13 @@ impl Engine {
         let r = floor_boundary(&self.text, r.start.min(self.text.len()))..floor_boundary(&self.text, r.end.min(self.text.len()));
         let caret = r.start + text.len();
         self.replace(r, text, caret, false);
+        // A link's address written back (the host's address editor): the caret stays in the link,
+        // after its address icon.
+        if let Some((part, _)) = self.collapsed_url_at(caret).filter(|(p, _)| p.start < caret && caret < p.end) {
+            self.ed.anchor = part.end;
+            self.ed.focus = part.end;
+            self.relayout();
+        }
     }
 
     /// A custom block's view writes its source back (grapher's "save view"): the block's body is

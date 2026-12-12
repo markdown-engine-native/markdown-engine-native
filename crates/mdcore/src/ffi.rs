@@ -1437,6 +1437,148 @@ pub unsafe extern "C" fn md_wiki_reset(e: *mut Engine) {
 }
 
 // ---------------------------------------------------------------------------
+// Ordinary links described by the host, and addresses drawn as icons (see linkinfo.rs)
+// ---------------------------------------------------------------------------
+
+/// Turns asking the host about ordinary links on or off (off forgets every answer).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_link_info(e: *mut Engine, on: bool) {
+    guard(move || unsafe { &mut *e }.set_link_info(on))
+}
+
+/// The next address of `[text](address)` / `<address>` the host has not been asked about, as
+/// written. Returns id + 1, or 0 when there is none. The string stays valid until the next call on `e`.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_link_info_next_request(e: *mut Engine, target: *mut *const u8, target_len: *mut usize) -> u32 {
+    guard(move || match unsafe { &mut *e }.link_infos.next_request() {
+        Some((id, t)) => {
+            unsafe {
+                *target = t.as_ptr();
+                *target_len = t.len();
+            }
+            id + 1
+        }
+        None => 0,
+    })
+}
+
+/// The host's answer for address `id`: whether the target exists (false: drawn grey), whether
+/// the host draws an icon in front of the link (MD_CMD_ICON with this id), and a hover text
+/// (len 0 = none). Takes effect at the next md_layout.
+///
+/// # Safety
+/// `e` valid; `tooltip` readable for its length (may be null when the length is 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_link_info_set(e: *mut Engine, id: u32, exists: bool, icon: bool, tooltip: *const u8, tooltip_len: usize) {
+    guard(move || {
+        let t = String::from_utf8_lossy(unsafe { bytes(tooltip, tooltip_len) }).into_owned();
+        unsafe { &mut *e }.link_infos.set(id, exists, icon, &t);
+    })
+}
+
+/// The address with id `id` (as md_link_info_next_request gave it; for MD_CMD_ICON). False when
+/// there is none. Valid until the next call on `e`.
+///
+/// # Safety
+/// `e` valid; out pointers writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_link_info_target(e: *const Engine, id: u32, out: *mut *const u8, out_len: *mut usize) -> bool {
+    guard(move || match unsafe { &*e }.link_infos.target(id) {
+        Some(t) => {
+            unsafe {
+                *out = t.as_ptr();
+                *out_len = t.len();
+            }
+            true
+        }
+        None => false,
+    })
+}
+
+/// The hover text the host gave for an address (as md_link_at returns it). False when none.
+///
+/// # Safety
+/// `e` valid; `utf8` readable; out pointers writable. Valid until the next call on `e`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_link_info_tooltip(e: *const Engine, utf8: *const u8, len: usize, out: *mut *const u8, out_len: *mut usize) -> bool {
+    guard(move || {
+        let e = unsafe { &*e };
+        let target = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        match e.link_infos.by_target(&target) {
+            Some(crate::linkinfo::LinkInfoState::Resolved { tooltip: Some(t), .. }) => {
+                unsafe {
+                    *out = t.as_ptr();
+                    *out_len = t.len();
+                }
+                true
+            }
+            _ => false,
+        }
+    })
+}
+
+/// Forgets every answer: all addresses are asked again at the next layout (the host's state
+/// changed).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_link_info_reset(e: *mut Engine) {
+    guard(move || unsafe { &mut *e }.link_infos.reset())
+}
+
+/// While editing, a link's `(address "title")` is drawn as one link icon the caret steps over
+/// (off by default).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_collapse_link_urls(e: *mut Engine, on: bool) {
+    guard(move || unsafe { &mut *e }.set_collapse_link_urls(on))
+}
+
+/// A link's address drawn as an icon, under the pointer.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct MdLinkUrl {
+    /// The whole `(address "title")`, UTF-16.
+    pub start: u32,
+    pub len: u32,
+    /// The address alone (no angle brackets, no title), UTF-16.
+    pub url_start: u32,
+    pub url_len: u32,
+    /// The icon in document coordinates.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// The link icon (a collapsed address) at document point (x, y). False when there is none.
+///
+/// # Safety
+/// `e` valid; `out` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_link_url_at(e: *mut Engine, x: f32, y: f32, out: *mut MdLinkUrl) -> bool {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let Some(hit) = e.link_url_at(x, y) else { return false };
+        let u = |p: usize| crate::text::u8_to_u16(e.source(), p) as u32;
+        let (a, b, c, d) = (u(hit.range.start), u(hit.range.end), u(hit.url.start), u(hit.url.end));
+        unsafe {
+            *out = MdLinkUrl { start: a, len: b - a, url_start: c, url_len: d - c, x: hit.rect.0, y: hit.rect.1, w: hit.rect.2, h: hit.rect.3 };
+        }
+        true
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Embedded notes ![[note]] (see embed.rs)
 // ---------------------------------------------------------------------------
 

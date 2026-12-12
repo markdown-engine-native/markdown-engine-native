@@ -244,6 +244,64 @@ public final class MDEngine {
 
     public func wikiReset() { md_wiki_reset(raw) }
 
+    // MARK: Ordinary links described by the host
+
+    /// Ask about ordinary links (`nextLinkInfoRequest`); off forgets every answer.
+    public func setLinkInfoEnabled(_ on: Bool) { md_set_link_info(raw, on) }
+
+    /// The next address of a `[text](address)` / `<address>` to describe, as written.
+    public func nextLinkInfoRequest() -> (UInt32, String)? {
+        var p: UnsafePointer<UInt8>?
+        var n = 0
+        let id = md_link_info_next_request(raw, &p, &n)
+        guard id > 0 else { return nil }
+        return (id - 1, p.map { String(decoding: UnsafeBufferPointer(start: $0, count: n), as: UTF8.self) } ?? "")
+    }
+
+    /// `icon`: the host draws an icon before the link (`MD_CMD_ICON` with this id); `tooltip` nil = none.
+    public func setLinkInfo(_ id: UInt32, exists: Bool, icon: Bool, tooltip: String?) {
+        var t = tooltip ?? ""
+        t.withUTF8 { md_link_info_set(raw, id, exists, icon, $0.baseAddress, $0.count) }
+    }
+
+    public func linkInfoTooltip(_ target: String) -> String? {
+        var t = target
+        var p: UnsafePointer<UInt8>?
+        var n = 0
+        let ok = t.withUTF8 { md_link_info_tooltip(raw, $0.baseAddress, $0.count, &p, &n) }
+        guard ok, let p else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self)
+    }
+
+    public func linkInfoReset() { md_link_info_reset(raw) }
+
+    /// While editing, a link's `(address "title")` is drawn as one link icon the caret steps over
+    /// (off by default).
+    public var collapseLinkURLs = false {
+        didSet {
+            if collapseLinkURLs != oldValue { md_set_collapse_link_urls(raw, collapseLinkURLs) }
+        }
+    }
+
+    /// A link's address drawn as an icon (`collapseLinkURLs`).
+    public struct LinkURL {
+        /// The whole `(address "title")`, UTF-16.
+        public let range: NSRange
+        /// The address alone (no angle brackets, no title), UTF-16.
+        public let urlRange: NSRange
+        /// The icon, in document coordinates.
+        public let rect: CGRect
+    }
+
+    /// The link icon at a point in document coordinates.
+    public func linkURL(at p: CGPoint) -> LinkURL? {
+        var u = MdLinkUrl()
+        guard md_link_url_at(raw, Float(p.x), Float(p.y), &u) else { return nil }
+        return LinkURL(range: NSRange(location: Int(u.start), length: Int(u.len)),
+                       urlRange: NSRange(location: Int(u.url_start), length: Int(u.url_len)),
+                       rect: CGRect(x: CGFloat(u.x), y: CGFloat(u.y), width: CGFloat(u.w), height: CGFloat(u.h)))
+    }
+
     // MARK: ![[note]] embeds
 
     public func nextEmbedRequest() -> (UInt32, String)? {
