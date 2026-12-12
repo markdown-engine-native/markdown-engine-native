@@ -301,6 +301,8 @@ export class MdEngine {
   command(cmd) { this.x.md_command(this.e, cmd) }
   /** phase 0 = down, 1 = drag. */
   mouse(phase, x, y, clicks, shift) { this.x.md_mouse(this.e, phase, x, y, clicks, shift) }
+  /** Keeps what is revealed as it is while the button is down (true before mouse(0, …), false at the release; draw again after). */
+  holdReveal(on) { this.x.md_hold_reveal(this.e, on) }
   undo() { return !!this.x.md_undo(this.e) }
   redo() { return !!this.x.md_redo(this.e) }
   get canUndo() { return !!this.x.md_can_undo(this.e) }

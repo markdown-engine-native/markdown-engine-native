@@ -315,6 +315,8 @@ export declare class MdEngine {
   setCjkSpacing(on: boolean): void
   /** While editing, a link's `(address "title")` is drawn as one link icon the caret steps over (off by default). */
   setCollapseLinkUrls(on: boolean): void
+  /** Keeps what is revealed as it is while the mouse button is down (true before mouse(0, …), false at the release; draw again after). */
+  holdReveal(on: boolean): void
   setDefaultRtl(rtl: boolean): void
   setWikiImages(on: boolean): void
   setAutoPair(on: boolean): void

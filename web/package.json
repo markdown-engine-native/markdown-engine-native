@@ -1,6 +1,6 @@
 {
   "name": "markdown-engine-native",
-  "version": "0.41.0",
+  "version": "0.42.0",
   "description": "Markdown editor and viewer for web pages: the markdown-engine-native core (WebAssembly) drawn on a canvas",
   "license": "MIT OR Apache-2.0",
   "repository": "https://github.com/markdown-engine-native/markdown-engine-native",

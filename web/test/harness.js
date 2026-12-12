@@ -236,6 +236,28 @@ const T = {
       return { x: rr.x + Math.min(rr.w, 8) / 2 + 1, y: rr.y + rr.h / 2 }
     }
 
+    // Selecting with the mouse: markers are revealed at the release, not while the button is down.
+    {
+      v.setText('start\n\nsee **bold** and [link](https://e.com/x) end\n')
+      v.focus()
+      v.select(0)
+      await frame()
+      const endX = () => e.firstRect(e.text.indexOf(' end'), 1).x
+      const x0 = endX()
+      const r = v.scroller.getBoundingClientRect()
+      const ev = (p, buttons) => ({ clientX: r.left + p.x, clientY: r.top + p.y - v.scroller.scrollTop, button: 0, buttons, detail: 1, bubbles: true, cancelable: true })
+      const b = at('old')
+      const l = at('ink')
+      v.scroller.dispatchEvent(new MouseEvent('mousedown', ev(b, 1)))
+      ok(endX() === x0, 'mouse down revealed markers before the release')
+      window.dispatchEvent(new MouseEvent('mousemove', ev(l, 1)))
+      ok(endX() === x0, 'dragging into a link revealed markers before the release')
+      const sel = e.selection
+      ok(sel.start === e.text.indexOf('old') && sel.length > 5, `the drag did not select (${JSON.stringify(sel)})`)
+      window.dispatchEvent(new MouseEvent('mouseup', ev(l, 0)))
+      ok(endX() > x0 + 20, `the release did not reveal the link's markers (${x0} → ${endX()})`)
+    }
+
     // setText is not a user change; typing is.
     let changes = []
     v.onTextChange = (t) => changes.push(t)

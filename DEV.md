@@ -19,7 +19,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 - **外观**：页边和栏宽（`md_set_page`）、主题覆盖（`md_theme_set_*`）、只读模式（`md_set_editable(false, …)`）。
 - **不需要引擎的工具函数**：公式检查 `md_math_check`、转 HTML `md_to_html`。
 - **多个引擎**：系统字体整个进程只扫描一次；不在屏幕上的引擎可以 `md_purge_caches` 释放排版缓存（约 240 KiB → 21 KiB）。
-- **编辑方式**：光标所在的结构显示标记（「露出」），其余隐藏；Markdown 文字是唯一的真实数据，显示只是它的一种样子。
+- **编辑方式**：光标所在的结构显示标记（「露出」），其余隐藏；Markdown 文字是唯一的真实数据，显示只是它的一种样子。按住鼠标选文字时不改露出（按下前露出的地方保持不变，字不会在指针底下挪动），松开后再按光标露出，和 Obsidian 一样（`md_hold_reveal`：外壳在 `md_mouse` 按下之前打开、松开时关掉；改了正文自动结束；macOS 编辑区、网页、安卓拖把手时都已接上）。
 
 设计的来龙去脉见 [docs/RESEARCH.md](docs/RESEARCH.md)，各阶段的实测结果见 [docs/DEMO-RESULTS.md](docs/DEMO-RESULTS.md)。
 

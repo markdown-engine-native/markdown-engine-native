@@ -34,6 +34,7 @@ enum ApiTest {
         vaultAndSVG()
         wikiImages()
         linkIcons()
+        revealOnRelease()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -544,6 +545,37 @@ enum ApiTest {
         sv2.markdown = sample
         sv2.frame = NSRect(x: 0, y: 0, width: 560, height: sv2.height(forWidth: 560))
         save(sv2, "link-icons-static.png")
+    }
+
+    /// Selecting with the mouse: markers are revealed at the release, not while the button is down
+    /// (the text does not move under the pointer; Obsidian).
+    private static func revealOnRelease() {
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let win = window(scroll)
+        win.makeFirstResponder(view)
+        let text = "start\n\nsee **bold** and [link](https://e.com/x) end\n"
+        view.setText(text)
+        view.select(NSRange(location: 0, length: 0))
+        let ns = text as NSString
+        func rect(_ s: String) -> CGRect { engine.rangeRects(NSRange(location: ns.range(of: s).location, length: 1)).first ?? .zero }
+        func mouse(_ type: NSEvent.EventType, _ r: CGRect) -> NSEvent? {
+            NSEvent.mouseEvent(with: type, location: view.convert(NSPoint(x: r.minX + 1, y: r.midY), to: nil), modifierFlags: [], timestamp: 0,
+                               windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        }
+        let end0 = rect(" end").minX
+        let (b, l) = (rect("old"), rect("ink"))
+        if let down = mouse(.leftMouseDown, b) { view.mouseDown(with: down) }
+        check(rect(" end").minX == end0, "mouse down: no markers revealed yet")
+        if let drag = mouse(.leftMouseDragged, l) { view.mouseDragged(with: drag) }
+        check(rect(" end").minX == end0, "dragging into a link: still nothing moves")
+        let sel = view.selectedRange()
+        check(sel.location == ns.range(of: "old").location && sel.length > 5, "the drag selects (\(sel))")
+        if let up = mouse(.leftMouseUp, l) { view.mouseUp(with: up) }
+        check(rect(" end").minX > end0 + 20, "mouse up: the link's markers are revealed (\(end0) → \(rect(" end").minX))")
+        check(view.selectedRange() == sel, "the selection stays at the release")
     }
 
     private static func wikiImages() {

@@ -208,6 +208,10 @@ pub struct EditState {
     pub(crate) bar_drag: Option<(usize, f32, f32, f32)>,
     /// A selection in an embedded note or an HTML block (aside.rs).
     pub(crate) aside: Option<crate::aside::Aside>,
+    /// While the mouse button is held (`Engine::hold_reveal`): markers stay revealed where they
+    /// were at the press (that caret position, and the text's revision then), so nothing moves
+    /// under the pointer while selecting; the release reveals them at the caret (Obsidian).
+    pub(crate) reveal_hold: Option<(usize, u64)>,
 }
 
 impl EditState {
@@ -1798,6 +1802,27 @@ impl Engine {
     // -----------------------------------------------------------------------
     // Mouse
     // -----------------------------------------------------------------------
+
+    /// Holds what is revealed as it is now (`on`), or reveals at the caret again (`!on`): hosts
+    /// call it around a mouse press (before the press, and at the release) so the text does not
+    /// move under the pointer while a selection is made. A change of the text ends it.
+    pub fn hold_reveal(&mut self, on: bool) {
+        if on {
+            if self.ed.reveal_hold.is_none() && self.editable {
+                self.ed.reveal_hold = Some((self.ed.focus, self.revision));
+            }
+        } else if self.ed.reveal_hold.take().is_some() {
+            self.relayout();
+        }
+    }
+
+    /// The caret position markers are revealed around: the held one while the mouse is down.
+    pub(crate) fn reveal_caret(&self) -> usize {
+        match self.ed.reveal_hold {
+            Some((p, rev)) if rev == self.revision && p <= self.text.len() => p,
+            _ => self.ed.focus,
+        }
+    }
 
     pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
         let open = self.ed.open_line.take();

@@ -159,6 +159,10 @@ uint32_t md_index_at(MdEngine *e, float x, float y);
 bool md_caret_rect(MdEngine *e, MdRect *out);
 void md_command(MdEngine *e, uint32_t command);
 void md_mouse(MdEngine *e, uint32_t phase /* 0 down, 1 drag */, float x, float y, uint32_t clicks, bool shift);
+// Mouse held: md_hold_reveal(e, true) right before md_mouse phase 0 keeps markers revealed where they were
+// (nothing moves under the pointer while selecting); md_hold_reveal(e, false) at the release reveals them at
+// the caret (Obsidian), then lay out / draw again. A text change ends the hold.
+void md_hold_reveal(MdEngine *e, bool on);
 bool md_undo(MdEngine *e);
 bool md_redo(MdEngine *e);
 bool md_can_undo(const MdEngine *e);

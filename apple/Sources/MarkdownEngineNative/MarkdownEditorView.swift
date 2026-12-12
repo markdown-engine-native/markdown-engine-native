@@ -916,6 +916,9 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         }
         let collapsed = engine.propertiesCollapsed
         let sel = engine.selectedRange
+        // Markers are revealed at the release, not at the press (nothing moves while selecting).
+        engine.holdReveal(true)
+        holdingReveal = true
         engine.mouseDown(p, clicks: event.clickCount, shift: event.modifierFlags.contains(.shift))
         // A press on a wide table's scroll bar leaves the caret where it is (maybe off screen).
         // (Selecting in an embedded note leaves the view where it is.)
@@ -979,6 +982,16 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         // Hover text: a link icon's address, a link or [[…]] the host described, or a footnote's definition.
         let tip = engine.hoverText(at: p, link: link, note: note)
         if toolTip != tip { toolTip = tip }
+    }
+
+    private var holdingReveal = false
+
+    public override func mouseUp(with event: NSEvent) {
+        super.mouseUp(with: event)
+        guard holdingReveal else { return }
+        holdingReveal = false
+        engine.holdReveal(false)
+        engineDidChange(scroll: false)
     }
 
     public override func mouseDragged(with event: NSEvent) {

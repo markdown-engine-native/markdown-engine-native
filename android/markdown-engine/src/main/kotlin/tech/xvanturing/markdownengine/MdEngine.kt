@@ -233,6 +233,9 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     fun pointer(down: Boolean, x: Float, y: Float, clicks: Int = 1, extend: Boolean = false) =
         MdNative.mouse(h(), if (down) 0 else 1, x, y, clicks, extend)
 
+    /** Keeps what is revealed as it is (true) while a handle or the pointer is dragged; false reveals at the caret again (lay out after). */
+    fun holdReveal(on: Boolean) = MdNative.holdReveal(h(), on)
+
     fun undo(): Boolean = MdNative.undo(h())
     fun redo(): Boolean = MdNative.redo(h())
     val canUndo: Boolean get() = MdNative.canUndo(h())

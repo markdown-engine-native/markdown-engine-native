@@ -157,6 +157,11 @@ public final class MDEngine {
         md_mouse(raw, 0, Float(p.x), Float(p.y), UInt32(max(clicks, 1)), shift)
     }
 
+    /// Keeps what is revealed as it is while the mouse button is down (`true` before `mouseDown`,
+    /// `false` at the release): the text does not move under the pointer while selecting; the
+    /// release reveals the markers at the caret (Obsidian). Lay out / draw again after `false`.
+    public func holdReveal(_ on: Bool) { md_hold_reveal(raw, on) }
+
     public func mouseDragged(_ p: CGPoint) {
         md_mouse(raw, 1, Float(p.x), Float(p.y), 0, false)
     }

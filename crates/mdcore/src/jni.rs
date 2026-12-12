@@ -629,6 +629,12 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_linkI
     unsafe { md_link_info_reset(e(h)) }
 }
 
+/// Keeps what is revealed as it is while a handle is dragged (see `md_hold_reveal`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_holdReveal(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean) {
+    unsafe { md_hold_reveal(e(h), on) }
+}
+
 /// Replaces UTF-16 range [start, start + len) with `utf8` as one undo step; the caret goes after it
 /// (see `md_replace_range`).
 #[unsafe(no_mangle)]

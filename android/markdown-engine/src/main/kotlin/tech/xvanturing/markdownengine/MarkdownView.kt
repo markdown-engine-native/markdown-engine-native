@@ -898,6 +898,8 @@ open class MarkdownView internal constructor(
                 } ?: return false
                 val (x, bottom, top) = handleAnchor(k) ?: return false
                 dragging = k
+                // Markers are revealed when the handle is let go (nothing moves under the finger).
+                engine.holdReveal(true)
                 parent?.requestDisallowInterceptTouchEvent(true)
                 // Aim at the middle of the line above the handle, wherever the finger took it.
                 grabDx = e.x - x
@@ -934,6 +936,9 @@ open class MarkdownView internal constructor(
                 if (dragging < 0) return false
                 dragging = -1
                 magnifier.dismiss()
+                engine.holdReveal(false)
+                relayout(force = true)
+                afterChange(scroll = false)
                 if (engine.selection[1] > 0) {
                     showHandles(Handles.SELECTION)
                     startSelectionMenu()

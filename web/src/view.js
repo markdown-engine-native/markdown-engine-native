@@ -952,6 +952,8 @@ export class MarkdownView {
       }
     }
     const before = e.selection
+    // Markers are revealed at the release, not at the press (nothing moves while selecting).
+    e.holdReveal(true)
     e.mouse(0, p.x, p.y, clicks, ev.shiftKey)
     this._dragging = true
     const after = e.selection
@@ -991,6 +993,10 @@ export class MarkdownView {
   }
 
   _mouseUp() {
+    if (this._dragging) {
+      this.engine.holdReveal(false)
+      this._changed({ scroll: false })
+    }
     this._dragging = false
     clearInterval(this._autoScroll)
     this._autoScroll = 0

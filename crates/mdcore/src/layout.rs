@@ -1032,7 +1032,7 @@ impl Engine {
         self.column_w = content_w;
         let base = self.theme.base_size;
         let line_h = base * 1.65;
-        let rv = Reveal { caret: self.editable.then_some(self.ed.focus), markers: self.reveal_markers };
+        let rv = Reveal { caret: self.editable.then(|| self.reveal_caret()), markers: self.reveal_markers };
         let text = std::mem::take(&mut self.text);
         self.own_src = text.as_ptr() as usize;
         let blocks = std::mem::take(&mut self.doc.blocks);
@@ -4107,6 +4107,57 @@ mod tests {
         assert_eq!(src_to_disp(&f, 9), Some(5));
         assert_eq!(disp_to_src(&f, 5), 9);
         assert_eq!(disp_to_src(&f, 2), 2);
+    }
+
+    /// While the mouse is held (`hold_reveal`), what is revealed stays as it was at the press:
+    /// selecting into a paragraph with markers does not move its text under the pointer; the
+    /// release reveals them (Obsidian). Without the hold the press reveals at once (as before).
+    #[test]
+    fn markers_wait_for_the_release() {
+        let src = "start\n\nsee **bold** and [link](https://e.com/x) end\n";
+        let setup = || {
+            let mut e = Engine::new(false, 15.0);
+            e.editable = true;
+            e.set_text(src.into());
+            e.set_selection(0, 0);
+            e.layout(640.0);
+            e
+        };
+        let x_of = |e: &mut Engine, needle: &str| {
+            let at = src.find(needle).unwrap();
+            e.range_rects(at, at + 1, 0.0, 1e6)[0]
+        };
+        let mut e = setup();
+        let end0 = x_of(&mut e, "end");
+        let b = x_of(&mut e, "old");
+        e.hold_reveal(true);
+        e.mouse_down(b.0 + 1.0, b.1 + b.3 / 2.0, 1, false);
+        e.layout(640.0);
+        assert_eq!(x_of(&mut e, "end").0, end0.0, "nothing revealed while the button is down");
+        let l = x_of(&mut e, "ink");
+        e.mouse_drag(l.0 + 1.0, l.1 + l.3 / 2.0);
+        e.layout(640.0);
+        assert_eq!(x_of(&mut e, "end").0, end0.0, "nor while dragging into a link");
+        let (lo, hi) = e.ed.range();
+        assert_eq!((lo, hi), (src.find("old").unwrap(), src.find("ink").unwrap()), "selected from the press to the pointer");
+        e.hold_reveal(false);
+        e.layout(640.0);
+        assert!(x_of(&mut e, "end").0 > end0.0 + 20.0, "the release reveals the markers");
+        assert_eq!(e.ed.range(), (lo, hi), "the selection stays");
+
+        // Without the hold: revealed at the press.
+        let mut e = setup();
+        e.mouse_down(b.0 + 1.0, b.1 + b.3 / 2.0, 1, false);
+        e.layout(640.0);
+        assert!(x_of(&mut e, "end").0 > end0.0 + 5.0);
+
+        // Typing ends the hold.
+        let mut e = setup();
+        e.hold_reveal(true);
+        e.mouse_down(b.0 + 1.0, b.1 + b.3 / 2.0, 1, false);
+        e.insert_text("x", None);
+        e.layout(640.0);
+        assert!(x_of(&mut e, "end").0 > end0.0 + 5.0);
     }
 
     /// A press anywhere in a cell's area puts the caret in that cell, also below a short cell's

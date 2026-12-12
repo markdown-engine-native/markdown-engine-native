@@ -580,6 +580,17 @@ pub unsafe extern "C" fn md_mouse(e: *mut Engine, phase: u32, x: f32, y: f32, cl
     })
 }
 
+/// While the mouse button is held (`on` before md_mouse phase 0, off at the release), markers stay
+/// revealed where they were at the press, so the text does not move under the pointer while a
+/// selection is made; the release reveals them at the caret (as Obsidian does). A text change ends it.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_hold_reveal(e: *mut Engine, on: bool) {
+    guard(move || unsafe { &mut *e }.hold_reveal(on))
+}
+
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
