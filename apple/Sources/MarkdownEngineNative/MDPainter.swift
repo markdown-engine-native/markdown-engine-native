@@ -58,11 +58,20 @@ public enum MDPainter {
         draw(list, in: ctx, fonts: fonts, images: images, icons: nil)
     }
 
-    static func draw(_ list: MdPaintList, in ctx: CGContext, fonts: MDFontCache, images: MDImageLoader?, icons: MDLinkIcons?) {
+    /// `ink`: only the text, formulas, pictures and icons, every glyph and line in that colour (RGBA)
+    /// and no backgrounds, rules or underlines (the system's find indicator: dark text on its light
+    /// yellow, in light and dark mode alike).
+    static func draw(_ list: MdPaintList, in ctx: CGContext, fonts: MDFontCache, images: MDImageLoader?, icons: MDLinkIcons?, ink: UInt32? = nil) {
         guard let cmds = list.cmds else { return }
         var positions: [CGPoint] = []
         for i in 0..<list.cmd_count {
-            let c = cmds[i]
+            var c = cmds[i]
+            if let ink {
+                switch Kind(rawValue: c.kind) {
+                case .fillRect, .strokeRect, .line: continue
+                default: c.color = ink
+                }
+            }
             switch Kind(rawValue: c.kind) {
             case .glyphs:
                 drawGlyphs(c, list, ctx, fonts, &positions)

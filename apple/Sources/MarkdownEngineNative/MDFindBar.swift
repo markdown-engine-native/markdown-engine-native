@@ -120,6 +120,21 @@ extension MarkdownEditorView: NSTextFinderClient {
         replace(range, with: string)
     }
 
+    /// The text of a match inside the system's find indicator (its light yellow, in light and
+    /// dark mode alike): the characters as drawn, in near-black, without backgrounds; hidden
+    /// markers are not drawn (they are not drawn at all).
+    public func drawCharacters(in range: NSRange, forContentView view: NSView) {
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let rects = engine.rangeRects(range)
+        guard let first = rects.first else { return }
+        let all = rects.dropFirst().reduce(first) { $0.union($1) }
+        ctx.saveGState()
+        ctx.clip(to: rects)
+        let list = engine.paint(y0: all.minY, y1: all.maxY)
+        MDPainter.draw(list, in: ctx, fonts: fonts, images: images, icons: linkIcons, ink: 0x1A1A1AFF)
+        ctx.restoreGState()
+    }
+
     public func didReplaceCharacters() {
         finderTextChanged()
     }

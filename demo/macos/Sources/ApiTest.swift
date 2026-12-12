@@ -36,6 +36,7 @@ enum ApiTest {
         linkIcons()
         revealOnRelease()
         findBar()
+        findIndicatorText()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -653,6 +654,48 @@ enum ApiTest {
         view.performTextFinderAction(tag: NSTextFinder.Action.hideFindInterface.rawValue)
         check(!scroll.isFindBarVisible, "Done hides the find bar")
         if let saved { findBoard.clearContents(); findBoard.setString(saved, forType: .string) }
+    }
+
+    /// The text inside the system's find indicator: dark on its light yellow, also in dark mode.
+    private static func findIndicatorText() {
+        for dark in [true, false] {
+            let engine = MDEngine(dark: dark, baseSize: 15)
+            let view = MarkdownEditorView(engine: engine)
+            let scroll = view.makeScrollView()
+            scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 300)
+            _ = window(scroll)
+            view.usesFindBar = true
+            let text = "# 一、数据冒险\n\n正文里也有 **数据** 和 [数据](https://e.com/x)\n"
+            view.setText(text)
+            let ns = text as NSString
+            for (k, needle) in [ns.range(of: "数据"), ns.range(of: "数据", options: .backwards)].enumerated() {
+                let r = engine.rangeRects(needle).first ?? .zero
+                let (w, h) = (640, 300)
+                guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
+                                                 hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+                      let g = NSGraphicsContext(bitmapImageRep: rep) else { continue }
+                let cg = g.cgContext
+                cg.setFillColor(CGColor(red: 1, green: 1, blue: 0.85, alpha: 1))
+                cg.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                cg.translateBy(x: 0, y: CGFloat(h))
+                cg.scaleBy(x: 1, y: -1)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: cg, flipped: true)
+                view.drawCharacters(in: needle, forContentView: view)
+                NSGraphicsContext.restoreGraphicsState()
+                var inside = 0, outside = 0
+                for y in 0..<h {
+                    for x in 0..<w {
+                        guard let c = rep.colorAt(x: x, y: y), c.brightnessComponent < 0.4 else { continue }
+                        if r.insetBy(dx: -1, dy: -1).contains(CGPoint(x: x, y: y)) { inside += 1 } else { outside += 1 }
+                    }
+                }
+                check(inside > 20 && outside == 0, "find indicator text \(dark ? "dark" : "light") mode, match \(k + 1): dark glyphs in the match (\(inside)), nothing else (\(outside))")
+                if dark && k == 0 {
+                    try? rep.representation(using: .png, properties: [:])?.write(to: Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("find-indicator.png"))
+                }
+            }
+        }
     }
 
     private static func wikiImages() {
