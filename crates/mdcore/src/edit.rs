@@ -212,6 +212,9 @@ pub struct EditState {
     /// were at the press (that caret position, and the text's revision then), so nothing moves
     /// under the pointer while selecting; the release reveals them at the caret (Obsidian).
     pub(crate) reveal_hold: Option<(usize, u64)>,
+    /// A link's collapsed `(address)` shown as text because a find selected something in it
+    /// (`Engine::select_revealing`); collapsed again as soon as the selection moves.
+    pub(crate) expanded_url: Option<Range<usize>>,
 }
 
 impl EditState {
@@ -476,6 +479,7 @@ impl Engine {
     }
 
     fn move_to(&mut self, p: usize, extend: bool, affinity: Affinity) {
+        let p = if self.drop_expanded_url() { self.snap(p, 0) } else { p };
         if !extend {
             self.ed.anchor = p;
         }
@@ -484,7 +488,38 @@ impl Engine {
         self.relayout();
     }
 
+    /// Collapses a link address a find expanded again (the selection moves elsewhere); the
+    /// selection's ends leave it. True when there was one.
+    fn drop_expanded_url(&mut self) -> bool {
+        if self.ed.expanded_url.take().is_none() {
+            return false;
+        }
+        self.ed.anchor = self.snap(self.ed.anchor, 0);
+        self.ed.focus = self.snap(self.ed.focus, 0);
+        true
+    }
+
+    /// Selects `anchor..focus` so that it can be seen (a find going to a match): folded sections
+    /// holding it open, and a match in a link's address drawn as an icon shows that address as
+    /// text until the selection moves (markers around the caret are revealed as always).
+    pub fn select_revealing(&mut self, anchor: usize, focus: usize) {
+        let (a, f) = (floor_boundary(&self.text, anchor.min(self.text.len())), floor_boundary(&self.text, focus.min(self.text.len())));
+        self.ed.expanded_url = None;
+        self.open_folds_at(a);
+        self.open_folds_at(f);
+        let inside = |e: &Self, p: usize| e.collapsed_url_at(p).map(|(r, _)| r).filter(|r| r.start < p && p < r.end);
+        self.ed.expanded_url = inside(self, f).or_else(|| inside(self, a));
+        self.ed.open_line = None;
+        self.ed.aside = None;
+        self.ed.anchor = self.snap(a, 0);
+        self.ed.focus = self.snap(f, 0);
+        self.ed.preferred_x = None;
+        self.ed.affinity = Affinity::Downstream;
+        self.relayout();
+    }
+
     pub fn set_selection(&mut self, anchor: usize, focus: usize) {
+        self.drop_expanded_url();
         self.ed.open_line = None;
         self.ed.aside = None;
         self.ed.anchor = self.snap(anchor.min(self.text.len()), 0);
@@ -554,6 +589,7 @@ impl Engine {
         if !self.editable {
             return;
         }
+        self.ed.expanded_url = None;
         let before = (self.ed.anchor, self.ed.focus);
         let removed = self.text[r.clone()].to_string();
         self.shift_folds(r.start, r.len(), with);
@@ -1825,6 +1861,7 @@ impl Engine {
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
+        self.drop_expanded_url();
         let open = self.ed.open_line.take();
         self.ed.bar_drag = None;
         // Paths that start a selection set their own kind; the rest (arrows, buttons) select nothing.

@@ -472,6 +472,21 @@ pub unsafe extern "C" fn md_set_selected_range(e: *mut Engine, start: u32, len: 
     })
 }
 
+/// Selects UTF-16 range [start, start + len) so that it can be seen (a find going to a match):
+/// folded sections holding it open, a match in a link address drawn as an icon shows that address
+/// as text until the selection moves.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_select_revealing(e: *mut Engine, start: u32, len: u32) {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let r = e.range_u8(start as usize, len as usize);
+        e.select_revealing(r.start, r.end);
+    })
+}
+
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]

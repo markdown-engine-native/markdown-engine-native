@@ -1103,6 +1103,8 @@ impl Engine {
                     self.editable.hash(&mut h);
                     (self.embeds_on, self.wiki_images).hash(&mut h);
                     (self.collapsing_urls(), self.link_infos.on).hash(&mut h);
+                    // A link address a find opened in this block.
+                    self.ed.expanded_url.as_ref().filter(|p| b.range.start <= p.start && p.end <= b.range.end).map(|p| (p.start - b.range.start, p.len())).hash(&mut h);
                     // `[x]` / `[^x]` are references only while something defines them.
                     if info.bracket {
                         self.doc.refs_sig.hash(&mut h);
@@ -2851,7 +2853,8 @@ impl Engine {
                     if rv.marks(&r) {
                         f.src(src, r.start..text.start, marker);
                         self.flatten(src, children, st, link, rv, f);
-                        match collapsible_url(src, &r, text).filter(|_| self.collapsing_urls()) {
+                        let expanded = self.ed.expanded_url.clone();
+                        match collapsible_url(src, &r, text).filter(|p| self.collapsing_urls() && expanded.as_ref() != Some(p)) {
                             // `(address "title")` as one link icon (the caret steps over it).
                             Some(p) => {
                                 f.src(src, text.end..p.start, marker);

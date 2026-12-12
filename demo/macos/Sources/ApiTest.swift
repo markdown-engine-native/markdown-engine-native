@@ -35,6 +35,7 @@ enum ApiTest {
         wikiImages()
         linkIcons()
         revealOnRelease()
+        findBar()
         print("package interface: \(failures == 0 ? "all passed" : "\(failures) failed")")
         return failures == 0 ? 0 : 1
     }
@@ -576,6 +577,82 @@ enum ApiTest {
         if let up = mouse(.leftMouseUp, l) { view.mouseUp(with: up) }
         check(rect(" end").minX > end0 + 20, "mouse up: the link's markers are revealed (\(end0) → \(rect(" end").minX))")
         check(view.selectedRange() == sel, "the selection stays at the release")
+    }
+
+    /// The system find bar (NSTextFinder) on the editor: shown above the text, matches in the
+    /// Markdown as written, going to one opens a fold / a collapsed address, replace is undoable.
+    private static func findBar() {
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let win = window(scroll)
+        win.makeFirstResponder(view)
+        view.usesFindBar = true
+        view.collapseLinkURLs = true
+        let text = "# A\n\nalpha needle\n\nsee [docs](https://e.com/needle)\n\n# B\n\nfolded needle\n"
+        view.setText(text)
+        let ns = text as NSString
+        engine.folds = [ns.range(of: "# B").location]
+        view.refresh()
+        view.performTextFinderAction(tag: NSTextFinder.Action.showFindInterface.rawValue)
+        check(scroll.isFindBarVisible && scroll.findBarView != nil, "the find bar shows above the text")
+        check(view.string == text, "the finder searches the Markdown as written")
+        check(view.contentView(at: 0, effectiveCharacterRange: UnsafeMutablePointer<NSRange>.allocate(capacity: 1)) === view, "the editor is the content view")
+        let alpha = ns.range(of: "alpha")
+        check(view.rects(forCharacterRange: alpha)?.isEmpty == false, "rects for a match")
+        check(view.visibleCharacterRanges.first.map { NSLocationInRange(alpha.location, $0.rangeValue) } == true, "visible range")
+
+        // Going to a match in a collapsed link address shows it as text.
+        let inURL = ns.range(of: "needle", range: NSRange(location: ns.range(of: "https").location, length: 30))
+        view.selectedRanges = [NSValue(range: inURL)]
+        check(view.selectedRange() == inURL, "the selection is the match in the address (\(view.selectedRange()))")
+        check((engine.rangeRects(inURL).first?.width ?? 0) > 25, "the address shows as text")
+        // ... and in a folded section opens it.
+        let folded = ns.range(of: "needle", options: .backwards)
+        view.selectedRanges = [NSValue(range: folded)]
+        check(engine.folds.isEmpty && !engine.rangeRects(folded).isEmpty, "a match in a folded section opens it")
+
+        // Typing in the bar's search field, then Next (as a user does).
+        let findBoard = NSPasteboard(name: .find)
+        let saved = findBoard.string(forType: .string)
+        func fields(_ v: NSView) -> [NSSearchField] { (v as? NSSearchField).map { [$0] } ?? v.subviews.flatMap(fields) }
+        let field = scroll.findBarView.flatMap { fields($0).first }
+        view.select(ns.range(of: "needle"))
+        field?.stringValue = "needle"
+        if let field { _ = field.target.map { NSApp.sendAction(field.action!, to: $0, from: field) } }
+        RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        view.performTextFinderAction(tag: NSTextFinder.Action.nextMatch.rawValue)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.3))
+        check(field != nil, "the find bar has a search field")
+        check(view.selectedRange() == inURL, "Next goes to the next match (\(view.selectedRange()), wanted \(inURL))")
+        let item = NSMenuItem(title: "Next", action: #selector(MarkdownEditorView.performFindPanelAction(_:)), keyEquivalent: "")
+        item.tag = NSTextFinder.Action.nextMatch.rawValue
+        check(view.validateMenuItem(item), "Find Next is enabled")
+
+        // Replace: one match, then all at once as one undo step.
+        var changes = 0
+        view.onTextChange = { _ in changes += 1 }
+        view.replaceCharacters(in: ns.range(of: "alpha"), with: "beta")
+        check(view.text.hasPrefix("# A\n\nbeta needle") && changes == 1, "replace one match")
+        let now = view.text as NSString
+        var all: [NSValue] = []
+        var r = NSRange(location: 0, length: now.length)
+        while true {
+            let f = now.range(of: "needle", range: r)
+            if f.location == NSNotFound { break }
+            all.append(NSValue(range: f))
+            r = NSRange(location: NSMaxRange(f), length: now.length - NSMaxRange(f))
+        }
+        let replacedHere = !view.shouldReplaceCharacters(inRanges: all, with: Array(repeating: "pin", count: all.count))
+        check(replacedHere && !view.text.contains("needle") && view.text.contains("https://e.com/pin") && changes == 2,
+              "Replace All: \(all.count) matches in one change (\(changes) changes)")
+        _ = engine.undo()
+        view.engineDidChange()
+        check(view.text == now as String, "Replace All is one undo step")
+        view.performTextFinderAction(tag: NSTextFinder.Action.hideFindInterface.rawValue)
+        check(!scroll.isFindBarVisible, "Done hides the find bar")
+        if let saved { findBoard.clearContents(); findBoard.setString(saved, forType: .string) }
     }
 
     private static func wikiImages() {

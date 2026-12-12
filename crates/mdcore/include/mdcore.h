@@ -151,6 +151,10 @@ void md_unmark_text(MdEngine *e);
 bool md_marked_range(const MdEngine *e, uint32_t *start, uint32_t *len);
 void md_selected_range(const MdEngine *e, uint32_t *start, uint32_t *len);
 void md_set_selected_range(MdEngine *e, uint32_t start, uint32_t len);
+// Selects so that the range can be seen (a find going to a match): folded sections holding it open,
+// a match inside a link address drawn as an icon (md_set_collapse_link_urls) shows that address as text
+// until the selection moves; markers around the caret are revealed as always.
+void md_select_revealing(MdEngine *e, uint32_t start, uint32_t len);
 uint32_t md_length_u16(const MdEngine *e);
 const uint8_t *md_substring(const MdEngine *e, uint32_t start, uint32_t len, size_t *out_len,
                             uint32_t *actual_start, uint32_t *actual_len);

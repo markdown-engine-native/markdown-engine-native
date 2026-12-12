@@ -160,6 +160,13 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// Milliseconds spent in each `draw`.
     public var onDraw: ((Double) -> Void)?
     public var onFind: ((MDFindAction) -> Void)?
+    /// ⌘F and Edit ▸ Find use the system find bar (`NSTextFinder`, as TextEdit and Notes: search
+    /// field, match count, previous / next, Done, Replace) above the text in `makeScrollView()`'s
+    /// scroll view, instead of `onFind`. Matches are found in the Markdown as written; going to one
+    /// opens folded sections and shows a collapsed link address. Off by default.
+    public var usesFindBar = false
+    var textFinderStore: NSTextFinder?
+    var finderString: (UInt64, String)?
     /// A link was ⌘-clicked. Return true when handled; otherwise web addresses open in the browser.
     public var onLinkClick: ((MDEngine.Link) -> Bool)?
     /// Sees every key first; return true to keep it from the editor (a completion list open).
@@ -308,6 +315,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// After the host replaced the document through the engine directly (`engine.setText`):
     /// same as `setText` without touching the engine. `[[…]]` targets are asked again.
     public func documentReplaced() {
+        finderTextChanged()
         engine.wikiReset()
         engine.linkInfoReset()
         linkIcons.reset()
@@ -381,7 +389,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     }
 
     /// Scrolls just enough that `r` is in the part not under the insets (as `scrollToVisible`).
-    private func reveal(_ r: NSRect) {
+    func reveal(_ r: NSRect) {
         guard let clip = enclosingScrollView?.contentView else { return }
         let (i, b) = (insets, clip.bounds)
         if r.minY < b.minY + i.top {
@@ -431,6 +439,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         setFrameSize(NSSize(width: width, height: max(height, shownHeight(clip))))
         needsDisplay = true
         scheduleSpellCheck()
+        textFinderStore?.findIndicatorNeedsUpdate = true
         onLayout?()
     }
 
@@ -454,6 +463,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         inputContext?.invalidateCharacterCoordinates()
         onLayout?()
         if engine.revision != lastRevision {
+            finderTextChanged()
             lastRevision = engine.revision
             misspelled = [] // positions moved; checked again shortly
             onTextChange?(engine.source)
@@ -699,6 +709,11 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             if event.modifierFlags.contains(.option) && shift { pasteAsPlainText(nil) } else { paste(nil) }
             return true
         case "a": selectAll(nil); return true
+        case "f" where usesFindBar:
+            performTextFinderAction(tag: (event.modifierFlags.contains(.option) ? NSTextFinder.Action.showReplaceInterface : .showFindInterface).rawValue)
+            return true
+        case "g" where usesFindBar: performTextFinderAction(tag: (shift ? NSTextFinder.Action.previousMatch : .nextMatch).rawValue); return true
+        case "e" where usesFindBar: performTextFinderAction(tag: NSTextFinder.Action.setSearchString.rawValue); return true
         case "f" where onFind != nil: onFind?(.show); return true
         case "g" where onFind != nil: onFind?(shift ? .previous : .next); return true
         case "e" where onFind != nil: onFind?(.useSelection); return true
@@ -714,6 +729,9 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
 
     /// Edit ▸ Find menu items.
     @objc public func performFindPanelAction(_ sender: Any?) {
+        if usesFindBar {
+            return performTextFinderAction(tag: (sender as? NSMenuItem)?.tag ?? NSTextFinder.Action.showFindInterface.rawValue)
+        }
         switch (sender as? NSMenuItem)?.tag ?? 1 {
         case 2: onFind?(.next)
         case 3: onFind?(.previous)
@@ -1217,7 +1235,16 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         if engine.redo() { engineDidChange() }
     }
 
+    /// Edit ▸ Find items of newer menus (same tags as `performFindPanelAction`).
+    @objc public override func performTextFinderAction(_ sender: Any?) {
+        performFindPanelAction(sender)
+    }
+
     public func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if usesFindBar, item.action == #selector(performFindPanelAction(_:)) || item.action == #selector(performTextFinderAction(_:)),
+           let action = NSTextFinder.Action(rawValue: item.tag) {
+            return finder.validateAction(action)
+        }
         switch item.action {
         case #selector(undo(_:)): return engine.isEditable && engine.canUndo
         case #selector(redo(_:)): return engine.isEditable && engine.canRedo

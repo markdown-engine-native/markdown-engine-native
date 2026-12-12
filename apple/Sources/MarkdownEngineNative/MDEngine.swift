@@ -114,6 +114,12 @@ public final class MDEngine {
         return md_marked_range(raw, &s, &l) ? NSRange(location: Int(s), length: Int(l)) : nil
     }
 
+    /// Selects `range` so that it can be seen (a find going to a match): folded sections holding it
+    /// open, a match in a collapsed link address shows that address as text until the selection moves.
+    public func selectRevealing(_ range: NSRange) {
+        md_select_revealing(raw, UInt32(max(0, range.location)), UInt32(max(0, range.length)))
+    }
+
     public var selectedRange: NSRange {
         get {
             var s: UInt32 = 0, l: UInt32 = 0

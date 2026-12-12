@@ -296,7 +296,8 @@ impl Engine {
                 found = url_part_at(&self.text, nodes, p);
             }
         });
-        found
+        // The one a find opened shows as text.
+        found.filter(|(part, _)| self.ed.expanded_url.as_ref() != Some(part))
     }
 
     /// The link icon (a collapsed address) under document point (x, y).
@@ -529,6 +530,41 @@ mod tests {
         e.set_collapse_link_urls(false);
         e.layout(640.0);
         assert_eq!(paths(&e), 0);
+    }
+
+    /// A find going to a match in a collapsed address or a folded section: the address shows as
+    /// text (until the selection moves), the section opens.
+    #[test]
+    fn a_find_reveals_what_it_selects() {
+        let src = "# A\n\nsee [docs](https://e.com/needle) end\n\n# B\n\nfolded needle here\n";
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        e.set_text(src.into());
+        e.set_collapse_link_urls(true);
+        e.layout(640.0);
+        let n = src.find("needle").unwrap();
+        e.select_revealing(n, n + 6);
+        assert_eq!(e.ed.range(), (n, n + 6), "selected inside the address, not snapped out");
+        e.layout(640.0);
+        let r = e.range_rects(n, n + 6, 0.0, 1e6);
+        assert!(r.len() == 1 && r[0].2 > 25.0, "the address is drawn as text: {r:?}");
+        // Moving on collapses it again, the caret out of it.
+        e.command(crate::edit::cmd::RIGHT);
+        e.layout(640.0);
+        let part = src.find("(https").unwrap()..src.find(" end").unwrap();
+        let c = e.ed.focus;
+        assert!(c <= part.start || c >= part.end, "caret {c} left {part:?}");
+        assert!(e.range_rects(part.start, part.end, 0.0, 1e6)[0].2 < 30.0, "an icon again");
+        // A match in a folded section opens it.
+        let b = src.find("# B").unwrap();
+        e.set_folds(&[b]);
+        e.layout(640.0);
+        let m = src.rfind("needle").unwrap();
+        assert!(e.range_rects(m, m + 6, 0.0, 1e6).is_empty(), "hidden while folded");
+        e.select_revealing(m, m + 6);
+        e.layout(640.0);
+        assert!(!e.folds().contains(&b));
+        assert!(!e.range_rects(m, m + 6, 0.0, 1e6).is_empty(), "shown");
     }
 
     #[test]
