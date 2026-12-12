@@ -2026,7 +2026,8 @@ impl Engine {
         let removed = self.text[target.clone()].to_string();
         self.shift_folds(target.start, target.len(), s);
         self.text.replace_range(target.clone(), s);
-        self.reparse_edit(target.start, &removed, s);
+        // The composition and the caret first: should parsing or layout fail, the text in the
+        // source is still the input method's (it replaces it next time), not plain typed text.
         if s.is_empty() {
             self.ed.marked = None;
             self.ed.anchor = target.start;
@@ -2037,6 +2038,7 @@ impl Engine {
             self.ed.focus = target.start + u16_to_u8(s, sel.0 + sel.1);
         }
         self.ed.redo.clear();
+        self.reparse_edit(target.start, &removed, s);
         self.relayout();
     }
 
@@ -2445,6 +2447,20 @@ mod tests {
         assert_eq!(e.source(), "| a | b |\n|---|---|\n| 1 | 2 |\n|   |   |");
         type_str(&mut e, "x|y");
         assert!(e.source().ends_with("| x\\|y  |   |"), "{}", e.source());
+    }
+
+    #[test]
+    fn typing_in_a_table_delimiter_row_after_a_paragraph() {
+        // The incremental parse took only the paragraph: the table below could start or end
+        // elsewhere (debug builds check it against a whole parse).
+        for (src, at) in [("<\n#12\t]| a | b |\n|---|---|\n]()\n", "|---"), ("x\n| a | b |\n|---|---|\n", "|---|---|")] {
+            let mut e = engine(src);
+            let p = src.find(at).unwrap() + at.len();
+            e.set_selection(p, p);
+            e.set_marked_text("s", (1, 0), None);
+            assert!(e.marked_range_u16().is_some());
+            e.insert_text("是", None);
+        }
     }
 
     #[test]

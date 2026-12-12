@@ -759,6 +759,13 @@ pub(crate) fn reparse_edit(doc: &mut Doc, text: &str, at: usize, removed: &str, 
     if special(&old_line) || special(new_line) {
         return None;
     }
+    // A table's delimiter row, or the row above one (its header): whether a table starts there,
+    // and where the blocks around it end, can change.
+    let next_line = text.get(shift(line.end) + 1..).map(|t| t.split('\n').next().unwrap_or(""));
+    let delim = |l: &str| parse_delim_row(l.trim()).is_some();
+    if delim(&old_line) || delim(new_line) || ((old_line.contains('|') || new_line.contains('|')) && next_line.is_some_and(delim)) {
+        return None;
+    }
     // The paragraph alone, with the document's definitions.
     let new_end = shift(old_end);
     let lines: Vec<Line> = {

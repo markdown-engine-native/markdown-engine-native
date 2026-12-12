@@ -20,6 +20,12 @@ extern "C" {
 
 typedef struct MdEngine MdEngine;
 
+// Engine bugs the interface survived: a panic inside a call is caught there (the call returns
+// false / 0 / nothing; an edit has the document parsed and laid out again). Takes the oldest one
+// ("in ffi.rs:LINE: FILE:LINE: message"), copies up to cap bytes of UTF-8 to buf and returns its
+// full length; 0 = none left. Hosts write these to their logs.
+size_t md_take_panic(uint8_t *buf, size_t cap);
+
 enum {
     MD_CMD_GLYPHS = 1,      // font, size, color; glyphs [start, start+count); flags&1 = embolden; radius = skew (deg)
     MD_CMD_FILL_RECT = 2,   // x, y, w, h, color, radius

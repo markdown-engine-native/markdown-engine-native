@@ -284,7 +284,15 @@ $B --cases tests/editing                     # 只跑真实按键路径的场景
 target/aarch64-apple-darwin/release/mdbench samples/demo.md 720 20   # 计时：宽 720，样张 ×20
 ```
 
-创建 `~/Library/Logs/MarkdownEngineNative-input.log` 后，用到这个包的 App 都会记录每次按键走的路径（keyDown / doCommand / insertText / setMarkedText）。
+创建 `~/Library/Logs/MarkdownEngineNative-input.log` 后，用到这个包的 App 都会记录每次按键走的路径（keyDown / doCommand / insertText / setMarkedText / unmarkText），还有 setText、焦点进出（becomeFirstResponder / resignFirstResponder）、`setMarkedText` 之后没有组字文字（`setMarkedText left no marked text`）。每行时间后面是编辑区视图的编号（`v6000…`），一个 App 里有几个编辑区时据此分开。
+
+C 接口的每个函数都包在 `catch_unwind` 里：引擎出错（panic）时这次调用返回空值，App 不崩。出过的错记在 `md_take_panic`（Swift：`MDEngine.takePanics()`）里，`MarkdownEditorView` 每次改动后取出来写进系统日志（`MarkdownEngineNative: engine panic`）和上面的输入日志（`panic in ffi.rs:行号: 出错位置: 内容`）。打字、输入法、按键命令出错后整篇重新解析排版，免得正文和排版对不上。
+
+拿到一份输入日志，可以从空文档开始一步步回放进引擎，看哪一步和日志记的组字状态对不上：
+
+```bash
+IME_LOG=~/Library/Logs/MarkdownEngineNative-input.log cargo test --offline --release -p markdown-engine-native --test ime_replay -- --nocapture
+```
 
 ## README 的预览图
 

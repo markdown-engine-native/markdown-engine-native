@@ -59,6 +59,15 @@ enum InputLog {
         .appendingPathComponent("Library/Logs/MarkdownEngineNative-input.log")
     static let enabled = FileManager.default.fileExists(atPath: url.path)
 
+    /// Engine bugs the C interface survived (`MDEngine.takePanics`): always to the system log,
+    /// and to the input log when it is on.
+    static func panics(_ view: String) {
+        for p in MDEngine.takePanics() {
+            NSLog("MarkdownEngineNative: engine panic (survived): %@", p)
+            write("\(view) panic \(p)")
+        }
+    }
+
     static func write(_ line: @autoclosure () -> String) {
         guard enabled, let h = try? FileHandle(forWritingTo: url) else { return }
         h.seekToEndOfFile()
@@ -248,6 +257,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// Replaces the document (opening a file): not an edit, so `onTextChange` is not called and
     /// the undo history starts over. Scrolls to the top.
     public func setText(_ text: String) {
+        log("setText length=\(text.utf16.count) marked=\(hasMarkedText())")
         engine.setTextWithoutLayout(text)
         documentReplaced()
         if formatsListIndentation {
@@ -390,6 +400,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// After the engine changed the text or the selection (it has already laid out again). Hosts
     /// that call the engine directly call this afterwards.
     public func engineDidChange(scroll: Bool = true) {
+        InputLog.panics(logId)
         guard let clip = enclosingScrollView?.contentView else { return }
         // An edit may have added an image, a custom block or a link target.
         if serveHosts() {
@@ -584,12 +595,14 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     // MARK: Caret blink
 
     public override func becomeFirstResponder() -> Bool {
+        log("becomeFirstResponder")
         restartBlink()
         needsDisplay = true
         return true
     }
 
     public override func resignFirstResponder() -> Bool {
+        log("resignFirstResponder")
         blink?.invalidate()
         blink = nil
         needsDisplay = true
@@ -611,8 +624,15 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
 
     // MARK: Keyboard
 
+    /// Which editor wrote a line of the input log (an app may have several).
+    private lazy var logId = "v" + String(UInt(bitPattern: ObjectIdentifier(self).hashValue), radix: 16)
+
+    private func log(_ line: @autoclosure () -> String) {
+        InputLog.write("\(logId) \(line())")
+    }
+
     public override func keyDown(with event: NSEvent) {
-        InputLog.write("keyDown code=\(event.keyCode) chars=\(event.characters?.debugDescription ?? "nil") flags=\(event.modifierFlags.rawValue) marked=\(hasMarkedText())")
+        log("keyDown code=\(event.keyCode) chars=\(event.characters?.debugDescription ?? "nil") flags=\(event.modifierFlags.rawValue) marked=\(hasMarkedText())")
         if keyInterceptor?(event) == true { return }
         // Shift+Return (not while the input method composes): new line inside the same item.
         let flags = event.modifierFlags.intersection([.shift, .command, .option, .control])
@@ -696,7 +716,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
 
     public override func doCommand(by selector: Selector) {
         let name = NSStringFromSelector(selector)
-        InputLog.write("doCommand \(name)")
+        log("doCommand \(name)")
         handledKey = true
         if let (c, extend) = Self.commands[name] {
             engine.command(c, extend: extend)
@@ -723,7 +743,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
 
     public func insertText(_ string: Any, replacementRange: NSRange) {
         let s = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
-        InputLog.write("insertText \(s.debugDescription) replacement=\(replacementRange)")
+        log("insertText \(s.debugDescription) replacement=\(replacementRange)")
         handledKey = true
         engine.insert(s, replacing: replacementRange)
         engineDidChange()
@@ -731,14 +751,15 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
 
     public func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         let s = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
-        InputLog.write("setMarkedText \(s.debugDescription) selected=\(selectedRange) replacement=\(replacementRange)")
+        log("setMarkedText \(s.debugDescription) selected=\(selectedRange) replacement=\(replacementRange)")
         handledKey = true
         engine.setMarked(s, selected: selectedRange, replacing: replacementRange)
         engineDidChange()
+        if !s.isEmpty, !hasMarkedText() { log("setMarkedText left no marked text") }
     }
 
     public func unmarkText() {
-        InputLog.write("unmarkText")
+        log("unmarkText")
         engine.unmark()
         engineDidChange()
     }

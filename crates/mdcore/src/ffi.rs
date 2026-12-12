@@ -64,9 +64,89 @@ fn rect(r: (f32, f32, f32, f32)) -> MdRect {
 
 /// Every C entry point runs inside this: a panic (an engine bug) must not cross the C boundary,
 /// where it would abort the host app. The call then returns a neutral value instead (false, 0,
-/// null, nothing), and the engine keeps working with its previous state.
+/// null, nothing), and the engine keeps working with its previous state. What panicked, and in
+/// which entry point, is kept for `md_take_panic` (hosts write it to their logs).
+#[track_caller]
 fn guard<R: FfiDefault>(f: impl FnOnce() -> R) -> R {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| R::ffi_default())
+    let entry = std::panic::Location::caller();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        record_panic(entry);
+        R::ffi_default()
+    })
+}
+
+/// An edit (typing, the input method, a key command) inside `guard`: after a panic the text may
+/// already have changed while the parse and the layout have not, so the document is parsed and
+/// laid out again from the text as it is.
+#[track_caller]
+fn guard_edit(e: *mut Engine, f: impl FnOnce(&mut Engine)) {
+    let entry = std::panic::Location::caller();
+    let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(unsafe { &mut *e }))).is_ok();
+    if !ok {
+        record_panic(entry);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let e = unsafe { &mut *e };
+            e.reparse();
+            e.relayout();
+        }));
+    }
+}
+
+thread_local! {
+    /// The last panic on this thread ("file:line: message"), set by the hook; caught panics the
+    /// engine handles itself (inside a parse) leave it here unused.
+    static PANIC_SEEN: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
+}
+
+/// Panics the C interface caught, oldest first, until `md_take_panic` takes them.
+static PANICS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Notes where a panic happened, then lets the host's (or the default) hook report it as before.
+fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+            let msg = info.payload_as_str().unwrap_or("");
+            let _ = PANIC_SEEN.try_with(|p| {
+                if let Ok(mut p) = p.try_borrow_mut() {
+                    *p = format!("{at}: {msg}");
+                }
+            });
+            previous(info);
+        }));
+    });
+}
+
+fn record_panic(entry: &std::panic::Location) {
+    let seen = PANIC_SEEN.try_with(|p| p.borrow_mut().split_off(0)).unwrap_or_default();
+    let line = format!("in ffi.rs:{}: {}", entry.line(), if seen.is_empty() { "(unknown)" } else { &seen });
+    if let Ok(mut v) = PANICS.lock() {
+        // A host that never reads them must not grow without end.
+        if v.len() < 64 {
+            v.push(line);
+        }
+    }
+}
+
+/// Takes the oldest panic the C interface caught (an engine bug the call survived): copies up to
+/// `cap` bytes of UTF-8 (where it happened and its message) to `buf` and returns the full length;
+/// 0 when there is none. Call it until it returns 0.
+///
+/// # Safety
+/// `buf` points to `cap` writable bytes (or is null with `cap` 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_take_panic(buf: *mut u8, cap: usize) -> usize {
+    let Some(s) = PANICS.lock().ok().and_then(|mut v| if v.is_empty() { None } else { Some(v.remove(0)) }) else { return 0 };
+    let mut n = s.len().min(cap);
+    while !s.is_char_boundary(n) {
+        n -= 1;
+    }
+    if n > 0 && !buf.is_null() {
+        unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), buf, n) };
+    }
+    s.len()
 }
 
 trait FfiDefault {
@@ -100,6 +180,7 @@ fn repl(start: i64, len: i64) -> Option<(usize, usize)> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn md_engine_new(dark: bool, base_size: f32) -> *mut Engine {
+    install_panic_hook();
     Box::into_raw(Box::new(Engine::new(dark, base_size)))
 }
 
@@ -318,8 +399,7 @@ pub unsafe extern "C" fn md_background(e: *const Engine) -> u32 {
 /// `e` valid; `utf8` points to `len` readable bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_insert_text(e: *mut Engine, utf8: *const u8, len: usize, repl_start: i64, repl_len: i64) {
-    guard(move || {
-        let e = unsafe { &mut *e };
+    guard_edit(e, move |e| {
         let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
         e.insert_text(&s, repl(repl_start, repl_len));
     })
@@ -339,8 +419,7 @@ pub unsafe extern "C" fn md_set_marked_text(
     repl_start: i64,
     repl_len: i64,
 ) {
-    guard(move || {
-        let e = unsafe { &mut *e };
+    guard_edit(e, move |e| {
         let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
         e.set_marked_text(&s, (sel_start as usize, sel_len as usize), repl(repl_start, repl_len));
     })
@@ -350,9 +429,7 @@ pub unsafe extern "C" fn md_set_marked_text(
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_unmark_text(e: *mut Engine) {
-    guard(move || {
-        unsafe { &mut *e }.unmark_text();
-    })
+    guard_edit(e, move |e| e.unmark_text())
 }
 
 /// # Safety
@@ -484,9 +561,7 @@ pub unsafe extern "C" fn md_caret_rect(e: *mut Engine, out: *mut MdRect) -> bool
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_command(e: *mut Engine, code: u32) {
-    guard(move || {
-        unsafe { &mut *e }.command(code);
-    })
+    guard_edit(e, move |e| e.command(code))
 }
 
 /// Mouse: `phase` 0 = down (with click count and Shift), 1 = drag.
@@ -1782,13 +1857,27 @@ pub unsafe extern "C" fn md_set_highlights(e: *mut Engine, ranges: *const MdHigh
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// (One test: the panics kept are global.)
     #[test]
-    fn a_panic_becomes_a_neutral_value() {
-        std::panic::set_hook(Box::new(|_| {}));
-        assert_eq!(super::guard(|| -> u32 { panic!("engine bug") }), 0);
-        assert!(!super::guard(|| -> bool { panic!("engine bug") }));
-        assert!(super::guard(|| -> *const u8 { panic!("engine bug") }).is_null());
-        let _ = std::panic::take_hook();
+    fn a_panic_becomes_a_neutral_value_and_is_kept_for_the_host() {
+        install_panic_hook();
+        while unsafe { md_take_panic(std::ptr::null_mut(), 0) } > 0 {}
+        assert_eq!(guard(|| -> u32 { panic!("engine bug") }), 0);
+        assert!(guard(|| -> *const u8 { panic!("engine bug") }).is_null());
+        assert!(!guard(|| -> bool { panic!("boom {}", 7) }));
+        let mut buf = [0u8; 256];
+        let mut kept = Vec::new();
+        loop {
+            let n = unsafe { md_take_panic(buf.as_mut_ptr(), buf.len()) };
+            if n == 0 {
+                break;
+            }
+            kept.push(String::from_utf8(buf[..n].to_vec()).unwrap());
+        }
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        assert!(kept[2].starts_with("in ffi.rs:") && kept[2].contains("src/ffi.rs:") && kept[2].ends_with("boom 7"), "{kept:?}");
     }
 }
 
@@ -1998,3 +2087,4 @@ pub unsafe extern "C" fn md_glyph_outline(e: *const Engine, font: u32, glyph: u3
         })
     })
 }
+

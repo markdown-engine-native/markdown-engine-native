@@ -581,6 +581,22 @@ public final class MDEngine {
         guard let p = md_selected_shown_text(raw, &len), len > 0 else { return "" }
         return String(decoding: UnsafeBufferPointer(start: p, count: len), as: UTF8.self)
     }
+    // MARK: Engine bugs
+
+    /// Panics the C interface caught (engine bugs the call survived, an edit's document parsed
+    /// again), oldest first, each taken once: where it happened and its message. For the host's
+    /// logs; `MarkdownEditorView` writes them to the system log and its input log by itself.
+    public static func takePanics() -> [String] {
+        var out: [String] = []
+        var buf = [UInt8](repeating: 0, count: 1024)
+        while true {
+            let n = buf.withUnsafeMutableBufferPointer { md_take_panic($0.baseAddress, $0.count) }
+            if n == 0 { break }
+            out.append(String(decoding: buf[..<min(n, buf.count)], as: UTF8.self))
+        }
+        return out
+    }
+
     // MARK: Text and width without layout
 
     /// Replaces the document without laying it out (lay out with the right width next).

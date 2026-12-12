@@ -22,8 +22,8 @@ out="$(cargo test --offline -p markdown-engine-native --test editing -- --nocapt
 printf '%s\n' "$out" | grep -E "^(✗|  - |    want|    got)|^editing scenarios" | awk '!seen[$0]++'
 
 echo "== 引擎：随机文本和真实文档（不许出错退出）"
-out="$(cargo test --offline --release -p markdown-engine-native --test robustness --test corpus -- --nocapture 2>&1)" || failed=1
-printf '%s\n' "$out" | grep -E "texts,|inputs panicked|  text " | awk '!seen[$0]++'
+out="$(cargo test --offline --release -p markdown-engine-native --test robustness --test corpus --test ime_fuzz -- --nocapture 2>&1)" || failed=1
+printf '%s\n' "$out" | grep -E "texts,|inputs panicked|  text |rounds failed|^panic: |^marked lost" | awk '!seen[$0]++'
 
 echo "== macOS：真实按键路径"
 bash "$ROOT/scripts/build-xcframework.sh" >/dev/null || exit 1
