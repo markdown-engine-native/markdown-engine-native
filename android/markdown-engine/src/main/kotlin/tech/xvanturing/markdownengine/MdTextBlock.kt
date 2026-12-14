@@ -55,7 +55,7 @@ class MdTextBlock @JvmOverloads constructor(
         }
     private val linkIcons = MdLinkIcons()
 
-    /** The height or the drawing changed after a [reloadImages]: size the bubble again and redraw. */
+    /** The height or the drawing changed (after [reloadImages], [tap] on an eye, [showAllHidden]): read [height] again, size the bubble and redraw. */
     var onChange: (() -> Unit)? = null
 
     init {
@@ -135,6 +135,39 @@ class MdTextBlock @JvmOverloads constructor(
     fun linkAt(x: Float, y: Float): MdLink? {
         layout()
         return engine.linkAt(x, y)
+    }
+
+    /**
+     * Hidden content for studying (as [MarkdownView.hideContent]): `||answer||` and `> [!hide] title`
+     * show a small eye until [tap]ped. Off by default.
+     */
+    var hideContent: Boolean = false
+        set(v) {
+            if (v != field) {
+                field = v
+                engine.setHide(v)
+                dirty = true
+            }
+        }
+
+    /** Shows (true) or hides (false) all hidden content ([hideContent]), then calls [onChange]. */
+    fun showAllHidden(shown: Boolean) {
+        engine.setHideAll(shown)
+        dirty = true
+        onChange?.invoke()
+    }
+
+    /**
+     * A tap at block point (x, y), in points as [linkAt]: on the eye of hidden content it shows or
+     * hides that content, calls [onChange] (the [height] may have changed) and returns true; elsewhere
+     * it returns false and the host handles the tap as usual.
+     */
+    fun tap(x: Float, y: Float): Boolean {
+        layout()
+        if (!engine.hideTap(x, y)) return false
+        dirty = true
+        onChange?.invoke()
+        return true
     }
 
     /** The `#tag` at block point (x, y) (its name without `#`), or null. */

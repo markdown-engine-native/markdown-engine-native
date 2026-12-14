@@ -375,6 +375,9 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** Shows (true) or hides (false) all hidden content, forgetting the eyes clicked. */
     fun setHideAll(shown: Boolean) = MdNative.setHideAll(h(), shown)
 
+    /** A tap at document point (x, y) on an eye shows / hides its content (lay out again) and returns true; elsewhere false. */
+    fun hideTap(x: Float, y: Float): Boolean = MdNative.hideTap(h(), x, y)
+
     /** While editing, formulas with more than [len] characters of TeX stay drawn with the caret at them (see [MarkdownView.collapseLongMath]). */
     fun setCollapseLongMath(on: Boolean, len: Int) = MdNative.setCollapseLongMath(h(), on, len)
 

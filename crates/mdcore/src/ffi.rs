@@ -1627,6 +1627,17 @@ pub unsafe extern "C" fn md_set_hide_all(e: *mut Engine, shown: bool) {
     guard(move || unsafe { &mut *e }.set_hide_all(shown))
 }
 
+/// A tap at document point (x, y): on an eye of hidden content it shows / hides that content (lay
+/// out again: the height may change) and returns true; elsewhere it does nothing and returns false.
+/// For drawings without md_mouse_down (a block on a page); md_mouse_down handles eyes itself.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_hide_tap(e: *mut Engine, x: f32, y: f32) -> bool {
+    guard(move || unsafe { &mut *e }.hide_tap(x, y))
+}
+
 // ---------------------------------------------------------------------------
 // Long formulas the host edits (see longmath.rs)
 // ---------------------------------------------------------------------------

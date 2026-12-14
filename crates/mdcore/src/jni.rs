@@ -671,6 +671,12 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setHi
     unsafe { md_set_hide_all(e(h), shown) }
 }
 
+/// A tap on an eye of hidden content (see `md_hide_tap`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_hideTap(_: *mut JNIEnv, _: jclass, h: jlong, x: jfloat, y: jfloat) -> jboolean {
+    unsafe { md_hide_tap(e(h), x, y) }
+}
+
 /// While editing, long formulas stay drawn with the caret at them (see `md_set_collapse_long_math`).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setCollapseLongMath(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean, len: jint) {

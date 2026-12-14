@@ -81,6 +81,7 @@ internal object MdNative {
     @JvmStatic external fun setCollapseLongMath(h: Long, on: Boolean, len: Int)
     @JvmStatic external fun setHide(h: Long, on: Boolean)
     @JvmStatic external fun setHideAll(h: Long, shown: Boolean)
+    @JvmStatic external fun hideTap(h: Long, x: Float, y: Float): Boolean
     @JvmStatic external fun mathAt(h: Long, x: Float, y: Float): FloatArray?
     @JvmStatic external fun selectedMath(h: Long): FloatArray?
     @JvmStatic external fun mathTex(h: Long): ByteArray

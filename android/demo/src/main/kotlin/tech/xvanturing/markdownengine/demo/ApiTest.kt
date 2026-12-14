@@ -797,6 +797,25 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             check(inkRight > bmp.width * 0.8, "MdTextBlock: the last line runs to its end with \"…\" (ink up to ${inkRight}px of ${bmp.width})")
             block.maxLines = 0
             check(!block.truncated && block.height == full, "MdTextBlock: no limit, the whole note")
+            // Hidden content: a tap on the eye shows it (onChange, taller), elsewhere false.
+            run {
+                val hb = tech.xvanturing.markdownengine.MdTextBlock(240f, 15f)
+                var ch = 0
+                hb.onChange = { ch++ }
+                hb.hideContent = true
+                val src = "答：||F = ma||\n\n> [!hide] 答案\n> 加速度跟力成正比。\n"
+                hb.markdown = src
+                val h0 = hb.height
+                val eye = hb.engine.firstRect(src.indexOf("||F"), "||F = ma||".length)
+                check(eye != null && eye.width() < 40f, "MdTextBlock: hidden text is a small eye ($eye)")
+                check(!hb.tap(1f, 1f), "MdTextBlock.tap off the eye: false")
+                check(eye != null && hb.tap(eye.centerX(), eye.centerY()) && ch == 1, "MdTextBlock.tap on the eye: true, onChange ($ch)")
+                val shown = hb.engine.firstRect(src.indexOf("F = ma"), 6)
+                check(shown != null && shown.width() > 30f, "MdTextBlock: the answer is drawn after the tap ($shown)")
+                hb.showAllHidden(true)
+                check(hb.height > h0 + 15f && ch == 2, "MdTextBlock.showAllHidden: the callout opens (${h0} → ${hb.height})")
+                hb.close()
+            }
             // A picture that arrives later: null first, then reloadImages.
             val pic = android.graphics.Bitmap.createBitmap(200, 120, android.graphics.Bitmap.Config.ARGB_8888)
             var ready = false

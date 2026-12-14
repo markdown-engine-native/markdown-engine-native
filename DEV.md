@@ -136,7 +136,7 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 行数上限：`maxLines`（两个视图都有；引擎的 `md_set_max_lines`，Swift 是 `MDEngine.setMaxLines`）只显示前几行，后面还有内容时最后一行末尾是「…」；段落折行后每行算一行，独占一行的公式、表格的一行、横线、图片各算一行。先整篇排完再数行（占满一行的块公式不会被当成放不下），高度到最后一行为止；最后一行是公式、表格或图片时不加「…」，直接截掉。`truncated` 表示有没有截掉。从右往左的文字不加「…」，只截掉。
 
-`MdTextBlock`（不经过视图，画到任意 `Canvas` 上：页面上的批注气泡）：`MdTextBlock(宽度, 字号, maxLines)`，设 `markdown` 后 `height` 给出高度（点），`draw(canvas)` 从画布原点开始画，宿主自己平移、缩放、裁剪；捏合缩放只改缩放比例，不重新排版。`linkAt` / `tagAt` 按块内的点取链接、标签。公式在排版时同步排好。图片：`imageDrawable` / `images` 在排版时同步询问，还在加载的先返回 null（画成占位框），拿到后调 `reloadImages(地址)`，`onChange` 通知高度或画面变了。自定义块不画，位置在 `engine.customFrames`。
+`MdTextBlock`（不经过视图，画到任意 `Canvas` 上：页面上的批注气泡）：`MdTextBlock(宽度, 字号, maxLines)`，设 `markdown` 后 `height` 给出高度（点），`draw(canvas)` 从画布原点开始画，宿主自己平移、缩放、裁剪；捏合缩放只改缩放比例，不重新排版。`linkAt` / `tagAt` 按块内的点取链接、标签。公式在排版时同步排好。图片：`imageDrawable` / `images` 在排版时同步询问，还在加载的先返回 null（画成占位框），拿到后调 `reloadImages(地址)`，`onChange` 通知高度或画面变了。自定义块不画，位置在 `engine.customFrames`。遮住的内容：`hideContent`（默认关）、`showAllHidden(shown)`；`tap(x, y)` 按块内的点处理点按——点到小眼睛就显示 / 遮住、调 `onChange` 并返回 true（宿主在 `onChange` 里重新读 `height`、重量气泡、重画），没点到返回 false，宿主照常处理（C 接口 `md_hide_tap`，只管眼睛，不动选区）。
 
 图片晚到：两个视图的 `images` / `imageDrawable` 在主线程排版时调用。大图不要在回调里同步解码：先返回 null（画成带替代文字的占位框，不会再来问），后台解码完再调 `reloadImages(地址列表)`（不传就是全部），视图重新询问这些图并重新排版。`setText` 会让引擎忘掉以前的图，新文字里的图都会重新询问（列表复用视图时不会画成空框）。
 

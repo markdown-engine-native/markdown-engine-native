@@ -405,6 +405,9 @@ bool md_link_url_at(MdEngine *e, float x, float y, MdLinkUrl *out);
 // and forgets the clicks. Off, `||…||` is text and `[!hide]` an ordinary callout.
 void md_set_hide(MdEngine *e, bool on);
 void md_set_hide_all(MdEngine *e, bool shown);
+// A tap at document point (x, y) on an eye shows / hides its content (lay out again) and returns true;
+// elsewhere nothing happens (false). For drawings without md_mouse_down, which handles eyes itself.
+bool md_hide_tap(MdEngine *e, float x, float y);
 
 // Long formulas the host edits (off by default): while editing, a formula with more than `len`
 // characters of TeX stays drawn with the caret at it (no source, so a table does not change shape).

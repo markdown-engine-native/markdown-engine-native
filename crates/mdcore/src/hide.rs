@@ -194,6 +194,15 @@ impl Engine {
         });
     }
 
+    /// A tap at document point (x, y) on an eye shows or hides its content, nothing else (for
+    /// views drawn without the engine's mouse handling). True when it hit an eye.
+    pub fn hide_tap(&mut self, x: f32, y: f32) -> bool {
+        match self.hide_at(x, y) {
+            Some(start) => self.toggle_hide(start),
+            None => false,
+        }
+    }
+
     /// What of the hide state a block's look depends on (its layout cache key).
     pub(crate) fn hide_sig(&self, r: &Range<usize>) -> u64 {
         if !self.hide_on {
@@ -315,6 +324,12 @@ mod tests {
         r.select_revealing(ans, ans + 1);
         r.layout(640.0);
         assert!(r.range_rects(ans, ans + 6, 0.0, 1e6).iter().any(|q| q.2 > 30.0), "shown for the find");
+        // A tap that is only for eyes (a block drawn without mouse handling).
+        let mut t = engine(DOC, false);
+        assert!(!t.hide_tap(1.0, 1.0));
+        let (_, (x, y)) = eyes(&t)[0];
+        let sel = t.ed.range();
+        assert!(t.hide_tap(x, y) && t.ed.range() == sel, "shown, the selection untouched");
         // Text with `||` that is not hidden text.
         let e = engine("a || b || c\n\n||x||y\n", false);
         assert_eq!(eyes(&e).len(), 1, "only ||x||");
