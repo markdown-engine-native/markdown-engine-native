@@ -398,6 +398,26 @@ typedef struct {
 void md_set_collapse_link_urls(MdEngine *e, bool on);
 bool md_link_url_at(MdEngine *e, float x, float y, MdLinkUrl *out);
 
+// Long formulas the host edits (off by default): while editing, a formula with more than `len`
+// characters of TeX stays drawn with the caret at it (no source, so a table does not change shape).
+// The caret steps over it; ←/→ arriving at it selects it (Return then does nothing here: call
+// md_selected_math and edit it), Backspace after it / Delete before it selects it, the next press
+// deletes it. A find (md_select_revealing) going into one shows its source until the selection moves.
+typedef struct {
+    uint32_t start, len;          // the whole formula ($…$ or the $$ block's lines), UTF-16
+    uint32_t tex_start, tex_len;  // the TeX between the delimiters as written, UTF-16
+    bool block;                   // a $$ block
+    float x, y, w, h;             // the formula drawn, document coordinates
+    const uint8_t *tex;           // the TeX, UTF-8 (a block's line prefixes removed), valid until
+    size_t tex_bytes;             // the next call on e
+} MdMath;
+void md_set_collapse_long_math(MdEngine *e, bool on, uint32_t len);
+bool md_math_at(MdEngine *e, float x, float y, MdMath *out);
+bool md_selected_math(MdEngine *e, MdMath *out);
+// Replaces the TeX of the formula at UTF-16 offset `at` (one undo step; the caret goes after it;
+// a block's lines get their `> ` / indent back). False when there is no formula there.
+bool md_replace_math(MdEngine *e, uint32_t at, const uint8_t *utf8, size_t len);
+
 // Formula check, no engine needed: can RaTeX lay out this TeX (without $; display = block formula)?
 // On false, err / err_len (may be NULL) get the reason, valid until the next call on this thread.
 bool md_math_check(const uint8_t *utf8, size_t len, bool display, const uint8_t **err, size_t *err_len);

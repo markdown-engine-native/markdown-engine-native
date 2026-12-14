@@ -1605,6 +1605,109 @@ pub unsafe extern "C" fn md_link_url_at(e: *mut Engine, x: f32, y: f32, out: *mu
 }
 
 // ---------------------------------------------------------------------------
+// Long formulas the host edits (see longmath.rs)
+// ---------------------------------------------------------------------------
+
+/// While editing, formulas with more than `len` characters of TeX stay drawn with the caret at
+/// them (no source); the caret steps over them, the host edits them (off by default).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_collapse_long_math(e: *mut Engine, on: bool, len: u32) {
+    guard(move || unsafe { &mut *e }.set_collapse_long_math(on, len))
+}
+
+/// A collapsed long formula.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct MdMath {
+    /// The whole formula (`$…$`, or the `$$` block's lines), UTF-16.
+    pub start: u32,
+    pub len: u32,
+    /// The TeX between the delimiters as written, UTF-16 (a block in a quote or list includes the
+    /// `> ` / indent of its inner lines: write back with `md_replace_math`).
+    pub tex_start: u32,
+    pub tex_len: u32,
+    /// A `$$` block (display style).
+    pub block: bool,
+    /// The formula drawn, in document coordinates.
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// The TeX (UTF-8, prefixes of a block's lines removed), valid until the next call on `e`.
+    pub tex: *const u8,
+    pub tex_bytes: usize,
+}
+
+fn put_math(e: &mut Engine, hit: Option<(crate::longmath::MathHit, (f32, f32, f32, f32))>, out: *mut MdMath) -> bool {
+    let Some((m, rect)) = hit else { return false };
+    let u = |p: usize| crate::text::u8_to_u16(e.source(), p) as u32;
+    let (a, b, c, d) = (u(m.range.start), u(m.range.end), u(m.tex_range.start), u(m.tex_range.end));
+    e.math_tex_out = m.tex;
+    unsafe {
+        *out = MdMath {
+            start: a,
+            len: b - a,
+            tex_start: c,
+            tex_len: d - c,
+            block: m.block,
+            x: rect.0,
+            y: rect.1,
+            w: rect.2,
+            h: rect.3,
+            tex: e.math_tex_out.as_ptr(),
+            tex_bytes: e.math_tex_out.len(),
+        };
+    }
+    true
+}
+
+/// The collapsed formula drawn at document point (x, y). False when there is none.
+///
+/// # Safety
+/// `e` valid; `out` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_math_at(e: *mut Engine, x: f32, y: f32, out: *mut MdMath) -> bool {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let hit = e.math_at(x, y);
+        put_math(e, hit, out)
+    })
+}
+
+/// The collapsed formula the selection covers exactly (← / → arriving at it selects it; Return
+/// then does nothing in the engine: the host edits it). False when there is none.
+///
+/// # Safety
+/// `e` valid; `out` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_selected_math(e: *mut Engine, out: *mut MdMath) -> bool {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let hit = e.selected_math();
+        put_math(e, hit, out)
+    })
+}
+
+/// Replaces the TeX of the formula at UTF-16 offset `at` (its start, say) with `utf8`, as one undo
+/// step; the caret goes after the formula. A block's lines get their `> ` / indent back. False
+/// when there is no formula there.
+///
+/// # Safety
+/// `e` valid; `utf8` readable for `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_replace_math(e: *mut Engine, at: u32, utf8: *const u8, len: usize) -> bool {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        let s = String::from_utf8_lossy(unsafe { bytes(utf8, len) }).into_owned();
+        let p = crate::text::u16_to_u8(e.source(), at as usize);
+        e.replace_math(p, &s)
+    })
+}
+
+// ---------------------------------------------------------------------------
 // Embedded notes ![[note]] (see embed.rs)
 // ---------------------------------------------------------------------------
 

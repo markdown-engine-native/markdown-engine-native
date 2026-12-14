@@ -253,6 +253,11 @@ class CaseRunner(private val activity: MainActivity) {
         engine.setCjkLatinSpacing(c.options["cjk"] == "on")
         // `link_urls=collapse`: links' addresses drawn as icons (as mdcore::testkit has it).
         view.collapseLinkUrls = c.options["link_urls"] == "collapse"
+        // `long_math=10`: formulas longer than 10 characters collapsed (as mdcore::testkit has it).
+        c.options["long_math"]?.toIntOrNull()?.let {
+            view.longMathLength = it
+            view.collapseLongMath = true
+        }
         // ![[note]] boxes, as mdcore::testkit has them (no note given).
         view.resolveEmbed = { null }
         // `custom=anim:80`: a custom block language measured at 80 pt (as mdcore::testkit does).

@@ -313,6 +313,62 @@ public final class MDEngine {
                        rect: CGRect(x: CGFloat(u.x), y: CGFloat(u.y), width: CGFloat(u.w), height: CGFloat(u.h)))
     }
 
+    // MARK: Long formulas the host edits
+
+    /// While editing, a formula with more than `longMathLength` characters of TeX stays drawn
+    /// with the caret at it (no source); the caret steps over it (off by default).
+    public var collapseLongMath = false {
+        didSet { if collapseLongMath != oldValue { md_set_collapse_long_math(raw, collapseLongMath, UInt32(max(0, longMathLength))) } }
+    }
+    /// More characters of TeX than this make a formula long (40 by default; 0 = every formula).
+    public var longMathLength = 40 {
+        didSet { if longMathLength != oldValue { md_set_collapse_long_math(raw, collapseLongMath, UInt32(max(0, longMathLength))) } }
+    }
+
+    /// A collapsed long formula (`collapseLongMath`).
+    public struct CollapsedMath {
+        /// The whole formula (`$…$`, or the `$$` block's lines), UTF-16.
+        public let range: NSRange
+        /// The TeX between the delimiters as written, UTF-16.
+        public let texRange: NSRange
+        /// The TeX (a block's lines without their `> ` / indent).
+        public let tex: String
+        /// A `$$` block.
+        public let isBlock: Bool
+        /// The formula drawn, in document coordinates.
+        public let rect: CGRect
+    }
+
+    private func collapsedMath(_ m: MdMath) -> CollapsedMath {
+        let tex = m.tex.map { String(decoding: UnsafeBufferPointer(start: $0, count: m.tex_bytes), as: UTF8.self) } ?? ""
+        return CollapsedMath(range: NSRange(location: Int(m.start), length: Int(m.len)),
+                             texRange: NSRange(location: Int(m.tex_start), length: Int(m.tex_len)),
+                             tex: tex, isBlock: m.block,
+                             rect: CGRect(x: CGFloat(m.x), y: CGFloat(m.y), width: CGFloat(m.w), height: CGFloat(m.h)))
+    }
+
+    /// The collapsed formula drawn at a point in document coordinates.
+    public func collapsedMath(at p: CGPoint) -> CollapsedMath? {
+        var m = MdMath()
+        guard md_math_at(raw, Float(p.x), Float(p.y), &m) else { return nil }
+        return collapsedMath(m)
+    }
+
+    /// The collapsed formula the selection covers exactly (← / → arriving at it selects it).
+    public var selectedMath: CollapsedMath? {
+        var m = MdMath()
+        guard md_selected_math(raw, &m) else { return nil }
+        return collapsedMath(m)
+    }
+
+    /// Replaces the TeX of the formula at UTF-16 offset `location` (one undo step, the caret after
+    /// the formula; a block's lines get their `> ` / indent back). False when there is none.
+    @discardableResult
+    public func replaceMath(at location: Int, tex: String) -> Bool {
+        var t = tex
+        return t.withUTF8 { md_replace_math(raw, UInt32(max(0, location)), $0.baseAddress, $0.count) }
+    }
+
     // MARK: ![[note]] embeds
 
     public func nextEmbedRequest() -> (UInt32, String)? {

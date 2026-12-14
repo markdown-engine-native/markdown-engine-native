@@ -34,6 +34,7 @@ enum ApiTest {
         vaultAndSVG()
         wikiImages()
         linkIcons()
+        longMath()
         revealOnRelease()
         findBar()
         findIndicatorText()
@@ -547,6 +548,72 @@ enum ApiTest {
         sv2.markdown = sample
         sv2.frame = NSRect(x: 0, y: 0, width: 560, height: sv2.height(forWidth: 560))
         save(sv2, "link-icons-static.png")
+    }
+
+    /// Long formulas the host edits (`collapseLongMath`): a table keeps its shape with the caret at
+    /// one; a click or Return on a selected one calls `onMathClick`; `replaceMath` writes back.
+    private static func longMath() {
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let win = window(scroll)
+        win.makeFirstResponder(view)
+        let tex = "1+x+\\dfrac{x^2}{2!}+\\cdots=\\sum\\limits_{n=0}^{\\infty}\\dfrac{x^n}{n!}"
+        let sample = "开头\n\n| 式子 | 说明 |\n|---|---|\n| $\(tex)$ | 指数函数 |\n| $y$ | 短的照旧 |\n\n$$\n\\int_0^1 x^2 \\, dx = \\frac{1}{3} \\quad \\text{积分的一个例子}\n$$\n"
+        view.collapseLongMath = true
+        view.setText(sample)
+        let ns = sample as NSString
+        let formula = ns.range(of: "$\(tex)$")
+        let height = { engine.layout(width: view.bounds.width) }
+        let h0 = height()
+        let r0 = engine.rangeRects(formula)
+        view.select(NSRange(location: NSMaxRange(formula), length: 0))
+        check(height() == h0 && engine.rangeRects(formula) == r0, "the caret after a long formula in a cell: table unchanged (\(h0) → \(height()))")
+        view.select(NSRange(location: formula.location, length: 0))
+        check(height() == h0, "the caret before it: unchanged")
+        // → arriving selects it; Return then calls onMathClick.
+        var clicked: MDMathClick?
+        view.onMathClick = { clicked = $0; return true }
+        let right = String(Character(UnicodeScalar(NSRightArrowFunctionKey)!))
+        key(view, win, right, 124)
+        check(view.selectedRange() == formula, "→ selects the formula (\(view.selectedRange()))")
+        key(view, win, "\r", 36)
+        check(clicked?.tex == tex && clicked?.range == formula && clicked?.texRange == NSRange(location: formula.location + 1, length: formula.length - 2) && clicked?.isBlock == false,
+              "Return on it: onMathClick with its TeX and ranges (\(String(describing: clicked)))")
+        check(view.text == sample, "Return did not change the text")
+        // A click on it.
+        clicked = nil
+        if let r = r0.first,
+           let ev = NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(NSPoint(x: r.midX, y: r.midY), to: nil), modifierFlags: [],
+                                       timestamp: 0, windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+            view.mouseDown(with: ev)
+        }
+        check(clicked?.range == formula && (clicked?.rect.width ?? 0) > 50, "a click calls onMathClick (\(String(describing: clicked)))")
+        // The block formula.
+        let block = ns.range(of: "$$\n\\int")
+        view.select(NSRange(location: block.location, length: 0))
+        key(view, win, right, 124)
+        check(engine.selectedMath?.isBlock == true, "→ selects the block formula (\(view.selectedRange()))")
+        // Writing back.
+        if let c = clicked {
+            check(view.replaceMath(c, tex: "e^x"), "replaceMath")
+            check(view.text.contains("| $e^x$ | 指数函数 |"), "the new TeX is in the cell")
+        }
+        _ = MDMathClick(tex: "x", range: NSRange(location: 0, length: 3), texRange: NSRange(location: 1, length: 1), isBlock: false, rect: .zero)
+        // Off: the caret opens the source again.
+        view.setText(sample)
+        view.collapseLongMath = false
+        view.select(NSRange(location: NSMaxRange(formula) - 1, length: 0))
+        check(height() != h0, "collapseLongMath off: the source opens")
+        // A picture to look at: the caret right after the long formula in the cell.
+        view.collapseLongMath = true
+        view.select(NSRange(location: NSMaxRange(formula), length: 0))
+        view.display()
+        if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
+            view.cacheDisplay(in: view.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("long-math.png"))
+        }
     }
 
     /// Selecting with the mouse: markers are revealed at the release, not while the button is down

@@ -1,0 +1,150 @@
+# 长公式收起（long_math=N，UniReader 要的）：TeX 超过 N 个字符的公式，光标进去也照样画成公式，不展开源码；
+# 光标把它当一个字跳过；方向键走到它旁边时先整个选中（这时回车交给 App 编辑，再按方向键离开）；
+# 退格 / 删除先选中整个公式，再按一次才删。短公式照旧展开源码。
+# 依据：用户要表格里的长公式编辑时不把表格撑开（2026-12-14）；退格的做法同收起的链接地址（links.cases）。
+
+=== 右移：走到长公式前面先选中它，再右移到它后面
+options: long_math=10
+before:
+a ‸$x^2+y^2+z^2=r^2$ b
+keys: <Right>
+after:
+a ⟦$x^2+y^2+z^2=r^2$⟧ b
+
+=== 选中后再右移：到公式后面
+options: long_math=10
+before:
+a ‸$x^2+y^2+z^2=r^2$ b
+keys: <Right><Right>
+after:
+a $x^2+y^2+z^2=r^2$‸ b
+
+=== 左移：从公式后面先选中，再左移到它前面
+options: long_math=10
+before:
+a $x^2+y^2+z^2=r^2$‸ b
+keys: <Left><Left>
+after:
+a ‸$x^2+y^2+z^2=r^2$ b
+
+=== 选中时回车不改正文（交给 App）
+options: long_math=10
+before:
+a ‸$x^2+y^2+z^2=r^2$ b
+keys: <Right><Enter>
+after:
+a ⟦$x^2+y^2+z^2=r^2$⟧ b
+
+=== 公式后退格：第一次选中，第二次删掉
+options: long_math=10
+before:
+a $x^2+y^2+z^2=r^2$‸ b
+keys: <BS><BS>
+after:
+a ‸ b
+
+=== 公式前按 Delete 两次：删掉
+options: long_math=10
+before:
+a ‸$x^2+y^2+z^2=r^2$ b
+keys: <Del><Del>
+after:
+a ‸ b
+
+=== 短公式照旧：光标一格一格走进源码
+options: long_math=10
+before:
+a ‸$x^2$ b
+keys: <Right><Right>
+after:
+a $x‸^2$ b
+
+=== 选中后打字：替换掉公式
+options: long_math=10
+before:
+a ‸$x^2+y^2+z^2=r^2$ b
+keys: <Right>y
+after:
+a y‸ b
+
+=== 表格单元格里的长公式：右移越过，不进源码
+options: long_math=10
+before:
+| 式子 | 说明 |
+|---|---|
+| ‸$1+x+\dfrac{x^2}{2!}+\cdots$ | 展开 |
+keys: <Right><Right>
+after:
+| 式子 | 说明 |
+|---|---|
+| $1+x+\dfrac{x^2}{2!}+\cdots$‸ | 展开 |
+
+=== 表格单元格里在公式后面打字
+options: long_math=10
+before:
+| 式子 | 说明 |
+|---|---|
+| $1+x+\dfrac{x^2}{2!}+\cdots$‸ | 展开 |
+keys: 。
+after:
+| 式子 | 说明 |
+|---|---|
+| $1+x+\dfrac{x^2}{2!}+\cdots$。‸ | 展开 |
+
+=== 块公式：从上一段右移，到公式前面，再右移选中
+options: long_math=10
+before:
+abc‸
+
+$$
+\sum_{n=0}^{\infty} \frac{x^n}{n!}
+$$
+
+def
+keys: <Right><Right>
+after:
+abc
+
+⟦$$
+\sum_{n=0}^{\infty} \frac{x^n}{n!}
+$$⟧
+
+def
+
+=== 块公式：下移越过，不进源码
+options: long_math=10
+before:
+abc‸
+
+$$
+\sum_{n=0}^{\infty} \frac{x^n}{n!}
+$$
+
+def
+keys: <Down><Down>
+after:
+abc
+
+$$
+\sum_{n=0}^{\infty} \frac{x^n}{n!}
+$$
+
+def‸
+
+=== 块公式后退格两次：删掉整块
+options: long_math=10
+before:
+abc
+
+$$
+\sum_{n=0}^{\infty} \frac{x^n}{n!}
+$$‸
+
+def
+keys: <BS><BS>
+after:
+abc
+
+‸
+
+def

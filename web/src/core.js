@@ -230,6 +230,23 @@ export class MdEngine {
   setCjkSpacing(on) { this.x.md_set_cjk_spacing(this.e, on) }
   /** While editing, a link's (address "title") is drawn as one link icon the caret steps over (off by default). */
   setCollapseLinkUrls(on) { this.x.md_set_collapse_link_urls(this.e, on) }
+  /** While editing, formulas with more than `len` characters of TeX stay drawn with the caret at them (off by default). */
+  setCollapseLongMath(on, len = 40) { this.x.md_set_collapse_long_math(this.e, on, Math.max(0, len)) }
+  /** MdMath at out (wasm32: 4 u32, bool, 4 f32, pointer, size_t). */
+  _math(ok) {
+    if (!ok) return null
+    const c = this.core, o = c.out
+    return {
+      start: c.u32(o), length: c.u32(o + 4), texStart: c.u32(o + 8), texLength: c.u32(o + 12), block: c.u8[o + 16] !== 0,
+      rect: { x: c.f32(o + 20), y: c.f32(o + 24), w: c.f32(o + 28), h: c.f32(o + 32) }, tex: c.str(c.u32(o + 36), c.u32(o + 40)),
+    }
+  }
+  /** The collapsed long formula drawn at document point (x, y), or null. */
+  mathAt(x, y) { return this._math(this.x.md_math_at(this.e, x, y, this.core.out)) }
+  /** The collapsed long formula the selection covers exactly (←/→ arriving at it selects it; Return then does nothing), or null. */
+  selectedMath() { return this._math(this.x.md_selected_math(this.e, this.core.out)) }
+  /** Replaces the TeX of the formula at UTF-16 offset `at` (one undo step; a block's lines keep their `> ` / indent). */
+  replaceMath(at, tex) { return this.core.withBytes(tex, (p, n) => !!this.x.md_replace_math(this.e, at, p, n)) }
   setDefaultRtl(rtl) { this.x.md_set_default_rtl(this.e, rtl) }
   /** DIALECT.OBSIDIAN (default) or DIALECT.JOPLIN; parses again — set before setText. */
   setDialect(dialect) { this.x.md_set_dialect(this.e, dialect) }

@@ -212,9 +212,10 @@ pub struct EditState {
     /// were at the press (that caret position, and the text's revision then), so nothing moves
     /// under the pointer while selecting; the release reveals them at the caret (Obsidian).
     pub(crate) reveal_hold: Option<(usize, u64)>,
-    /// A link's collapsed `(address)` shown as text because a find selected something in it
-    /// (`Engine::select_revealing`); collapsed again as soon as the selection moves.
-    pub(crate) expanded_url: Option<Range<usize>>,
+    /// A link's collapsed `(address)`, or a collapsed long formula (longmath.rs), shown as text
+    /// because a find selected something in it (`Engine::select_revealing`); collapsed again as
+    /// soon as the selection moves.
+    pub(crate) expanded: Option<Range<usize>>,
 }
 
 impl EditState {
@@ -409,9 +410,14 @@ impl Engine {
     /// hidden container prefix. `dir` picks the side when `p` is between stops (0 = nearest).
     pub(crate) fn snap(&self, p: usize, dir: i32) -> usize {
         let q = self.snap_lines(p, dir);
-        // A link's address drawn as one icon: before it or after it, never inside.
-        match self.collapsed_url_at(q) {
-            Some((part, _)) if part.start < q && q < part.end => {
+        // A link's address drawn as one icon, or a collapsed formula: before it or after it,
+        // never inside.
+        let part = match self.collapsed_url_at(q) {
+            Some((part, _)) => Some(part),
+            None => self.collapsed_math_at(q).map(|m| m.range),
+        };
+        match part {
+            Some(part) if part.start < q && q < part.end => {
                 if dir < 0 || (dir == 0 && q - part.start < part.end - q) { part.start } else { part.end }
             }
             _ => q,
@@ -479,7 +485,7 @@ impl Engine {
     }
 
     fn move_to(&mut self, p: usize, extend: bool, affinity: Affinity) {
-        let p = if self.drop_expanded_url() { self.snap(p, 0) } else { p };
+        let p = if self.drop_expanded() { self.snap(p, 0) } else { p };
         if !extend {
             self.ed.anchor = p;
         }
@@ -490,8 +496,8 @@ impl Engine {
 
     /// Collapses a link address a find expanded again (the selection moves elsewhere); the
     /// selection's ends leave it. True when there was one.
-    fn drop_expanded_url(&mut self) -> bool {
-        if self.ed.expanded_url.take().is_none() {
+    fn drop_expanded(&mut self) -> bool {
+        if self.ed.expanded.take().is_none() {
             return false;
         }
         self.ed.anchor = self.snap(self.ed.anchor, 0);
@@ -504,11 +510,14 @@ impl Engine {
     /// text until the selection moves (markers around the caret are revealed as always).
     pub fn select_revealing(&mut self, anchor: usize, focus: usize) {
         let (a, f) = (floor_boundary(&self.text, anchor.min(self.text.len())), floor_boundary(&self.text, focus.min(self.text.len())));
-        self.ed.expanded_url = None;
+        self.ed.expanded = None;
         self.open_folds_at(a);
         self.open_folds_at(f);
-        let inside = |e: &Self, p: usize| e.collapsed_url_at(p).map(|(r, _)| r).filter(|r| r.start < p && p < r.end);
-        self.ed.expanded_url = inside(self, f).or_else(|| inside(self, a));
+        let inside = |e: &Self, p: usize| {
+            let part = e.collapsed_url_at(p).map(|(r, _)| r).or_else(|| e.collapsed_math_at(p).map(|m| m.range));
+            part.filter(|r| r.start < p && p < r.end)
+        };
+        self.ed.expanded = inside(self, f).or_else(|| inside(self, a));
         self.ed.open_line = None;
         self.ed.aside = None;
         self.ed.anchor = self.snap(a, 0);
@@ -519,7 +528,7 @@ impl Engine {
     }
 
     pub fn set_selection(&mut self, anchor: usize, focus: usize) {
-        self.drop_expanded_url();
+        self.drop_expanded();
         self.ed.open_line = None;
         self.ed.aside = None;
         self.ed.anchor = self.snap(anchor.min(self.text.len()), 0);
@@ -584,12 +593,12 @@ impl Engine {
     // Text changes and history
     // -----------------------------------------------------------------------
 
-    fn replace(&mut self, r: Range<usize>, with: &str, caret: usize, typing: bool) {
+    pub(crate) fn replace(&mut self, r: Range<usize>, with: &str, caret: usize, typing: bool) {
         // Read-only: nothing changes the text (only set_text does).
         if !self.editable {
             return;
         }
-        self.ed.expanded_url = None;
+        self.ed.expanded = None;
         let before = (self.ed.anchor, self.ed.focus);
         let removed = self.text[r.clone()].to_string();
         self.shift_folds(r.start, r.len(), with);
@@ -717,6 +726,9 @@ impl Engine {
                     }
                 }
             }
+            // A selected collapsed formula is the host's to edit (`selected_math`): Return does
+            // not replace it.
+            cmd::NEWLINE | cmd::SOFT_NEWLINE if self.math_selected().is_some() => {}
             cmd::NEWLINE => {
                 self.ed.making_line = true;
                 self.newline();
@@ -768,6 +780,11 @@ impl Engine {
             return self.move_to(if dir < 0 { self.snap(lo, 1) } else { self.snap(hi, -1) }, false, Affinity::Downstream);
         }
         let f = self.caret_pos();
+        // Arriving at a collapsed formula selects it (Return then edits it, the next arrow
+        // leaves it).
+        if !extend && !word && self.select_math_beside(f, dir > 0) {
+            return;
+        }
         let q = match (dir < 0, word) {
             (true, false) => prev_grapheme(&self.text, f),
             (false, false) => next_grapheme(&self.text, f),
@@ -826,6 +843,10 @@ impl Engine {
         if let Some((part, _)) = self.collapsed_url_at(f).filter(|(p, _)| p.end == f) {
             return self.select_collapsed(part);
         }
+        // Right after a collapsed formula: the same.
+        if let Some(m) = self.collapsed_math_at(f).filter(|m| m.range.end == f) {
+            return self.select_collapsed(m.range);
+        }
         if self.auto_pair && !word {
             let prev = self.text[..f].chars().next_back();
             let next = self.text[f..].chars().next();
@@ -869,7 +890,7 @@ impl Engine {
 
     /// Selects a link's address drawn as an icon (Backspace / Delete next to it: the next press
     /// deletes it).
-    fn select_collapsed(&mut self, part: Range<usize>) {
+    pub(crate) fn select_collapsed(&mut self, part: Range<usize>) {
         self.ed.anchor = part.start;
         self.ed.focus = part.end;
         self.ed.affinity = Affinity::Upstream;
@@ -890,6 +911,9 @@ impl Engine {
         let f = self.ed.focus;
         if let Some((part, _)) = self.collapsed_url_at(f).filter(|(p, _)| p.start == f) {
             return self.select_collapsed(part);
+        }
+        if let Some(m) = self.collapsed_math_at(f).filter(|m| m.range.start == f) {
+            return self.select_collapsed(m.range);
         }
         let q = next_grapheme(&self.text, f);
         if q == f {
@@ -1861,7 +1885,7 @@ impl Engine {
     }
 
     pub fn mouse_down(&mut self, x: f32, y: f32, clicks: u32, shift: bool) {
-        self.drop_expanded_url();
+        self.drop_expanded();
         let open = self.ed.open_line.take();
         self.ed.bar_drag = None;
         // Paths that start a selection set their own kind; the rest (arrows, buttons) select nothing.

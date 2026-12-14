@@ -659,6 +659,51 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_linkU
     unsafe { floats_out(env, &[u.start as f32, u.len as f32, u.url_start as f32, u.url_len as f32, u.x, u.y, u.w, u.h]) }
 }
 
+/// While editing, long formulas stay drawn with the caret at them (see `md_set_collapse_long_math`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setCollapseLongMath(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean, len: jint) {
+    unsafe { md_set_collapse_long_math(e(h), on, len.max(0) as u32) }
+}
+
+fn math_floats(m: &MdMath) -> [f32; 9] {
+    [m.start as f32, m.len as f32, m.tex_start as f32, m.tex_len as f32, if m.block { 1.0 } else { 0.0 }, m.x, m.y, m.w, m.h]
+}
+
+/// The collapsed formula at a document point: [start, len, TeX start, TeX len (UTF-16), block,
+/// x, y, w, h], or null; its TeX then from `mathTex`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_mathAt(env: *mut JNIEnv, _: jclass, h: jlong, x: jfloat, y: jfloat) -> jfloatArray {
+    let mut m = MdMath { start: 0, len: 0, tex_start: 0, tex_len: 0, block: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0, tex: ptr::null(), tex_bytes: 0 };
+    if !unsafe { md_math_at(e(h), x, y, &mut m) } {
+        return ptr::null_mut();
+    }
+    unsafe { floats_out(env, &math_floats(&m)) }
+}
+
+/// The collapsed formula the selection covers exactly, as `mathAt` gives it, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_selectedMath(env: *mut JNIEnv, _: jclass, h: jlong) -> jfloatArray {
+    let mut m = MdMath { start: 0, len: 0, tex_start: 0, tex_len: 0, block: false, x: 0.0, y: 0.0, w: 0.0, h: 0.0, tex: ptr::null(), tex_bytes: 0 };
+    if !unsafe { md_selected_math(e(h), &mut m) } {
+        return ptr::null_mut();
+    }
+    unsafe { floats_out(env, &math_floats(&m)) }
+}
+
+/// The TeX of the formula `mathAt` / `selectedMath` last returned (UTF-8).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_mathTex(env: *mut JNIEnv, _: jclass, h: jlong) -> jbyteArray {
+    let e = unsafe { &*e(h) };
+    unsafe { bytes_out(env, e.math_tex_out.as_bytes()) }
+}
+
+/// Replaces the TeX of the formula at UTF-16 offset `at` (see `md_replace_math`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_replaceMath(env: *mut JNIEnv, _: jclass, h: jlong, at: jint, utf8: jbyteArray) -> jboolean {
+    let b = unsafe { bytes_in(env, utf8) };
+    unsafe { md_replace_math(e(h), at.max(0) as u32, b.as_ptr(), b.len()) }
+}
+
 /// Registers a fenced block language the host draws (```anim …).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_customRegister(env: *mut JNIEnv, _: jclass, h: jlong, lang: jbyteArray) {

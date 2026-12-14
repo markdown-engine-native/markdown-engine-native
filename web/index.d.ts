@@ -1,5 +1,21 @@
 // Types for markdown-engine-native (web). The library is plain ES modules in src/.
 
+/** A collapsed long formula (`setCollapseLongMath`); positions are UTF-16. */
+export interface MdCollapsedMath {
+  /** The whole formula (`$…$`, or the `$$` block's lines). */
+  start: number
+  length: number
+  /** The TeX between the delimiters as written. */
+  texStart: number
+  texLength: number
+  /** A `$$` block. */
+  block: boolean
+  /** The TeX (a block's lines without their `> ` / indent). */
+  tex: string
+  /** The formula drawn, document coordinates. */
+  rect: { x: number; y: number; w: number; h: number }
+}
+
 export declare const CMD: { GLYPHS: 1; FILL_RECT: 2; STROKE_RECT: 3; LINE: 4; FILL_PATH: 5; STROKE_PATH: 6; IMAGE: 7; CUSTOM: 8; CLIP: 9; UNCLIP: 10 }
 export declare const EDIT: {
   LEFT: 1; RIGHT: 2; UP: 3; DOWN: 4; WORD_LEFT: 5; WORD_RIGHT: 6; LINE_START: 7; LINE_END: 8; DOC_START: 9; DOC_END: 10; LINE_LEFT: 11; LINE_RIGHT: 12
@@ -315,6 +331,18 @@ export declare class MdEngine {
   setCjkSpacing(on: boolean): void
   /** While editing, a link's `(address "title")` is drawn as one link icon the caret steps over (off by default). */
   setCollapseLinkUrls(on: boolean): void
+  /**
+   * While editing, formulas with more than `len` (default 40) characters of TeX stay drawn with the caret
+   * at them instead of opening into their source (a table keeps its shape). The caret steps over one;
+   * ←/→ arriving at it selects it (Return then does nothing: edit it with `selectedMath` / `replaceMath`).
+   */
+  setCollapseLongMath(on: boolean, len?: number): void
+  /** The collapsed long formula drawn at document point (x, y). */
+  mathAt(x: number, y: number): MdCollapsedMath | null
+  /** The collapsed long formula the selection covers exactly. */
+  selectedMath(): MdCollapsedMath | null
+  /** Replaces the TeX of the formula at UTF-16 offset `at` (one undo step). False when there is none. */
+  replaceMath(at: number, tex: string): boolean
   /** Keeps what is revealed as it is while the mouse button is down (true before mouse(0, …), false at the release; draw again after). */
   holdReveal(on: boolean): void
   setDefaultRtl(rtl: boolean): void

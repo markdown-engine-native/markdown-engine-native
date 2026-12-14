@@ -135,6 +135,48 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     /// icon. Return true when handled (a popover to edit the address, written back with
     /// `replace(click.urlRange, with:)`); false places the caret as an ordinary click does.
     public var onLinkURLClick: ((MDLinkURLClick) -> Bool)?
+    /// While editing, a formula with more than `longMathLength` characters of TeX stays drawn
+    /// when the caret goes to it, instead of opening into its source (which in a table cell wraps
+    /// over lines and pushes the table apart). The caret steps over it as one character; ← / →
+    /// arriving at it selects it, and Backspace after it / Delete before it selects it (the next
+    /// press deletes it). A click on it, or Return while it is selected, calls `onMathClick`.
+    /// A find going into it shows its source until the selection moves. Off by default.
+    public var collapseLongMath: Bool {
+        get { engine.collapseLongMath }
+        set {
+            guard newValue != engine.collapseLongMath else { return }
+            engine.collapseLongMath = newValue
+            engineDidChange(scroll: false)
+        }
+    }
+    /// More characters of TeX (without the `$`) than this make a formula long; 40 by default,
+    /// 0 collapses every formula.
+    public var longMathLength: Int {
+        get { engine.longMathLength }
+        set {
+            guard newValue != engine.longMathLength else { return }
+            engine.longMathLength = newValue
+            engineDidChange(scroll: false)
+        }
+    }
+    /// A collapsed formula was clicked, or Return pressed while it is selected
+    /// (`collapseLongMath`). Return true when handled (a popover to edit the TeX, written back with
+    /// `replaceMath(click, tex:)`); false: a click places the caret as an ordinary click does.
+    public var onMathClick: ((MDMathClick) -> Bool)?
+
+    /// Writes new TeX into the formula `click` came from (one undo step; the caret goes after the
+    /// formula, which stays collapsed while it is long). For a `$$` block in a quote or a list the
+    /// lines get their `> ` / indent back. False when the formula is no longer there.
+    @discardableResult
+    public func replaceMath(_ click: MDMathClick, tex: String) -> Bool {
+        guard engine.replaceMath(at: click.range.location, tex: tex) else { return false }
+        engineDidChange()
+        return true
+    }
+
+    private func mathClick(_ m: MDEngine.CollapsedMath) -> MDMathClick {
+        MDMathClick(tex: m.tex, range: m.range, texRange: m.texRange, isBlock: m.isBlock, rect: m.rect)
+    }
     let linkIcons = MDLinkIcons()
     /// `![[note]]` / `![[note#heading]]` alone on its line: the note's Markdown (the whole note is
     /// fine; the engine shows the section), or nil when there is no such note. Without it embeds
@@ -775,6 +817,10 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         log("doCommand \(name)")
         handledKey = true
         if let (c, extend) = Self.commands[name] {
+            // Return on a selected collapsed formula: the host edits it.
+            if c == Int(MD_NEWLINE), let onMathClick, let m = engine.selectedMath, onMathClick(mathClick(m)) {
+                return
+            }
             engine.command(c, extend: extend)
             engineDidChange()
             return
@@ -932,6 +978,14 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
                 return
             }
         }
+        // A collapsed long formula: the host edits it (the caret goes after it).
+        if !opens, event.clickCount == 1, !event.modifierFlags.contains(.shift), let onMathClick, let hit = engine.collapsedMath(at: p) {
+            engine.selectedRange = NSRange(location: NSMaxRange(hit.range), length: 0)
+            engineDidChange(scroll: false)
+            if onMathClick(mathClick(engine.collapsedMath(at: p) ?? hit)) {
+                return
+            }
+        }
         let collapsed = engine.propertiesCollapsed
         let sel = engine.selectedRange
         // Markers are revealed at the release, not at the press (nothing moves while selecting).
@@ -989,7 +1043,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         let link = engine.link(at: p)
         let note = link == nil ? engine.footnote(at: p) : nil
         let tag = link == nil && note == nil && onTagClick != nil ? engine.tag(at: p) : nil
-        let icon = onLinkURLClick != nil && engine.linkURL(at: p) != nil
+        let icon = (onLinkURLClick != nil && engine.linkURL(at: p) != nil) || (onMathClick != nil && engine.collapsedMath(at: p) != nil)
         if flags.contains(.command) || !engine.isEditable, link != nil || note != nil || tag != nil {
             NSCursor.pointingHand.set()
         } else if icon {

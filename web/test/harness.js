@@ -53,6 +53,7 @@ const T = {
     e.setAutoPair(c.options.auto_pair !== 'off')
     e.setCjkSpacing(c.options.cjk === 'on')
     e.setCollapseLinkUrls(c.options.link_urls === 'collapse')
+    if (c.options.long_math) e.setCollapseLongMath(true, Number(c.options.long_math))
     view.resolveEmbed = () => null
     const img = c.options.images
     if (img) {

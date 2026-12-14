@@ -31,6 +31,38 @@ public struct MDLinkURLClick {
     public let url: String
     /// The icon in the view's coordinates (anchor an `NSPopover` here).
     public let rect: CGRect
+
+    public init(range: NSRange, urlRange: NSRange, url: String, rect: CGRect) {
+        self.range = range
+        self.urlRange = urlRange
+        self.url = url
+        self.rect = rect
+    }
+}
+
+/// A collapsed long formula clicked, or Return pressed while it is selected
+/// (`MarkdownEditorView.collapseLongMath`).
+public struct MDMathClick {
+    /// The TeX, without the `$` / `$$` (a block's lines without their `> ` / indent).
+    public let tex: String
+    /// The whole formula in the text (`$…$`, or the `$$` block's lines), UTF-16.
+    public let range: NSRange
+    /// The TeX between the delimiters as written, UTF-16. For an inline formula, or a block that
+    /// is not in a quote or list, `replace(texRange, with:)` writes new TeX; `replaceMath(_:tex:)`
+    /// works for every formula.
+    public let texRange: NSRange
+    /// A `$$` block (display style).
+    public let isBlock: Bool
+    /// The formula in the view's coordinates (anchor an `NSPopover` here).
+    public let rect: CGRect
+
+    public init(tex: String, range: NSRange, texRange: NSRange, isBlock: Bool, rect: CGRect) {
+        self.tex = tex
+        self.range = range
+        self.texRange = texRange
+        self.isBlock = isBlock
+        self.rect = rect
+    }
 }
 
 /// The host's answers about ordinary links, and their icons (shared by both views).

@@ -369,6 +369,23 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     fun setCollapseLinkUrls(on: Boolean) = MdNative.setCollapseLinkUrls(h(), on)
 
     /** The link icon (a collapsed address) at document point ([x], [y]), or null. */
+    /** While editing, formulas with more than [len] characters of TeX stay drawn with the caret at them (see [MarkdownView.collapseLongMath]). */
+    fun setCollapseLongMath(on: Boolean, len: Int) = MdNative.setCollapseLongMath(h(), on, len)
+
+    private fun math(a: FloatArray) = MdMath(
+        a[0].toInt(), a[1].toInt(), a[2].toInt(), a[3].toInt(), a[4] != 0f, String(MdNative.mathTex(h())),
+        RectF(a[5], a[6], a[5] + a[7], a[6] + a[8]),
+    )
+
+    /** The collapsed long formula drawn at document point (x, y). */
+    fun mathAt(x: Float, y: Float): MdMath? = MdNative.mathAt(h(), x, y)?.let(::math)
+
+    /** The collapsed long formula the selection covers exactly (← / → arriving at it selects it). */
+    fun selectedMath(): MdMath? = MdNative.selectedMath(h())?.let(::math)
+
+    /** Replaces the TeX of the formula at UTF-16 offset [at] (one undo step; a block's lines get their `> ` / indent back). */
+    fun replaceMath(at: Int, tex: String): Boolean = MdNative.replaceMath(h(), at, tex.toByteArray())
+
     fun linkUrlAt(x: Float, y: Float): MdLinkUrl? = MdNative.linkUrlAt(h(), x, y)?.let {
         MdLinkUrl(it[0].toInt(), it[1].toInt(), it[2].toInt(), it[3].toInt(), RectF(it[4], it[5], it[4] + it[6], it[5] + it[7]))
     }

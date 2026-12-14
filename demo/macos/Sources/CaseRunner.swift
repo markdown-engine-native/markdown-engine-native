@@ -212,6 +212,11 @@ enum CaseRunner {
         engine.setCJKLatinSpacing(c.options["cjk"] == "on")
         // `link_urls=collapse`: links' addresses drawn as icons (as mdcore::testkit has it).
         engine.collapseLinkURLs = c.options["link_urls"] == "collapse"
+        // `long_math=10`: formulas longer than 10 characters collapsed (as mdcore::testkit has it).
+        if let n = c.options["long_math"].flatMap(Int.init) {
+            engine.longMathLength = n
+            engine.collapseLongMath = true
+        }
         engine.setText(text)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         let scroll = NSScrollView(frame: window.contentLayoutRect)

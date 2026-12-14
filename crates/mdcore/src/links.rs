@@ -297,7 +297,7 @@ impl Engine {
             }
         });
         // The one a find opened shows as text.
-        found.filter(|(part, _)| self.ed.expanded_url.as_ref() != Some(part))
+        found.filter(|(part, _)| self.ed.expanded.as_ref() != Some(part))
     }
 
     /// The link icon (a collapsed address) under document point (x, y).

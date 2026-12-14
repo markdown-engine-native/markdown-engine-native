@@ -78,6 +78,11 @@ internal object MdNative {
     @JvmStatic external fun linkInfoReset(h: Long)
     @JvmStatic external fun setCollapseLinkUrls(h: Long, on: Boolean)
     @JvmStatic external fun linkUrlAt(h: Long, x: Float, y: Float): FloatArray?
+    @JvmStatic external fun setCollapseLongMath(h: Long, on: Boolean, len: Int)
+    @JvmStatic external fun mathAt(h: Long, x: Float, y: Float): FloatArray?
+    @JvmStatic external fun selectedMath(h: Long): FloatArray?
+    @JvmStatic external fun mathTex(h: Long): ByteArray
+    @JvmStatic external fun replaceMath(h: Long, at: Int, utf8: ByteArray): Boolean
     @JvmStatic external fun replaceRange(h: Long, start: Int, len: Int, utf8: ByteArray)
     @JvmStatic external fun holdReveal(h: Long, on: Boolean)
     @JvmStatic external fun customRegister(h: Long, lang: ByteArray)

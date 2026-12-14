@@ -47,6 +47,8 @@ class MdInputConnection(private val view: MarkdownView) : BaseInputConnection(vi
         val s = text.toString()
         // Enter from a soft keyboard: the editor's new line (continues a list, …).
         if (s == "\n" && engine.markedRange == null) {
+            // On a selected collapsed formula: the host edits it.
+            if (view.enterOnMath()) return true
             engine.command(MdCommand.NEWLINE)
         } else {
             engine.insertText(s)

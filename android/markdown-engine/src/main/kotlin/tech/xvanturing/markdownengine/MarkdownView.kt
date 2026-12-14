@@ -308,6 +308,62 @@ open class MarkdownView internal constructor(
      */
     var onLinkUrlClick: ((MdLinkUrlClick) -> Boolean)? = null
 
+    /**
+     * While editing, a formula with more than [longMathLength] characters of TeX stays drawn when the
+     * caret goes to it, instead of opening into its source (which in a table cell wraps over lines and
+     * pushes the table apart). The caret steps over it; ← / → arriving at it selects it, Backspace after
+     * it / Delete before it selects it (the next press deletes it). A tap on it, or Enter while it is
+     * selected, calls [onMathClick]. A find going into it shows its source. Off by default.
+     */
+    var collapseLongMath = false
+        set(v) {
+            if (field == v) return
+            field = v
+            engine.setCollapseLongMath(v, longMathLength)
+            relayout(force = true)
+            afterChange(scroll = false)
+        }
+
+    /** More characters of TeX (without the `$`) than this make a formula long; 40 by default, 0 = every formula. */
+    var longMathLength = 40
+        set(v) {
+            if (field == v) return
+            field = v
+            engine.setCollapseLongMath(collapseLongMath, v)
+            relayout(force = true)
+            afterChange(scroll = false)
+        }
+
+    /**
+     * A collapsed formula was tapped, or Enter pressed while it is selected ([collapseLongMath]).
+     * Return true when handled (a popup to edit the TeX, written back with [replaceMath]); false: a tap
+     * places the caret as usual.
+     */
+    var onMathClick: ((MdMathClick) -> Boolean)? = null
+
+    /** Writes new TeX into the formula [click] came from (one undo step; the caret goes after it). */
+    fun replaceMath(click: MdMathClick, tex: String): Boolean {
+        if (!editable || !engine.replaceMath(click.start, tex)) return false
+        relayout(force = true)
+        afterChange()
+        return true
+    }
+
+    private fun mathClick(m: MdMath): MdMathClick {
+        val px = android.graphics.RectF(
+            m.rect.left * density + paddingLeft, (m.rect.top - scrollTop) * density + paddingTop,
+            m.rect.right * density + paddingLeft, (m.rect.bottom - scrollTop) * density + paddingTop,
+        )
+        return MdMathClick(m.tex, m.start, m.length, m.texStart, m.texLength, m.block, px)
+    }
+
+    /** Enter on a selected collapsed formula: the host edits it. True when it did. */
+    internal fun enterOnMath(): Boolean {
+        val click = onMathClick ?: return false
+        val m = engine.selectedMath() ?: return false
+        return click(mathClick(m))
+    }
+
     /** Replaces UTF-16 range [start, start + length) with [text] as one undo step (the caret goes after it; [onTextChange] is called). */
     fun replace(start: Int, length: Int, text: String) {
         if (!editable) return
@@ -975,6 +1031,16 @@ open class MarkdownView internal constructor(
                 if (urlClick(click)) return
             }
         }
+        // A collapsed long formula: the host edits it (the caret goes after it).
+        val mathClick = onMathClick
+        if (editable && mathClick != null) {
+            engine.mathAt(x, y)?.let { m ->
+                engine.select(m.start + m.length)
+                relayout(force = true)
+                afterChange(scroll = false)
+                if (mathClick(mathClick(engine.mathAt(x, y) ?: m))) return
+            }
+        }
         engine.linkAt(x, y)?.let { link ->
             if (onLinkClick?.invoke(link) != true && !link.wiki) openUrl(link.target)
             return
@@ -1373,6 +1439,7 @@ open class MarkdownView internal constructor(
             else -> null
         }
         if (edit != null) {
+            if (edit == MdCommand.NEWLINE && enterOnMath()) return true
             runCommand(edit)
             return true
         }

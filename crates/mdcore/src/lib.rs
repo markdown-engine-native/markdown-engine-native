@@ -28,6 +28,7 @@ pub mod layout;
 pub mod linkinfo;
 pub mod links;
 pub mod listfmt;
+pub mod longmath;
 pub mod math;
 pub mod maxlines;
 pub mod outline;

@@ -66,6 +66,11 @@ fn random_markdown_never_panics() {
             if round % 500 == 0 {
                 e.set_cjk_spacing(round % 1000 == 0);
             }
+            // Some stretches with links' addresses and long formulas collapsed (every formula).
+            if round % 700 == 0 {
+                e.set_collapse_long_math(round % 1400 == 0, 0);
+                e.set_collapse_link_urls(round % 2100 == 0);
+            }
             // A sixth of the rounds in source mode (switched back and forth), some as HTML notes.
             if round % 6 == 5 {
                 e.set_source_mode(round % 12 == 5);
@@ -93,6 +98,11 @@ fn random_markdown_never_panics() {
                     e.command(cmd::TAB);
                     e.command(cmd::BACKTAB);
                     e.command(cmd::LEFT | cmd::EXTEND);
+                    e.command(cmd::RIGHT);
+                    e.command(cmd::DELETE_FORWARD);
+                    if let Some((m, _)) = e.selected_math() {
+                        e.replace_math(m.range.start, "a\nb");
+                    }
                     e.command(cmd::DOWN);
                     e.fold_at_caret(a % 2 == 0);
                     e.paint(0.0, 1e6);

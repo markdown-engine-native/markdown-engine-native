@@ -471,6 +471,12 @@ pub struct Engine {
     /// While editing, a link's `(address "title")` is drawn as one link icon the caret steps
     /// over (the text and brackets still show). Off by default.
     pub collapse_link_urls: bool,
+    /// While editing, formulas whose TeX is longer than `long_math_len` characters stay drawn
+    /// with the caret at them (no source); the host edits them (longmath.rs). Off by default.
+    pub collapse_long_math: bool,
+    pub long_math_len: u32,
+    /// What `md_math_at` / `md_selected_math` last returned for the host to read (the TeX).
+    pub(crate) math_tex_out: String,
     /// `![[note]]` embeds: the notes' Markdown the host gave.
     pub embeds: crate::embed::EmbedStore,
     block_embeds: Vec<u32>,
@@ -620,6 +626,9 @@ impl Engine {
             link_infos: crate::linkinfo::LinkInfoStore::default(),
             block_link_infos: Vec::new(),
             collapse_link_urls: false,
+            collapse_long_math: false,
+            long_math_len: crate::longmath::DEFAULT_LEN,
+            math_tex_out: String::new(),
             embeds: crate::embed::EmbedStore::default(),
             block_embeds: Vec::new(),
             embed_depth: 0,
@@ -1106,9 +1115,9 @@ impl Engine {
                     // Read-only views hide link definitions and empty HTML.
                     self.editable.hash(&mut h);
                     (self.embeds_on, self.wiki_images).hash(&mut h);
-                    (self.collapsing_urls(), self.link_infos.on).hash(&mut h);
+                    (self.collapsing_urls(), self.link_infos.on, self.collapsing_math()).hash(&mut h);
                     // A link address a find opened in this block.
-                    self.ed.expanded_url.as_ref().filter(|p| b.range.start <= p.start && p.end <= b.range.end).map(|p| (p.start - b.range.start, p.len())).hash(&mut h);
+                    self.ed.expanded.as_ref().filter(|p| b.range.start <= p.start && p.end <= b.range.end).map(|p| (p.start - b.range.start, p.len())).hash(&mut h);
                     // `[x]` / `[^x]` are references only while something defines them.
                     if info.bracket {
                         self.doc.refs_sig.hash(&mut h);
@@ -1569,6 +1578,7 @@ impl Engine {
                 self.source_box(src, &lines, lang, open.end, &st, pad, x, y, w, lx)
             }
             BlockKind::FrontMatter { open, body, close } => self.front_matter(src, b, open, body, close, x, y, w, ctx, lx),
+            BlockKind::Math { tex, .. } if self.math_collapsed(tex, &b.range) => self.collapsed_block_math(src, b, tex, x, y, w, ctx, lx),
             BlockKind::Math { lines, tex } => {
                 let pad = base * 0.3;
                 if rv.at(&b.range) {
@@ -2384,6 +2394,39 @@ impl Engine {
     /// out the document's own text (not an embedded note or HTML), it is clipped to the column and
     /// scrolls sideways (hscroll.rs). Returns the height to add for its scroll bar (0: it fits).
     #[allow(clippy::too_many_arguments)]
+    /// A long block formula the host edits (longmath.rs): one line holding the formula as one
+    /// piece, so the caret rests before or after it (never in its source); wider than the
+    /// column, it scrolls sideways. A formula with an error shows its source in the error colour.
+    #[allow(clippy::too_many_arguments)]
+    fn collapsed_block_math(&mut self, src: &str, b: &Block, tex: &str, x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+        let base = self.theme.base_size;
+        let pad = base * 0.3;
+        let st = ParaStyle { align: Align::Center, dir: Dir::Ltr, ..self.body(ctx) };
+        let mut f = Flat::default();
+        let (max_w, wide) = match self.math(tex, true, base * 1.15, ctx.color) {
+            Ok((key, mb)) => {
+                let (mw, mh, ma) = (mb.width, mb.ascent + mb.descent, mb.ascent);
+                f.push_box(BoxObj::Math(mb), key, b.range.clone(), SpanState::default(), mw, mh, ma);
+                // Room for the caret after it.
+                let need = mw + 2.0;
+                if need > w { (need, Some(need)) } else { (w, None) }
+            }
+            Err(_) => {
+                let span = SpanState { mono: true, color: self.theme.error, ..SpanState::default() };
+                f.atomic(&src[b.range.clone()], b.range.clone(), span);
+                (w, None)
+            }
+        };
+        let mark = lx.items.len();
+        let r = self.place(f, &st, max_w, x, y + pad, lx, true);
+        let h = r.height + 2.0 * pad;
+        let bar = match wide {
+            Some(cw) => self.scroll_box(lx, mark, b.range.start, x, y, w, h, cw),
+            None => 0.0,
+        };
+        (h + bar, Some(y + pad + r.first_baseline))
+    }
+
     fn scroll_box(&mut self, lx: &mut Lx, mark: usize, at: usize, x: f32, y: f32, w: f32, h: f32, content_w: f32) -> f32 {
         if !lx.own || self.embed_depth > 0 || content_w <= w + 0.5 {
             return 0.0;
@@ -2826,7 +2869,9 @@ impl Engine {
                 }
                 InlineKind::Math { inner } => {
                     let color = if span.color != 0 { span.color } else { st.color };
-                    if rv.at(&r) {
+                    // A long formula the host edits: drawn even with the caret at it (longmath.rs).
+                    let collapsed = self.math_collapsed(&src[inner.clone()], &r);
+                    if rv.at(&r) && !collapsed {
                         f.src(src, r, SpanState { mono: true, color: self.theme.accent, ..span });
                     } else {
                         match self.math(&src[inner.clone()], false, st.size * 1.1, color) {
@@ -2834,6 +2879,8 @@ impl Engine {
                                 let (w, h, a) = (mb.width, mb.ascent + mb.descent, mb.ascent);
                                 f.push_box(BoxObj::Math(mb), key, r, span, w, h, a);
                             }
+                            // Collapsed, its source is one piece the caret steps over.
+                            Err(_) if collapsed => f.atomic(&src[r.clone()], r, SpanState { mono: true, color: self.theme.error, ..span }),
                             Err(_) => f.src(src, r, SpanState { mono: true, color: self.theme.error, ..span }),
                         }
                     }
@@ -2861,7 +2908,7 @@ impl Engine {
                     if rv.marks(&r) {
                         f.src(src, r.start..text.start, marker);
                         self.flatten(src, children, st, link, rv, f);
-                        let expanded = self.ed.expanded_url.clone();
+                        let expanded = self.ed.expanded.clone();
                         match collapsible_url(src, &r, text).filter(|p| self.collapsing_urls() && expanded.as_ref() != Some(p)) {
                             // `(address "title")` as one link icon (the caret steps over it).
                             Some(p) => {
