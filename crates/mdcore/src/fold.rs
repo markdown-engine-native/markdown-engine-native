@@ -57,7 +57,10 @@ impl Engine {
         let det = self.details();
         self.details_toggled.retain(|s| det.iter().any(|d| d.start == *s));
         self.details_state = det.iter().map(|d| (d.start, self.details_folded(d))).collect();
-        let det_hidden: Vec<Range<usize>> = det.iter().filter(|d| self.details_folded(d)).filter_map(|d| d.hidden.clone()).collect();
+        let mut det_hidden: Vec<Range<usize>> = det.iter().filter(|d| self.details_folded(d)).filter_map(|d| d.hidden.clone()).collect();
+        // Hidden `> [!hide]` callouts' content too (hide.rs).
+        let hide_hidden = self.hidden_by_hide();
+        det_hidden.extend(hide_hidden);
         if self.folds.is_empty() && det_hidden.is_empty() && !self.stops_filtered {
             self.hidden.clear();
             return;
@@ -87,6 +90,7 @@ impl Engine {
         // Wide tables' offsets and clicked `<details>` are kept by position too.
         self.shift_table_scroll(at, removed, inserted);
         self.shift_details(at, removed, inserted);
+        self.shift_hides(at, removed, inserted);
         if self.folds.is_empty() {
             return;
         }
@@ -120,7 +124,7 @@ impl Engine {
         let secs = self.sections();
         let n = self.folds.len();
         self.folds.retain(|f| !secs.iter().any(|s| s.start == *f && (inside(lo, &s.hidden) || inside(hi, &s.hidden))));
-        let details = self.open_details_holding(lo, hi);
+        let details = self.open_details_holding(lo, hi) | self.open_hides_holding(lo, hi);
         if self.folds.len() != n || details {
             self.fold_revision += 1;
             self.apply_folds();
@@ -135,7 +139,7 @@ impl Engine {
         let secs = self.sections();
         let n = self.folds.len();
         self.folds.retain(|f| !secs.iter().any(|s| s.start == *f && s.hidden.start <= p && p <= s.hidden.end));
-        let details = self.open_details_holding(p, p);
+        let details = self.open_details_holding(p, p) | self.open_hides_holding(p, p);
         if self.folds.len() == n && !details {
             return false;
         }

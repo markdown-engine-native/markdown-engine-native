@@ -35,6 +35,7 @@ enum ApiTest {
         wikiImages()
         linkIcons()
         longMath()
+        hiddenContent()
         revealOnRelease()
         findBar()
         findIndicatorText()
@@ -613,6 +614,37 @@ enum ApiTest {
         if let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
             view.cacheDisplay(in: view.bounds, to: rep)
             try? rep.representation(using: .png, properties: [:])?.write(to: Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("long-math.png"))
+        }
+    }
+
+    /// Hidden content for studying (`hideContent`): eyes in a reader, show all / hide all, pictures.
+    private static func hiddenContent() {
+        let sample = "# 复习\n\n牛顿第二定律：||F = ma||，单位是 ||牛顿||。\n\n| 物理量 | 符号 | 单位 |\n|---|:-:|---|\n| 力 | \\|\\|F\\|\\| | \\|\\|牛顿（N）\\|\\| |\n| 加速度 | \\|\\|a\\|\\| | \\|\\|米每二次方秒\\|\\| |\n\n> [!hide] 答案\n> 物体的加速度跟作用力成正比，跟物体的质量成反比。\n> $$a = \\frac{F}{m}$$\n\n> [!hide]\n> 没写标题的也可以。\n\n下一题。\n"
+        let dir = Bundle.main.bundleURL.deletingLastPathComponent()
+        for dark in [false, true] {
+            let sv = MarkdownStaticView()
+            sv.engine.setTheme(dark: dark, baseSize: 15)
+            sv.drawsBackground = true
+            sv.hideContent = true
+            sv.markdown = sample
+            let h0 = sv.height(forWidth: 520)
+            sv.frame = NSRect(x: 0, y: 0, width: 520, height: h0)
+            func save(_ name: String) {
+                sv.frame.size.height = sv.height(forWidth: 520)
+                guard let rep = sv.bitmapImageRepForCachingDisplay(in: sv.bounds) else { return }
+                sv.cacheDisplay(in: sv.bounds, to: rep)
+                try? rep.representation(using: .png, properties: [:])?.write(to: dir.appendingPathComponent(name))
+            }
+            save(dark ? "hide-dark.png" : "hide-hidden.png")
+            if dark { continue }
+            sv.showAllHidden(true)
+            let h1 = sv.height(forWidth: 520)
+            check(h1 > h0 + 40, "showAllHidden(true): the callouts open (\(h0) → \(h1))")
+            save("hide-shown.png")
+            sv.showAllHidden(false)
+            check(abs(sv.height(forWidth: 520) - h0) < 0.5, "showAllHidden(false): folded again")
+            sv.hideContent = false
+            check(sv.height(forWidth: 520) > h0 + 40, "hideContent off: ordinary callouts")
         }
     }
 

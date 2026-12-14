@@ -369,6 +369,12 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     fun setCollapseLinkUrls(on: Boolean) = MdNative.setCollapseLinkUrls(h(), on)
 
     /** The link icon (a collapsed address) at document point ([x], [y]), or null. */
+    /** Hidden content for studying (`||answer||`, `> [!hide]`), see [MarkdownView.hideContent]. Parses again. */
+    fun setHide(on: Boolean) = MdNative.setHide(h(), on)
+
+    /** Shows (true) or hides (false) all hidden content, forgetting the eyes clicked. */
+    fun setHideAll(shown: Boolean) = MdNative.setHideAll(h(), shown)
+
     /** While editing, formulas with more than [len] characters of TeX stay drawn with the caret at them (see [MarkdownView.collapseLongMath]). */
     fun setCollapseLongMath(on: Boolean, len: Int) = MdNative.setCollapseLongMath(h(), on, len)
 

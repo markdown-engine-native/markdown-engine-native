@@ -398,6 +398,14 @@ typedef struct {
 void md_set_collapse_link_urls(MdEngine *e, bool on);
 bool md_link_url_at(MdEngine *e, float x, float y, MdLinkUrl *out);
 
+// Hidden content for studying (off by default; parses again): `||answer||` shows as a small eye in a
+// pill, a `> [!hide] title` callout as its title line with an eye, its content folded away. A click
+// on the eye (md_mouse_down) shows it, the eye of shown content hides it again. View state only (the
+// text does not change): a note opens with everything hidden. md_set_hide_all shows / hides all
+// and forgets the clicks. Off, `||…||` is text and `[!hide]` an ordinary callout.
+void md_set_hide(MdEngine *e, bool on);
+void md_set_hide_all(MdEngine *e, bool shown);
+
 // Long formulas the host edits (off by default): while editing, a formula with more than `len`
 // characters of TeX stays drawn with the caret at it (no source, so a table does not change shape).
 // The caret steps over it; ←/→ arriving at it selects it (Return then does nothing here: call

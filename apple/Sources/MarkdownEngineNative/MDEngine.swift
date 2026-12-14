@@ -313,6 +313,18 @@ public final class MDEngine {
                        rect: CGRect(x: CGFloat(u.x), y: CGFloat(u.y), width: CGFloat(u.w), height: CGFloat(u.h)))
     }
 
+    // MARK: Hidden content for studying
+
+    /// `||answer||` and `> [!hide] title` callouts hide their content behind a small eye until
+    /// it is clicked (off by default; parses again). Off, `||…||` is text and `[!hide]` an
+    /// ordinary callout.
+    public var hideContent = false {
+        didSet { if hideContent != oldValue { md_set_hide(raw, hideContent) } }
+    }
+
+    /// Shows (true) or hides (false) all hidden content, forgetting the eyes clicked.
+    public func showAllHidden(_ shown: Bool) { md_set_hide_all(raw, shown) }
+
     // MARK: Long formulas the host edits
 
     /// While editing, a formula with more than `longMathLength` characters of TeX stays drawn

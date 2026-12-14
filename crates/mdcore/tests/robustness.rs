@@ -9,7 +9,7 @@ use mdcore::edit::cmd;
 const FRAGMENTS: &[&str] = &[
     "h", "w", "ww", "www.", "http", "https://", "http://", "链", "接", "，", "。", "（", "）", "「", "」", "😀", "é", "ﬁ",
     "$", "$$", "\\", "[", "]", "[[", "]]", "(", ")", "!", "*", "**", "_", "~~", "==", "`", "```", "|", "<", ">", "#",
-    "## ", "- ", "1. ", "> ", "> [!note] ", "- [ ] ", "---", "\n", "\n\n", " ", "  ", "\t", "a", "x", "Ab", "12",
+    "## ", "- ", "1. ", "> ", "> [!note] ", "> [!hide] ", "||", "- [ ] ", "---", "\n", "\n\n", " ", "  ", "\t", "a", "x", "Ab", "12",
     "https://a.b/c", "www.x.cn", "<a@b.c>", "<http://e.f>", "![", "](", ":", "%", "&", ";", "｜", "＄", "：", "@", "^",
     "{", "}", "\\frac{1}{2}", "x^2", "![[a.png|30]]", "[[笔记#标题|别名]]", "| a | b |\n|---|---|\n", "```rust\n",
     "    ", "\r\n", "—", "…", "〔", "〕", "\u{200b}", "\u{fffc}",
@@ -70,6 +70,7 @@ fn random_markdown_never_panics() {
             if round % 700 == 0 {
                 e.set_collapse_long_math(round % 1400 == 0, 0);
                 e.set_collapse_link_urls(round % 2100 == 0);
+                e.set_hide(round % 1400 != 0);
             }
             // A sixth of the rounds in source mode (switched back and forth), some as HTML notes.
             if round % 6 == 5 {
@@ -104,6 +105,10 @@ fn random_markdown_never_panics() {
                         e.replace_math(m.range.start, "a\nb");
                     }
                     e.command(cmd::DOWN);
+                    if b % 3 == 0 {
+                        e.toggle_hide(a.min(b));
+                        e.set_hide_all(a % 2 == 0);
+                    }
                     e.fold_at_caret(a % 2 == 0);
                     e.paint(0.0, 1e6);
                 }

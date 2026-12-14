@@ -145,7 +145,7 @@ fn collect_tags(src: &str, nodes: &[Inline], out: &mut Vec<String>) {
                     out.push(t);
                 }
             }
-            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => collect_tags(src, children, out),
+            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Spoiler { children, .. } | InlineKind::Html { children, .. } => collect_tags(src, children, out),
             _ => {}
         }
     }
@@ -170,7 +170,7 @@ fn footnote_ref_at(nodes: &[Inline], p: usize) -> Option<(R, R)> {
         }
         match &n.kind {
             InlineKind::FootnoteRef { label } => return Some((n.range.clone(), label.clone())),
-            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => {
+            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Spoiler { children, .. } | InlineKind::Html { children, .. } => {
                 if let Some(h) = footnote_ref_at(children, p) {
                     return Some(h);
                 }
@@ -185,7 +185,7 @@ fn footnote_ref_at(nodes: &[Inline], p: usize) -> Option<(R, R)> {
 fn first_ref(src: &str, nodes: &[Inline], label: &str) -> Option<usize> {
     nodes.iter().find_map(|n| match &n.kind {
         InlineKind::FootnoteRef { label: l } if &src[l.clone()] == label => Some(n.range.start),
-        InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => first_ref(src, children, label),
+        InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Spoiler { children, .. } | InlineKind::Html { children, .. } => first_ref(src, children, label),
         _ => None,
     })
 }

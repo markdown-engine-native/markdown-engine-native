@@ -659,6 +659,18 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_linkU
     unsafe { floats_out(env, &[u.start as f32, u.len as f32, u.url_start as f32, u.url_len as f32, u.x, u.y, u.w, u.h]) }
 }
 
+/// Hidden content for studying (see `md_set_hide`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setHide(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean) {
+    unsafe { md_set_hide(e(h), on) }
+}
+
+/// Shows / hides all hidden content (see `md_set_hide_all`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setHideAll(_: *mut JNIEnv, _: jclass, h: jlong, shown: jboolean) {
+    unsafe { md_set_hide_all(e(h), shown) }
+}
+
 /// While editing, long formulas stay drawn with the caret at them (see `md_set_collapse_long_math`).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setCollapseLongMath(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean, len: jint) {

@@ -60,7 +60,7 @@ impl Builder<'_> {
                 InlineKind::Escape => self.src(r.start + 1..r.end),
                 InlineKind::SoftBreak | InlineKind::HardBreak => self.atomic("\n", r),
                 InlineKind::Code { inner } | InlineKind::Math { inner } => self.src(inner.clone()),
-                InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } => self.inlines(children),
+                InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Spoiler { children, .. } => self.inlines(children),
                 InlineKind::Wiki { display } => {
                     // What the host said to show (no alias written), else the text as written.
                     let shown = if self.src[r.clone()].contains('|') {

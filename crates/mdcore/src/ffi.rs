@@ -1605,6 +1605,29 @@ pub unsafe extern "C" fn md_link_url_at(e: *mut Engine, x: f32, y: f32, out: *mu
 }
 
 // ---------------------------------------------------------------------------
+// Hidden content for studying (see hide.rs)
+// ---------------------------------------------------------------------------
+
+/// `||hidden||` and `> [!hide]` callouts hide their content behind a small eye until clicked
+/// (off by default; parses again).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_hide(e: *mut Engine, on: bool) {
+    guard(move || unsafe { &mut *e }.set_hide(on))
+}
+
+/// Shows (true) or hides (false) all hidden content; forgets the eyes clicked.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_hide_all(e: *mut Engine, shown: bool) {
+    guard(move || unsafe { &mut *e }.set_hide_all(shown))
+}
+
+// ---------------------------------------------------------------------------
 // Long formulas the host edits (see longmath.rs)
 // ---------------------------------------------------------------------------
 

@@ -138,7 +138,7 @@ fn prose_nodes(nodes: &[Inline], out: &mut Vec<Range<usize>>) {
     for n in nodes {
         match &n.kind {
             InlineKind::Text => out.push(n.range.clone()),
-            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => prose_nodes(children, out),
+            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Spoiler { children, .. } | InlineKind::Html { children, .. } => prose_nodes(children, out),
             _ => {}
         }
     }
@@ -513,6 +513,10 @@ impl Engine {
         self.ed.expanded = None;
         self.open_folds_at(a);
         self.open_folds_at(f);
+        self.show_spoiler_at(a);
+        if f != a {
+            self.show_spoiler_at(f);
+        }
         let inside = |e: &Self, p: usize| {
             let part = e.collapsed_url_at(p).map(|(r, _)| r).or_else(|| e.collapsed_math_at(p).map(|m| m.range));
             part.filter(|r| r.start < p && p < r.end)
@@ -882,10 +886,20 @@ impl Engine {
             return;
         }
         let q = self.snap(q, -1);
-        if q >= f || (self.table_at(f).is_some() && self.text[q..f].contains('|')) {
+        let table = self.table_at(f).is_some();
+        // In a table cell `\|` goes as one (`||hidden||` is written `\|\|…\|\|` there).
+        let b = self.text.as_bytes();
+        let q = if table && q + 1 == f && b[q] == b'|' && q > 0 && b[q - 1] == b'\\' { q - 1 } else { q };
+        if q >= f || (table && self.bare_pipe(q..f)) {
             return;
         }
         self.replace(q..f, "", q, false);
+    }
+
+    /// Whether `r` holds a `|` not escaped inside it (a table's cell separator).
+    fn bare_pipe(&self, r: Range<usize>) -> bool {
+        let b = self.text.as_bytes();
+        (r.start..r.end).any(|k| b[k] == b'|' && !(k > r.start && b[k - 1] == b'\\'))
     }
 
     /// Selects a link's address drawn as an icon (Backspace / Delete next to it: the next press
@@ -920,7 +934,10 @@ impl Engine {
             return;
         }
         let q = self.snap(q, 1);
-        if q <= f || (self.table_at(f).is_some() && self.text[f..q].contains('|')) {
+        let table = self.table_at(f).is_some();
+        let b = self.text.as_bytes();
+        let q = if table && q == f + 1 && b[f] == b'\\' && b.get(q) == Some(&b'|') { q + 1 } else { q };
+        if q <= f || (table && self.bare_pipe(f..q)) {
             return;
         }
         self.replace(f..q, "", f, false);
@@ -1906,6 +1923,13 @@ impl Engine {
         if let Some(start) = self.details_at(x, y) {
             if !shift {
                 self.toggle_details(start);
+            }
+            return;
+        }
+        // The eye of hidden content (hide.rs): shows or hides it.
+        if let Some(start) = self.hide_at(x, y) {
+            if !shift {
+                self.toggle_hide(start);
             }
             return;
         }

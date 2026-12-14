@@ -17,6 +17,7 @@ pub mod ffi;
 pub mod findtext;
 pub mod fold;
 pub mod fonts;
+pub mod hide;
 pub mod highlight;
 pub mod html;
 pub mod hscroll;

@@ -98,6 +98,8 @@ pub enum TargetKind {
     Button(u32),
     /// The ▸ / ▾ of a `<details>` (details.rs); `src` is the block's start.
     Details,
+    /// A hidden content's eye (hide.rs); `src` is the content's start.
+    Hide,
     /// A table cell's whole area (its row's height, or its rows' when merged, × its columns'
     /// width); `src` is its content. A press there puts the caret in that cell.
     Cell,
@@ -179,6 +181,9 @@ pub(crate) enum BoxObj {
     HostIcon { id: u32, color: u32 },
     /// A checkbox `[ ]` / `[x]` outside a task list (a square of the box's height, centred).
     Checkbox { checked: bool, accent: u32, muted: u32 },
+    /// The eye of hidden content (hide.rs), centred in the box: `slash` when the content shows
+    /// (click to hide it). `bg` (not 0) fills the box as a pill (hidden content).
+    Eye { slash: bool, color: u32, bg: u32 },
 }
 
 pub(crate) struct Placed {
@@ -317,8 +322,9 @@ struct Flat {
     runs: Vec<MapRun>,
     /// Width available to the paragraph, for shrinking images (0 = no limit).
     max_w: f32,
-    /// Checkboxes among the boxes: (index in `objs`, source range), made click targets when placed.
-    checks: Vec<(usize, R)>,
+    /// Boxes that are click targets once placed: (index in `objs`, source range, kind) —
+    /// checkboxes, eyes of hidden content.
+    clicks: Vec<(usize, R, TargetKind)>,
 }
 
 impl Flat {
@@ -474,6 +480,11 @@ pub struct Engine {
     /// While editing, formulas whose TeX is longer than `long_math_len` characters stay drawn
     /// with the caret at them (no source); the host edits them (longmath.rs). Off by default.
     pub collapse_long_math: bool,
+    /// Hidden content for studying (hide.rs): on, which content the user showed / hid, and
+    /// whether everything is shown.
+    pub hide_on: bool,
+    pub(crate) hide_toggled: Vec<usize>,
+    pub(crate) hide_show_all: bool,
     pub long_math_len: u32,
     /// What `md_math_at` / `md_selected_math` last returned for the host to read (the TeX).
     pub(crate) math_tex_out: String,
@@ -627,6 +638,9 @@ impl Engine {
             block_link_infos: Vec::new(),
             collapse_link_urls: false,
             collapse_long_math: false,
+            hide_on: false,
+            hide_toggled: Vec::new(),
+            hide_show_all: false,
             long_math_len: crate::longmath::DEFAULT_LEN,
             math_tex_out: String::new(),
             embeds: crate::embed::EmbedStore::default(),
@@ -833,8 +847,8 @@ impl Engine {
 
     /// Runs `f` (a parse) with this engine's reading of Markdown.
     pub(crate) fn parsing<T>(&self, f: impl FnOnce() -> T) -> T {
-        let (w, j) = (self.wiki_images, self.joplin);
-        crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, f))
+        let (w, j, s) = (self.wiki_images, self.joplin, self.hide_on);
+        crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, || crate::parse::with_spoilers(s, f)))
     }
 
     /// Reads Joplin's Markdown (markdown-it with Joplin's defaults) instead of Obsidian's: no
@@ -921,12 +935,14 @@ impl Engine {
         self.revision += 1;
         let t0 = Instant::now();
         // A parser bug must not take the host down: show the text plainly instead.
-        let (w, j) = (self.wiki_images, self.joplin);
+        let (w, j, s) = (self.wiki_images, self.joplin, self.hide_on);
         let text = &self.text;
         self.doc = if self.source_mode || self.html_note {
             crate::parse::plain_document(text)
         } else {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, || parse_document(text)))))
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, || crate::parse::with_spoilers(s, || parse_document(text))))
+            }))
                 .unwrap_or_else(|_| crate::parse::plain_document(text))
         };
         self.update_source_spans();
@@ -944,8 +960,10 @@ impl Engine {
             return self.reparse();
         }
         let t0 = Instant::now();
-        let (w, j) = (self.wiki_images, self.joplin);
-        let Some(k) = crate::parse::with_joplin(j, || crate::parse::with_wiki_images(w, || crate::parse::reparse_edit(&mut self.doc, &self.text, at, removed, inserted))) else {
+        let (w, j, s) = (self.wiki_images, self.joplin, self.hide_on);
+        let Some(k) = crate::parse::with_joplin(j, || {
+            crate::parse::with_wiki_images(w, || crate::parse::with_spoilers(s, || crate::parse::reparse_edit(&mut self.doc, &self.text, at, removed, inserted)))
+        }) else {
             self.reparse();
             return;
         };
@@ -1116,6 +1134,8 @@ impl Engine {
                     self.editable.hash(&mut h);
                     (self.embeds_on, self.wiki_images).hash(&mut h);
                     (self.collapsing_urls(), self.link_infos.on, self.collapsing_math()).hash(&mut h);
+                    // Hidden content shown or not (hide.rs).
+                    self.hide_sig(&b.range).hash(&mut h);
                     // A link address a find opened in this block.
                     self.ed.expanded.as_ref().filter(|p| b.range.start <= p.start && p.end <= b.range.end).map(|p| (p.start - b.range.start, p.len())).hash(&mut h);
                     // `[x]` / `[^x]` are references only while something defines them.
@@ -1657,7 +1677,7 @@ impl Engine {
                 (h, fb)
             }
             BlockKind::Callout { kind, header, title, line, children } => {
-                self.callout(src, kind, header, title, line, children, x, y, w, ctx, lx)
+                self.callout(src, b.range.start, kind, header, title, line, children, x, y, w, ctx, lx)
             }
             BlockKind::List { ordered, start, items } => self.list(src, *ordered, *start, items, x, y, w, ctx, lx),
             BlockKind::Table { aligns, rows } => self.table(src, aligns, rows, b.range.start, x, y, w, ctx, lx),
@@ -1908,6 +1928,7 @@ impl Engine {
     fn callout(
         &mut self,
         src: &str,
+        start: usize,
         kind: &str,
         header: &R,
         title: &Inlines,
@@ -1932,10 +1953,27 @@ impl Engine {
         let tw = w - 2.0 * pad_x - 4.0;
         let rv = lx.rv;
         let mut f = Flat::new(tw);
+        // `> [!hide]` (hide.rs): an eye before the title shows / hides the content.
+        let hide = self.hide_on && !self.joplin && crate::hide::is_hide(kind) && children.iter().any(|c| !matches!(c.kind, BlockKind::Blank { .. }));
+        let folded = hide && !self.hide_shown(start);
+        if hide {
+            let side = (base * 0.95).round();
+            let w = side + (base * 0.5).round();
+            let key = {
+                let mut hs = FastHasher::default();
+                ("eye", folded, side.to_bits(), w.to_bits(), color).hash(&mut hs);
+                hs.finish()
+            };
+            f.clicks.push((f.objs.len(), start..start, TargetKind::Hide));
+            f.push_box(BoxObj::Eye { slash: !folded, color, bg: 0 }, key, header.start..header.start, SpanState::default(), w, side, icon_baseline(side, base));
+        }
         if rv.marks(line) {
             let title_start = title.lines.first().map_or(header.end, |l| l.start);
             f.src(src, header.start..title_start, self.marker_span());
             self.flatten(src, &title.nodes, &st, SpanState::default(), rv, &mut f);
+        } else if title.nodes.is_empty() && hide {
+            // Just the eye.
+            f.atomic("\u{2026}", header.clone(), SpanState::default());
         } else if title.nodes.is_empty() {
             let mut cs = kind.chars();
             let name: String = cs.next().map(|c| c.to_uppercase().chain(cs).collect()).unwrap_or_default();
@@ -1947,7 +1985,7 @@ impl Engine {
         let mark = lx.items.len();
         let r = self.place(f, &st, tw, tx, y + pad_y, lx, true);
         let mut h = pad_y + r.height;
-        if !children.is_empty() {
+        if !children.is_empty() && !folded {
             h += base * 0.35;
             let (ch, _) = self.layout_blocks(src, children, tx, y + h, tw, ctx, lx);
             h += ch;
@@ -2814,6 +2852,33 @@ impl Engine {
                     }
                 }
                 // An Obsidian tag: a pill in the accent colour (its `#` stays).
+                // `||hidden||` (hide.rs): an eye in a pill until shown; shown, an eye struck through
+                // (to hide it again) before the text, lightly tinted. Its source while the caret is at it.
+                InlineKind::Spoiler { marker: m, children } => {
+                    let m = *m;
+                    if rv.marks(&r) {
+                        f.src(src, r.start..r.start + m, marker);
+                        self.flatten(src, children, st, span, rv, f);
+                        f.src(src, r.end - m..r.end, marker);
+                    } else {
+                        let shown = self.hide_shown(r.start);
+                        let side = (st.size * 0.9).round();
+                        let color = self.theme.muted;
+                        let (w, h, bg) = if shown { (side + (st.size * 0.25).round(), side, 0) } else { ((side * 2.2).round(), (side * 1.1).round(), with_alpha(color, if self.theme.dark { 0x40 } else { 0x26 })) };
+                        let key = {
+                            let mut hs = FastHasher::default();
+                            ("eye", shown, w.to_bits(), h.to_bits(), color, bg).hash(&mut hs);
+                            hs.finish()
+                        };
+                        f.clicks.push((f.objs.len(), r.start..r.start, TargetKind::Hide));
+                        let at = if shown { r.start..r.start + m } else { r.clone() };
+                        f.push_box(BoxObj::Eye { slash: shown, color, bg }, key, at, span, w, h, icon_baseline(h, st.size));
+                        if shown {
+                            let tint = SpanState { bg: with_alpha(self.theme.accent, if self.theme.dark { 0x30 } else { 0x1A }), ..span };
+                            self.flatten(src, children, st, tint, rv, f);
+                        }
+                    }
+                }
                 // A checkbox of its own (a table cell, a paragraph): the task box, inline. Its
                 // source while the caret is at it.
                 InlineKind::Checkbox { checked } => {
@@ -2828,7 +2893,7 @@ impl Engine {
                             ("checkbox", *checked, side.to_bits(), pad.to_bits(), accent, muted).hash(&mut h);
                             h.finish()
                         };
-                        f.checks.push((f.objs.len(), r.clone()));
+                        f.clicks.push((f.objs.len(), r.clone(), TargetKind::Checkbox));
                         f.push_box(BoxObj::Checkbox { checked: *checked, accent, muted }, key, r, span, side + 2.0 * pad, side, side * 0.85);
                     }
                 }
@@ -3212,15 +3277,15 @@ impl Engine {
         let mut e = self.para_cache.remove(&key).expect("paragraph just ensured");
         break_entry(&mut e, max_w, st.align);
         let r = emit_layout(&e.layout, &e.objs, x, y, &mut self.fonts, &mut lx.items);
-        // Checkboxes in the text are clicked like a task's box.
-        if !f.checks.is_empty() {
+        // Checkboxes in the text are clicked like a task's box; eyes show / hide their content.
+        if !f.clicks.is_empty() {
             for line in e.layout.lines() {
                 for item in line.items() {
                     let PositionedLayoutItem::InlineBox(ib) = item else { continue };
-                    if let Some((_, r)) = f.checks.iter().find(|c| c.0 as u64 == ib.id) {
+                    if let Some((_, r, kind)) = f.clicks.iter().find(|c| c.0 as u64 == ib.id) {
                         let s = ib.height;
-                        let bx = x + ib.x + (ib.width - s) / 2.0;
-                        lx.targets.push(Target { src: lx.rel(r), x: bx - 3.0, y: y + ib.y - 3.0, w: s + 6.0, h: s + 6.0, kind: TargetKind::Checkbox });
+                        let (bx, bw) = if *kind == TargetKind::Checkbox { (x + ib.x + (ib.width - s) / 2.0, s) } else { (x + ib.x, ib.width) };
+                        lx.targets.push(Target { src: lx.rel(r), x: bx - 3.0, y: y + ib.y - 3.0, w: bw + 6.0, h: s + 6.0, kind: kind.clone() });
                     }
                 }
             }
@@ -3737,6 +3802,13 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
                     Some(BoxObj::HostIcon { id, color }) => {
                         fg.push(Item::Icon { id: *id, x: ox + ib.x, y: oy + ib.y, w: ib.height, h: ib.height, color: *color });
                     }
+                    Some(BoxObj::Eye { slash, color, bg }) => {
+                        if *bg != 0 {
+                            fg.push(Item::Rect { x: ox + ib.x, y: oy + ib.y, w: ib.width, h: ib.height, color: *bg, radius: ib.height / 2.0 });
+                        }
+                        let s = ib.height * if *bg != 0 { 0.8 } else { 1.0 };
+                        fg.extend(eye_icon(ox + ib.x + (ib.width - s) / 2.0, oy + ib.y + (ib.height - s) / 2.0, s, *slash, *color));
+                    }
                     Some(BoxObj::Checkbox { checked, accent, muted }) => {
                         let s = ib.height;
                         fg.extend(checkbox_items(ox + ib.x + (ib.width - s) / 2.0, oy + ib.y, s, *checked, *accent, *muted));
@@ -3756,6 +3828,30 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
 pub(crate) fn collapsible_url(src: &str, r: &R, text: &R) -> Option<R> {
     let b = src.as_bytes();
     (b.get(text.end) == Some(&b']') && b.get(text.end + 1) == Some(&b'(') && r.end >= text.end + 3 && b[r.end - 1] == b')').then(|| text.end + 1..r.end)
+}
+
+/// An eye in the square of side `s` at (x, y), stroked in `color`; struck through when `slash`.
+fn eye_icon(x: f32, y: f32, s: f32, slash: bool, color: u32) -> Vec<Item> {
+    let width = (s * 0.085).max(1.2);
+    let r = s * 0.14;
+    let mut out = vec![
+        Item::Path {
+            ops: vec![
+                PathOp::Move(x + s * 0.06, y + s * 0.5),
+                PathOp::Quad(x + s * 0.5, y + s * 0.06, x + s * 0.94, y + s * 0.5),
+                PathOp::Quad(x + s * 0.5, y + s * 0.94, x + s * 0.06, y + s * 0.5),
+                PathOp::Close,
+            ],
+            color,
+            fill: false,
+            width,
+        },
+        Item::Rect { x: x + s * 0.5 - r, y: y + s * 0.5 - r, w: 2.0 * r, h: 2.0 * r, color, radius: r },
+    ];
+    if slash {
+        out.push(Item::Line { x0: x + s * 0.16, y0: y + s * 0.16, x1: x + s * 0.84, y1: y + s * 0.84, color, width });
+    }
+    out
 }
 
 /// A task's checkbox in the square of side `s` at (x, y): filled in `accent` with a tick when
@@ -3966,7 +4062,7 @@ fn reveal_sig(src: &str, b: &Block, rv: Reveal, collapsed: bool, embeds_on: bool
                 *any = true;
             }
             match &n.kind {
-                InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => {
+                InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Spoiler { children, .. } | InlineKind::Html { children, .. } => {
                     inl(children, rv, base, h, any)
                 }
                 _ => {}

@@ -29,6 +29,7 @@
 //! `fold=all` folds every heading before the keys, `fold=2` the second heading of the outline.
 //! `cjk=on` adds the gap between CJK and Latin text (`Engine::set_cjk_spacing`).
 //! `link_urls=collapse` draws links' addresses as icons (`Engine::set_collapse_link_urls`).
+//! `hide=on` hides `||…||` and `> [!hide]` content behind an eye (`Engine::set_hide`).
 //! `long_math=10` collapses formulas longer than 10 characters (`Engine::set_collapse_long_math`).
 //!
 //! Besides comparing the result, every step checks invariants (see `check`): the caret has a
@@ -301,6 +302,7 @@ fn configured(opts: &[(String, String)]) -> Engine {
             "reveal" => e.reveal_markers = on,
             "cjk" => e.set_cjk_spacing(on),
             "link_urls" => e.set_collapse_link_urls(v == "collapse"),
+            "hide" => e.set_hide(on),
             "long_math" => e.set_collapse_long_math(true, v.parse().unwrap_or(crate::longmath::DEFAULT_LEN)),
             "custom" => e.customs.register(v.split(':').next().unwrap_or("")),
             _ => {}

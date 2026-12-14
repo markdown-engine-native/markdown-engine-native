@@ -254,6 +254,7 @@ class CaseRunner(private val activity: MainActivity) {
         // `link_urls=collapse`: links' addresses drawn as icons (as mdcore::testkit has it).
         view.collapseLinkUrls = c.options["link_urls"] == "collapse"
         // `long_math=10`: formulas longer than 10 characters collapsed (as mdcore::testkit has it).
+        view.hideContent = c.options["hide"] == "on"
         c.options["long_math"]?.toIntOrNull()?.let {
             view.longMathLength = it
             view.collapseLongMath = true

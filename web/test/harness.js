@@ -54,6 +54,7 @@ const T = {
     e.setCjkSpacing(c.options.cjk === 'on')
     e.setCollapseLinkUrls(c.options.link_urls === 'collapse')
     if (c.options.long_math) e.setCollapseLongMath(true, Number(c.options.long_math))
+    e.setHide(c.options.hide === 'on')
     view.resolveEmbed = () => null
     const img = c.options.images
     if (img) {

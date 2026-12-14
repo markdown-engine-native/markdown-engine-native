@@ -337,6 +337,13 @@ export declare class MdEngine {
    * ←/→ arriving at it selects it (Return then does nothing: edit it with `selectedMath` / `replaceMath`).
    */
   setCollapseLongMath(on: boolean, len?: number): void
+  /**
+   * Hidden content for studying (off by default; parses again): `||answer||` shows as a small eye, a
+   * `> [!hide] title` callout as its title line with an eye; clicking the eye shows it. View state only.
+   */
+  setHide(on: boolean): void
+  /** Shows (true) or hides (false) all hidden content, forgetting the eyes clicked. */
+  setHideAll(shown: boolean): void
   /** The collapsed long formula drawn at document point (x, y). */
   mathAt(x: number, y: number): MdCollapsedMath | null
   /** The collapsed long formula the selection covers exactly. */

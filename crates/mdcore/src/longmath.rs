@@ -40,7 +40,7 @@ fn inline_at(src: &str, nodes: &[Inline], p: usize, long: &impl Fn(&str) -> bool
             InlineKind::Math { inner } if long(&src[inner.clone()]) => {
                 return Some(MathHit { range: n.range.clone(), tex_range: inner.clone(), tex: src[inner.clone()].to_string(), block: false });
             }
-            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => {
+            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Spoiler { children, .. } | InlineKind::Html { children, .. } => {
                 if let Some(h) = inline_at(src, children, p, long) {
                     return Some(h);
                 }

@@ -309,6 +309,28 @@ open class MarkdownView internal constructor(
     var onLinkUrlClick: ((MdLinkUrlClick) -> Boolean)? = null
 
     /**
+     * Hidden content for studying: `||answer||` shows as a small eye, a `> [!hide] title` callout as
+     * its title line with an eye (its content folded away); a tap on the eye shows it, the eye of
+     * shown content hides it again. Only the view changes, not the text: a note opens with everything
+     * hidden. Off by default; off, `||…||` is text and `[!hide]` an ordinary callout.
+     */
+    var hideContent = false
+        set(v) {
+            if (field == v) return
+            field = v
+            engine.setHide(v)
+            relayout(force = true)
+            afterChange(scroll = false)
+        }
+
+    /** Shows (true) or hides (false) all hidden content ([hideContent]), forgetting the eyes tapped. */
+    fun showAllHidden(shown: Boolean) {
+        engine.setHideAll(shown)
+        relayout(force = true)
+        afterChange(scroll = false)
+    }
+
+    /**
      * While editing, a formula with more than [longMathLength] characters of TeX stays drawn when the
      * caret goes to it, instead of opening into its source (which in a table cell wraps over lines and
      * pushes the table apart). The caret steps over it; ← / → arriving at it selects it, Backspace after

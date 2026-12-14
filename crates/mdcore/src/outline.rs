@@ -20,7 +20,7 @@ pub fn plain_text(src: &str, nodes: &[Inline], out: &mut String) {
             InlineKind::Escape => out.push_str(&src[n.range.start + 1..n.range.end]),
             InlineKind::SoftBreak | InlineKind::HardBreak => out.push(' '),
             InlineKind::Code { inner } | InlineKind::Math { inner } => out.push_str(&src[inner.clone()]),
-            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } => plain_text(src, children, out),
+            InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Spoiler { children, .. } => plain_text(src, children, out),
             InlineKind::Wiki { display } => out.push_str(&src[display.clone()]),
             InlineKind::Image { alt, .. } => out.push_str(&src[alt.clone()]),
             InlineKind::AutoLink { url } => out.push_str(&src[url.clone()]),

@@ -66,6 +66,10 @@ pub enum InlineKind {
     /// A checkbox `[ ]` / `[x]` outside a task list's marker: in a table cell, a paragraph, a
     /// heading … (`scan_checkbox`). Clicking it toggles it like a task's box.
     Checkbox { checked: bool },
+    /// `||hidden||` (Discord's spoiler): shown as a small eye until clicked (hide.rs). In a table
+    /// cell, where `|` separates cells, `\|\|hidden\|\|` (what typing `||` in a cell writes).
+    /// `marker`: the length of each delimiter (2, or 4 escaped).
+    Spoiler { marker: usize, children: Vec<Inline> },
 }
 
 /// The text an HTML character reference stands for (`&amp;` → `&`), or None when `s` is not one
@@ -419,6 +423,28 @@ pub fn with_wiki_images<T>(on: bool, f: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore(WIKI_IMAGES.with(|w| w.replace(on)));
     f()
+}
+
+thread_local! {
+    /// `||…||` is hidden text (see `with_spoilers`).
+    static SPOILERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` (parsing) with `||…||` read as hidden text (hide.rs), or as plain text (the default).
+pub fn with_spoilers<T>(on: bool, f: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SPOILERS.with(|w| w.set(self.0));
+        }
+    }
+    let _restore = Restore(SPOILERS.with(|w| w.replace(on)));
+    f()
+}
+
+thread_local! {
+    /// Parsing a table cell's text (`\|\|…\|\|` is hidden text there).
+    static IN_CELL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 thread_local! {
@@ -923,7 +949,7 @@ fn note_order(text: &str, blocks: &[Block]) -> Vec<String> {
                         out.push(l.to_string());
                     }
                 }
-                InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Html { children, .. } => walk(text, children, out),
+                InlineKind::Delim { children, .. } | InlineKind::Link { children, .. } | InlineKind::Spoiler { children, .. } | InlineKind::Html { children, .. } => walk(text, children, out),
                 _ => {}
             }
         }
@@ -1646,7 +1672,10 @@ fn row_of(line: Line) -> Row {
                 "^" => Merge::Up,
                 _ => Merge::No,
             };
-            Cell { content, inlines: inlines_of(&[view]), merge }
+            IN_CELL.with(|c| c.set(true));
+            let inlines = inlines_of(&[view]);
+            IN_CELL.with(|c| c.set(false));
+            Cell { content, inlines, merge }
         })
         .collect();
     Row { line: line.range(), cells }
@@ -1806,7 +1835,7 @@ fn remap(n: &mut Inline, f: &impl Fn(usize) -> usize) {
     n.range = f(n.range.start)..f(n.range.end);
     match &mut n.kind {
         InlineKind::Code { inner } | InlineKind::Math { inner } => *inner = f(inner.start)..f(inner.end),
-        InlineKind::Delim { children, .. } => children.iter_mut().for_each(|c| remap(c, f)),
+        InlineKind::Delim { children, .. } | InlineKind::Spoiler { children, .. } => children.iter_mut().for_each(|c| remap(c, f)),
         InlineKind::Link { text, children } => {
             *text = f(text.start)..f(text.end);
             children.iter_mut().for_each(|c| remap(c, f));
@@ -1985,6 +2014,30 @@ fn scan_ref_link(s: &str, i: usize) -> Option<(usize, usize)> {
     };
     let key = normalize_label(label);
     (!key.is_empty() && REFS.with(|r| r.borrow().links.contains(&key))).then_some((text_end, end))
+}
+
+/// `||…||` (`delim`, or `\|\|` in a table cell) at `i`: where the closing one starts. The text
+/// in between is not empty and neither starts nor ends with a blank (so `a || b || c` stays
+/// text), and has no blank line.
+fn scan_spoiler(s: &str, i: usize, delim: &str) -> Option<usize> {
+    let from = i + delim.len();
+    let first = s[from..].chars().next()?;
+    if first.is_whitespace() || first == '|' || first == '\\' {
+        return None;
+    }
+    let mut at = from;
+    while let Some(k) = s[at..].find(delim) {
+        let close = at + k;
+        let inner = &s[from..close];
+        if inner.contains("\n\n") {
+            return None;
+        }
+        if !inner.is_empty() && !inner.ends_with(char::is_whitespace) && !inner.ends_with('\\') {
+            return Some(close);
+        }
+        at = close + 1;
+    }
+    None
 }
 
 /// A checkbox `[ ]`, `[x]` or `[X]` at `i` standing on its own (not a link): after the start of
@@ -2243,6 +2296,13 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
     while i < b.len() {
         let c = b[i];
         let found: Option<(Inline, usize)> = match c {
+            // `\|\|hidden\|\|` in a table cell.
+            b'\\' if s[i..].starts_with("\\|\\|") && !joplin() && SPOILERS.with(|w| w.get()) && IN_CELL.with(|w| w.get()) && scan_spoiler(s, i, "\\|\\|").is_some() => {
+                scan_spoiler(s, i, "\\|\\|").map(|close| {
+                    let children = parse_inlines(&s[i + 4..close], base + i + 4);
+                    (Inline { range: base + i..base + close + 4, kind: InlineKind::Spoiler { marker: 4, children } }, close + 4)
+                })
+            }
             b'\\' => match s[i + 1..].chars().next() {
                 Some('\n') => Some((Inline { range: base + i..base + i + 2, kind: InlineKind::HardBreak }, i + 2)),
                 Some(nx) if nx.is_ascii_punctuation() => {
@@ -2365,6 +2425,10 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                 let url = if NO_AUTOLINK.with(|n| n.get()) { None } else { scan_bare_url(s, i) };
                 url.map(|end| (Inline { range: base + i..base + end, kind: InlineKind::AutoLink { url: base + i..base + end } }, end))
             }
+            b'|' if s[i..].starts_with("||") && !joplin() && SPOILERS.with(|w| w.get()) => scan_spoiler(s, i, "||").map(|close| {
+                let children = parse_inlines(&s[i + 2..close], base + i + 2);
+                (Inline { range: base + i..base + close + 2, kind: InlineKind::Spoiler { marker: 2, children } }, close + 2)
+            }),
             b'%' if s[i..].starts_with("%%") && !joplin() => s[i + 2..].find("%%").map(|close| {
                 let end = i + 2 + close + 2;
                 (Inline { range: base + i..base + end, kind: InlineKind::Comment }, end)
@@ -2431,6 +2495,7 @@ mod tests {
                 InlineKind::Tag => "tag",
                 InlineKind::Entity => "entity",
                 InlineKind::Checkbox { .. } => "checkbox",
+                InlineKind::Spoiler { .. } => "spoiler",
             })
             .collect()
     }

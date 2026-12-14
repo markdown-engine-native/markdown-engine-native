@@ -186,6 +186,24 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     }
     /// A quarter-em gap between Chinese / Japanese characters and Latin letters or digits right
     /// next to them (display only; the text stays as written). Off by default.
+    /// Hidden content for studying: `||answer||` shows as a small eye, a `> [!hide] title`
+    /// callout as its title line with an eye (its content folded away); clicking the eye shows
+    /// it, the eye of shown content hides it again. Only the view changes, not the text: a note
+    /// opens with everything hidden. Off by default; off, `||…||` is text and `[!hide]` an
+    /// ordinary callout.
+    public var hideContent: Bool {
+        get { engine.hideContent }
+        set {
+            guard newValue != engine.hideContent else { return }
+            engine.hideContent = newValue
+            refresh()
+        }
+    }
+    /// Shows (true) or hides (false) all hidden content (`hideContent`), forgetting the eyes clicked.
+    public func showAllHidden(_ shown: Bool) {
+        engine.showAllHidden(shown)
+        refresh()
+    }
     public var cjkLatinSpacing: Bool {
         get { engine.cjkLatinSpacing }
         set {

@@ -230,6 +230,10 @@ export class MdEngine {
   setCjkSpacing(on) { this.x.md_set_cjk_spacing(this.e, on) }
   /** While editing, a link's (address "title") is drawn as one link icon the caret steps over (off by default). */
   setCollapseLinkUrls(on) { this.x.md_set_collapse_link_urls(this.e, on) }
+  /** `||answer||` and `> [!hide]` callouts hide their content behind a small eye until clicked (off by default; parses again). */
+  setHide(on) { this.x.md_set_hide(this.e, on) }
+  /** Shows (true) or hides (false) all hidden content, forgetting the eyes clicked. */
+  setHideAll(shown) { this.x.md_set_hide_all(this.e, shown) }
   /** While editing, formulas with more than `len` characters of TeX stay drawn with the caret at them (off by default). */
   setCollapseLongMath(on, len = 40) { this.x.md_set_collapse_long_math(this.e, on, Math.max(0, len)) }
   /** MdMath at out (wasm32: 4 u32, bool, 4 f32, pointer, size_t). */

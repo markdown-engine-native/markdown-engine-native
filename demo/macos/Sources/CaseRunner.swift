@@ -213,6 +213,7 @@ enum CaseRunner {
         // `link_urls=collapse`: links' addresses drawn as icons (as mdcore::testkit has it).
         engine.collapseLinkURLs = c.options["link_urls"] == "collapse"
         // `long_math=10`: formulas longer than 10 characters collapsed (as mdcore::testkit has it).
+        engine.hideContent = c.options["hide"] == "on"
         if let n = c.options["long_math"].flatMap(Int.init) {
             engine.longMathLength = n
             engine.collapseLongMath = true
