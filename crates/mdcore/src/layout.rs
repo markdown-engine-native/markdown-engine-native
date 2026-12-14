@@ -525,7 +525,8 @@ pub struct Engine {
     /// Reveal markers (Typora / Obsidian style). Off = markers never shown; formulas still open.
     pub reveal_markers: bool,
     pub(crate) ed: EditState,
-    /// Increases with every change of the text.
+    /// Increases with every change of the text (not when only the reading of it changes: source
+    /// mode, Joplin, hidden content … parse again without changing it).
     pub revision: u64,
     /// Brackets and quotes close themselves; a selection gets wrapped.
     pub auto_pair: bool,
@@ -916,9 +917,11 @@ impl Engine {
         let new = self.text.as_bytes();
         self.table_scroll.retain(|&(p, _)| p <= old.len() && p <= new.len() && old.as_bytes()[..p] == new[..p]);
         self.details_toggled.retain(|&p| p <= old.len() && p <= new.len() && old.as_bytes()[..p] == new[..p]);
+        self.hide_toggled.retain(|&p| p <= old.len() && p <= new.len() && old.as_bytes()[..p] == new[..p]);
         // Another document: nothing folded (the host may set its folds again).
         self.folds.clear();
         self.fold_hover = None;
+        self.revision += 1;
         self.reparse();
         self.ed = EditState::default();
         // The caret starts after the front matter, so its source is not shown on opening.
@@ -931,8 +934,8 @@ impl Engine {
         self.ed.focus = p;
     }
 
+    /// Parses the whole text again. Callers that changed the text bump `revision` themselves.
     pub(crate) fn reparse(&mut self) {
-        self.revision += 1;
         let t0 = Instant::now();
         // A parser bug must not take the host down: show the text plainly instead.
         let (w, j, s) = (self.wiki_images, self.joplin, self.hide_on);
@@ -955,6 +958,7 @@ impl Engine {
     /// After an edit at `at` (`removed` replaced by `inserted`): parses only the paragraph it is in
     /// when that is enough (typing in a paragraph: parse.rs `reparse_edit`), else the whole document.
     pub(crate) fn reparse_edit(&mut self, at: usize, removed: &str, inserted: &str) {
+        self.revision += 1;
         // Source mode: the plain document is cheap to make whole, and the colours need the whole parse.
         if self.source_view() {
             return self.reparse();
@@ -973,7 +977,6 @@ impl Engine {
             let whole = self.parse(&self.text);
             assert!(crate::parse::same_doc(&self.doc, &whole), "incremental parse differs after replacing {removed:?} by {inserted:?} at {at}");
         }
-        self.revision += 1;
         let delta = inserted.len() as isize - removed.len() as isize;
         if let Some(info) = self.doc.blocks.get(k).map(|b| BlockInfo::of(&self.text, b)) {
             self.block_info[k] = info;

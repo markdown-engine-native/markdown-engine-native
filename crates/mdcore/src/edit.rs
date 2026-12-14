@@ -2115,6 +2115,7 @@ impl Engine {
                 self.ed.undo.push(Change { at, removed: orig, inserted, sel_before, sel_after: (caret, caret), typing: false, time: Instant::now() });
             }
             self.ed.redo.clear();
+            self.revision += 1;
             self.reparse();
             self.ed.anchor = caret;
             self.ed.focus = caret;

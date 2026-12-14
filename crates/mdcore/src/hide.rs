@@ -301,6 +301,30 @@ mod tests {
     }
 
     #[test]
+    fn display_switches_do_not_count_as_text_changes() {
+        let mut e = engine(DOC, true);
+        let rev = e.revision;
+        e.set_hide(false);
+        e.set_hide(true);
+        e.set_hide_all(true);
+        e.toggle_hide(0);
+        e.set_collapse_long_math(true, 0);
+        e.set_collapse_link_urls(true);
+        e.set_source_mode(true);
+        e.set_source_mode(false);
+        e.set_joplin(true);
+        e.set_joplin(false);
+        e.set_wiki_images(true);
+        e.layout(640.0);
+        assert_eq!(e.revision, rev, "only the reading changed");
+        e.insert_text("x", None);
+        assert!(e.revision > rev);
+        let r = e.revision;
+        assert!(e.undo());
+        assert!(e.revision > r);
+    }
+
+    #[test]
     fn state_follows_edits_and_a_find_shows_what_it_selects() {
         let mut e = engine(DOC, true);
         let callout = DOC.find("> [!hide]").unwrap();
