@@ -63,6 +63,9 @@ pub enum InlineKind {
     /// An HTML character reference (`&nbsp;`, `&lt;`, `&#20013;`, `&#x4e2d;`): shown as the
     /// character it names (`entity_text`).
     Entity,
+    /// A checkbox `[ ]` / `[x]` outside a task list's marker: in a table cell, a paragraph, a
+    /// heading … (`scan_checkbox`). Clicking it toggles it like a task's box.
+    Checkbox { checked: bool },
 }
 
 /// The text an HTML character reference stands for (`&amp;` → `&`), or None when `s` is not one
@@ -1984,6 +1987,20 @@ fn scan_ref_link(s: &str, i: usize) -> Option<(usize, usize)> {
     (!key.is_empty() && REFS.with(|r| r.borrow().links.contains(&key))).then_some((text_end, end))
 }
 
+/// A checkbox `[ ]`, `[x]` or `[X]` at `i` standing on its own (not a link): after the start of
+/// the text, a blank or a non-ASCII character (Chinese), and before the end, a blank or a
+/// non-ASCII character. So `| [x] |`, `[ ] 待办`, `完成 [x]` are checkboxes; `a[x]`, `[x](…)`,
+/// `[x]:` are not. Whether it is checked. Not in Joplin, which has none outside task lists.
+fn scan_checkbox(s: &str, i: usize) -> Option<bool> {
+    let checked = match s.as_bytes().get(i..i + 3)? {
+        b"[ ]" => false,
+        b"[x]" | b"[X]" => true,
+        _ => return None,
+    };
+    let free = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || !c.is_ascii());
+    (!joplin() && free(s[..i].chars().next_back()) && free(s[i + 3..].chars().next())).then_some(checked)
+}
+
 /// An Obsidian tag `#tag` at `i` (after a line start or a blank): its end. Letters (any script),
 /// digits, `_`, `-` and `/`; not digits only (`#123` is an issue number, not a tag).
 fn scan_tag(s: &str, i: usize) -> Option<usize> {
@@ -2316,16 +2333,19 @@ pub fn parse_inlines(s: &str, base: usize) -> Vec<Inline> {
                         )
                     })
                 } else if s[at..].starts_with('[') {
-                    scan_link(s, at).or_else(|| scan_ref_link(s, at)).map(|(text_end, end)| {
-                        let children = parse_link_text(&s[at + 1..text_end], base + at + 1);
-                        (
-                            Inline {
-                                range: base + i..base + end,
-                                kind: InlineKind::Link { text: base + at + 1..base + text_end, children },
-                            },
-                            end,
-                        )
-                    })
+                    scan_link(s, at)
+                        .or_else(|| scan_ref_link(s, at))
+                        .map(|(text_end, end)| {
+                            let children = parse_link_text(&s[at + 1..text_end], base + at + 1);
+                            (
+                                Inline {
+                                    range: base + i..base + end,
+                                    kind: InlineKind::Link { text: base + at + 1..base + text_end, children },
+                                },
+                                end,
+                            )
+                        })
+                        .or_else(|| scan_checkbox(s, i).map(|checked| (Inline { range: base + i..base + i + 3, kind: InlineKind::Checkbox { checked } }, i + 3)))
                 } else {
                     None
                 }
@@ -2410,6 +2430,7 @@ mod tests {
                 InlineKind::Comment => "comment",
                 InlineKind::Tag => "tag",
                 InlineKind::Entity => "entity",
+                InlineKind::Checkbox { .. } => "checkbox",
             })
             .collect()
     }

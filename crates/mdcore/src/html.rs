@@ -216,6 +216,9 @@ fn inlines(src: &str, doc: &Doc, nodes: &[Inline], out: &mut String) {
                 }
             }
             InlineKind::Comment => {}
+            InlineKind::Checkbox { checked } => {
+                out.push_str(if *checked { "<input type=\"checkbox\" checked disabled>" } else { "<input type=\"checkbox\" disabled>" });
+            }
             InlineKind::Tag => {
                 out.push_str("<span class=\"tag\">");
                 esc(&src[r], out);

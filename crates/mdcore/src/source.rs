@@ -224,6 +224,7 @@ fn inlines(text: &str, nodes: &[Inline], out: &mut Vec<(R, Look)>) {
             }
             InlineKind::Comment => out.push((r, Look::Comment)),
             InlineKind::Tag => out.push((r, Look::Tag)),
+            InlineKind::Checkbox { .. } => out.push((r, Look::Marker)),
         }
     }
 }

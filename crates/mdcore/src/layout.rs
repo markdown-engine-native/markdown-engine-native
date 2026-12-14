@@ -177,6 +177,8 @@ pub(crate) enum BoxObj {
     LinkIcon(u32),
     /// The host's icon for a link's address `id` (linkinfo.rs), in a square at the box's left.
     HostIcon { id: u32, color: u32 },
+    /// A checkbox `[ ]` / `[x]` outside a task list (a square of the box's height, centred).
+    Checkbox { checked: bool, accent: u32, muted: u32 },
 }
 
 pub(crate) struct Placed {
@@ -315,6 +317,8 @@ struct Flat {
     runs: Vec<MapRun>,
     /// Width available to the paragraph, for shrinking images (0 = no limit).
     max_w: f32,
+    /// Checkboxes among the boxes: (index in `objs`, source range), made click targets when placed.
+    checks: Vec<(usize, R)>,
 }
 
 impl Flat {
@@ -1987,21 +1991,7 @@ impl Engine {
                 let s = base * 0.95;
                 let bx = side(x + indent - s - base * 0.45, s);
                 let by = baseline - s * 0.85;
-                if *done {
-                    lx.items.push(Item::Rect { x: bx, y: by, w: s, h: s, color: self.theme.accent, radius: 3.0 });
-                    lx.items.push(Item::Path {
-                        ops: vec![
-                            PathOp::Move(bx + s * 0.24, by + s * 0.52),
-                            PathOp::Line(bx + s * 0.43, by + s * 0.71),
-                            PathOp::Line(bx + s * 0.77, by + s * 0.31),
-                        ],
-                        color: 0xFFFF_FFFF,
-                        fill: false,
-                        width: (s * 0.13).max(1.5),
-                    });
-                } else {
-                    lx.items.push(Item::StrokeRect { x: bx, y: by, w: s, h: s, color: self.theme.muted, radius: 3.0, width: 1.2 });
-                }
+                lx.items.extend(checkbox_items(bx, by, s, *done, self.theme.accent, self.theme.muted));
                 let r = lx.rel(boxr);
                 lx.targets.push(Target { src: r, x: bx - 3.0, y: by - 3.0, w: s + 6.0, h: s + 6.0, kind: TargetKind::Checkbox });
             } else if ordered {
@@ -2781,6 +2771,24 @@ impl Engine {
                     }
                 }
                 // An Obsidian tag: a pill in the accent colour (its `#` stays).
+                // A checkbox of its own (a table cell, a paragraph): the task box, inline. Its
+                // source while the caret is at it.
+                InlineKind::Checkbox { checked } => {
+                    if rv.marks(&r) {
+                        f.src(src, r, marker);
+                    } else {
+                        let side = (st.size * 0.9).round();
+                        let pad = (st.size * 0.12).round();
+                        let (accent, muted) = (self.theme.accent, self.theme.muted);
+                        let key = {
+                            let mut h = FastHasher::default();
+                            ("checkbox", *checked, side.to_bits(), pad.to_bits(), accent, muted).hash(&mut h);
+                            h.finish()
+                        };
+                        f.checks.push((f.objs.len(), r.clone()));
+                        f.push_box(BoxObj::Checkbox { checked: *checked, accent, muted }, key, r, span, side + 2.0 * pad, side, side * 0.85);
+                    }
+                }
                 InlineKind::Tag => {
                     let bg = with_alpha(self.theme.accent, if self.theme.dark { 0x38 } else { 0x1E });
                     f.src(src, r, SpanState { color: self.theme.accent, bg, word: true, ..span });
@@ -3157,6 +3165,19 @@ impl Engine {
         let mut e = self.para_cache.remove(&key).expect("paragraph just ensured");
         break_entry(&mut e, max_w, st.align);
         let r = emit_layout(&e.layout, &e.objs, x, y, &mut self.fonts, &mut lx.items);
+        // Checkboxes in the text are clicked like a task's box.
+        if !f.checks.is_empty() {
+            for line in e.layout.lines() {
+                for item in line.items() {
+                    let PositionedLayoutItem::InlineBox(ib) = item else { continue };
+                    if let Some((_, r)) = f.checks.iter().find(|c| c.0 as u64 == ib.id) {
+                        let s = ib.height;
+                        let bx = x + ib.x + (ib.width - s) / 2.0;
+                        lx.targets.push(Target { src: lx.rel(r), x: bx - 3.0, y: y + ib.y - 3.0, w: s + 6.0, h: s + 6.0, kind: TargetKind::Checkbox });
+                    }
+                }
+            }
+        }
         self.para_cache.insert(key, e);
         if register && !f.runs.is_empty() {
             let lo = f.runs.iter().map(|r| r.src).min().unwrap_or(lx.base);
@@ -3669,6 +3690,10 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
                     Some(BoxObj::HostIcon { id, color }) => {
                         fg.push(Item::Icon { id: *id, x: ox + ib.x, y: oy + ib.y, w: ib.height, h: ib.height, color: *color });
                     }
+                    Some(BoxObj::Checkbox { checked, accent, muted }) => {
+                        let s = ib.height;
+                        fg.extend(checkbox_items(ox + ib.x + (ib.width - s) / 2.0, oy + ib.y, s, *checked, *accent, *muted));
+                    }
                     None => {}
                 },
             }
@@ -3684,6 +3709,23 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
 pub(crate) fn collapsible_url(src: &str, r: &R, text: &R) -> Option<R> {
     let b = src.as_bytes();
     (b.get(text.end) == Some(&b']') && b.get(text.end + 1) == Some(&b'(') && r.end >= text.end + 3 && b[r.end - 1] == b')').then(|| text.end + 1..r.end)
+}
+
+/// A task's checkbox in the square of side `s` at (x, y): filled in `accent` with a tick when
+/// `done`, else an outline in `muted`.
+fn checkbox_items(x: f32, y: f32, s: f32, done: bool, accent: u32, muted: u32) -> Vec<Item> {
+    if !done {
+        return vec![Item::StrokeRect { x, y, w: s, h: s, color: muted, radius: 3.0, width: 1.2 }];
+    }
+    vec![
+        Item::Rect { x, y, w: s, h: s, color: accent, radius: 3.0 },
+        Item::Path {
+            ops: vec![PathOp::Move(x + s * 0.24, y + s * 0.52), PathOp::Line(x + s * 0.43, y + s * 0.71), PathOp::Line(x + s * 0.77, y + s * 0.31)],
+            color: 0xFFFF_FFFF,
+            fill: false,
+            width: (s * 0.13).max(1.5),
+        },
+    ]
 }
 
 /// Distance from the top of an icon of side `side` to the baseline: the icon is centred on the

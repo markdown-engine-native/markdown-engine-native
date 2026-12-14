@@ -88,7 +88,8 @@ impl Builder<'_> {
                     Some(k) => self.atomic(&k.to_string(), label.clone()),
                     None => self.src(label.clone()),
                 },
-                InlineKind::Tag => self.src(r),
+                // Found as written (`[x]`), which a search for open tasks types.
+                InlineKind::Tag | InlineKind::Checkbox { .. } => self.src(r),
                 InlineKind::Html { tag: HtmlTag::Br, .. } => self.atomic("\n", r),
                 InlineKind::Html { tag: HtmlTag::Img, .. } => {}
                 InlineKind::Html { children, .. } => self.inlines(children),

@@ -2301,6 +2301,44 @@ mod tests {
         assert_eq!(e.source(), "abc");
     }
 
+    /// The checkboxes drawn on their own (not a task list's): (source range, centre).
+    fn inline_boxes(e: &Engine) -> Vec<(std::ops::Range<usize>, (f32, f32))> {
+        let mut out = Vec::new();
+        for p in &e.placed {
+            for t in &p.block.targets {
+                if t.kind == crate::layout::TargetKind::Checkbox {
+                    out.push((p.src.start + t.src.start..p.src.start + t.src.end, (e.content_x + t.x + t.w / 2.0, p.y + t.y + t.h / 2.0)));
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn checkboxes_outside_lists_toggle_in_tables_and_paragraphs() {
+        let src = "开头\n\n| 事 | 好了 |\n|---|---|\n| 买菜 | [x] |\n| 做饭 | [ ] |\n\n[ ] 待办 和 完成 [x]\n\na[x] 和 [x](链接) 不是";
+        let mut e = engine(src);
+        let boxes = inline_boxes(&e);
+        let at: Vec<usize> = boxes.iter().map(|b| b.0.start).collect();
+        let expect = [src.find("[x] |").unwrap(), src.find("[ ] |").unwrap(), src.find("[ ] 待办").unwrap(), src.find("[x]\n").unwrap()];
+        assert_eq!(at, expect, "four boxes, none in `a[x]` or the link");
+        // A click toggles the box, the caret stays where it was.
+        let (r, (x, y)) = boxes[0].clone();
+        e.mouse_down(x, y, 1, false);
+        assert_eq!(&e.source()[r.clone()], "[ ]");
+        assert_eq!(e.ed.focus, 0);
+        let (r, (x, y)) = inline_boxes(&e)[2].clone();
+        e.mouse_down(x, y, 1, false);
+        assert_eq!(&e.source()[r.clone()], "[x]");
+        // With the caret at it, its source shows (no box to click).
+        e.set_selection(r.end, r.end);
+        e.relayout();
+        assert!(inline_boxes(&e).iter().all(|b| b.0 != r), "the box at the caret shows as written");
+        // HTML out: a disabled checkbox.
+        let h = crate::html::to_html(&e.source());
+        assert!(h.contains("<td><input type=\"checkbox\" disabled></td>"), "{h}");
+    }
+
     #[test]
     fn list_continuation_and_exit() {
         let mut e = engine("- [x] one");

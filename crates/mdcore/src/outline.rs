@@ -25,7 +25,8 @@ pub fn plain_text(src: &str, nodes: &[Inline], out: &mut String) {
             InlineKind::Image { alt, .. } => out.push_str(&src[alt.clone()]),
             InlineKind::AutoLink { url } => out.push_str(&src[url.clone()]),
             InlineKind::FootnoteRef { .. } | InlineKind::Comment => {}
-            InlineKind::Tag => out.push_str(&src[n.range.clone()]),
+            // A checkbox as written: heading links (`[[note#做完 [x]]]`) match the text so.
+            InlineKind::Tag | InlineKind::Checkbox { .. } => out.push_str(&src[n.range.clone()]),
             InlineKind::Entity => out.push_str(&crate::parse::entity_text(&src[n.range.clone()]).unwrap_or_else(|| src[n.range.clone()].to_string())),
             InlineKind::Html { tag: HtmlTag::Br, .. } => out.push(' '),
             InlineKind::Html { children, .. } => plain_text(src, children, out),
