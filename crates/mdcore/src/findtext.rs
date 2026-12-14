@@ -130,7 +130,7 @@ impl Builder<'_> {
                         self.blocks(&it.children);
                     }
                 }
-                BlockKind::Table { aligns, rows } => {
+                BlockKind::Table { aligns, rows, .. } => {
                     // Cells inside a merged one are not shown.
                     let spans = crate::parse::table_spans(rows, aligns.len(), None);
                     for (row, sp) in rows.iter().zip(&spans) {

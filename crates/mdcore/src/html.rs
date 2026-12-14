@@ -117,7 +117,7 @@ fn block(src: &str, doc: &Doc, b: &Block, out: &mut String, tight: bool) {
             }
             out.push_str(if *ordered { "</ol>" } else { "</ul>" });
         }
-        BlockKind::Table { aligns, rows } => {
+        BlockKind::Table { aligns, nowrap, rows } => {
             let spans = crate::parse::table_spans(rows, aligns.len(), None);
             out.push_str("<table>");
             for (r, row) in rows.iter().enumerate() {
@@ -140,12 +140,17 @@ fn block(src: &str, doc: &Doc, b: &Block, out: &mut String, tight: bool) {
                     if rs > 1 {
                         span.push_str(&format!(" rowspan=\"{rs}\""));
                     }
-                    let align = match aligns.get(c) {
-                        Some(Align::Left) => " style=\"text-align:left\"",
-                        Some(Align::Center) => " style=\"text-align:center\"",
-                        Some(Align::Right) => " style=\"text-align:right\"",
-                        _ => "",
+                    let mut style = match aligns.get(c) {
+                        Some(Align::Left) => "text-align:left".to_string(),
+                        Some(Align::Center) => "text-align:center".to_string(),
+                        Some(Align::Right) => "text-align:right".to_string(),
+                        _ => String::new(),
                     };
+                    // A column written `:==` …: its cells on one line.
+                    if nowrap.get(c).copied().unwrap_or(false) {
+                        style.push_str(if style.is_empty() { "white-space:nowrap" } else { ";white-space:nowrap" });
+                    }
+                    let align = if style.is_empty() { String::new() } else { format!(" style=\"{style}\"") };
                     out.push_str(&format!("<{tag}{span}{align}>"));
                     inlines(src, doc, &cell.inlines.nodes, out);
                     out.push_str(&format!("</{tag}>"));

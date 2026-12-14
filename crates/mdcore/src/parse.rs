@@ -235,8 +235,9 @@ pub enum BlockKind {
     /// `header` is `[!type]` (plus `+`/`-`); `line` is the whole title line.
     Callout { kind: String, header: R, title: Inlines, line: R, children: Vec<Block> },
     List { ordered: bool, start: u64, items: Vec<ListItem> },
-    /// `rows[0]` is the header row.
-    Table { aligns: Vec<Align>, rows: Vec<Row> },
+    /// `rows[0]` is the header row. `nowrap`: per column, the delimiter written with `=` instead
+    /// of `-` (`:==`, `:=:`, `==:`, `===`, this engine's own): its cells stay on one line.
+    Table { aligns: Vec<Align>, nowrap: Vec<bool>, rows: Vec<Row> },
     /// `[^label]: text`; `marker` runs from `[` to the content (`: ` included). Text on the
     /// following lines indented by 4 belongs to it.
     Footnote { label: R, marker: R, children: Vec<Block> },
@@ -1240,6 +1241,11 @@ fn empty_item(line: &str) -> bool {
     list_marker(line).is_some_and(|m| line[m.content_byte..].trim().is_empty())
 }
 
+/// Per column of a delimiter row: written with `=` (its cells do not wrap).
+fn delim_nowrap(line: &str) -> Vec<bool> {
+    split_row(line).into_iter().map(|r| line[r].contains('=')).collect()
+}
+
 fn parse_delim_row(line: &str) -> Option<Vec<Align>> {
     if !line.contains('|') || !line.contains('-') {
         return None;
@@ -1250,7 +1256,8 @@ fn parse_delim_row(line: &str) -> Option<Vec<Align>> {
         let left = c.starts_with(':');
         let right = c.ends_with(':');
         let mid = c.trim_matches(':');
-        if mid.is_empty() || !mid.bytes().all(|b| b == b'-') {
+        // `=` (a column that does not wrap) is this engine's own; not in Joplin.
+        if mid.is_empty() || !mid.bytes().all(|b| b == b'-' || (b == b'=' && !joplin())) {
             return None;
         }
         out.push(match (left, right) {
@@ -1527,7 +1534,8 @@ fn parse_blocks_from(lines: &[Line], top: bool, para_first: bool, unwrap: &mut V
                             rows.push(row);
                             j += 1;
                         }
-                        out.push(Block { range: line.start..lines[j - 1].end(), kind: BlockKind::Table { aligns, rows } });
+                        let nowrap = delim_nowrap(lines[i + 1].text);
+                        out.push(Block { range: line.start..lines[j - 1].end(), kind: BlockKind::Table { aligns, nowrap, rows } });
                         i = j;
                         continue;
                     }
@@ -2849,7 +2857,7 @@ mod tests {
     fn table_cells_and_pipes_in_math() {
         let src = "| a | b |\n|---|:-:|\n| $|A|$ |  |\n";
         let doc = parse_document(src);
-        let BlockKind::Table { aligns, rows } = &doc.blocks[0].kind else { panic!() };
+        let BlockKind::Table { aligns, rows, .. } = &doc.blocks[0].kind else { panic!() };
         assert_eq!(aligns, &vec![Align::None, Align::Center]);
         assert_eq!(&src[rows[1].cells[0].content.clone()], "$|A|$");
         assert!(rows[1].cells[1].content.is_empty());

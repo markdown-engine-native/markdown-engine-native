@@ -76,7 +76,7 @@ fn blocks(src: &str, list: &[Block], lines: &mut Vec<String>) {
                     lines.extend(sub);
                 }
             }
-            BlockKind::Table { aligns, rows } => {
+            BlockKind::Table { aligns, rows, .. } => {
                 // Cells inside a merged one are not read.
                 let spans = crate::parse::table_spans(rows, aligns.len(), None);
                 for (row, sp) in rows.iter().zip(&spans) {

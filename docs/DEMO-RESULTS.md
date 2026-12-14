@@ -783,3 +783,5 @@ Swift 包接口的宽表格横扫检查改稳：先核对合成滚轮事件落�
 **v0.47.0（安卓 MdTextBlock 能点开遮住的内容）**：UniReader 安卓的批注气泡用 MdTextBlock 画在 PDF 页面上，没有视图，点不了小眼睛，打开遮住后答案就看不到。加 `hideContent`、`showAllHidden`、`tap(x, y)`（点到眼睛切换、调 onChange、返回 true），核心加 `md_hide_tap`（只管眼睛，不动选区）。测试：安卓宿主接口检查（遮住时是小眼睛、点别处 false、点眼睛 true 且 onChange、答案画出来、showAllHidden 后变高），hide.rs 单元测试。
 
 **v0.47.1（只改显示开关时不再通知正文改了）**：UniReader 报：安卓 MarkdownView 设 hideContent 时调了 onTextChange，正文没变；它拿这个判断有没有没存的改动。原因：引擎每次整篇重新解析都让 revision 加一，而遮住内容、源码模式、Joplin、`![[…]]` 当图片这些开关也会重新解析。改成只有正文变了（set_text、编辑、撤销重做、输入法）才加一，两个平台的视图都按 revision 判断，所以都好了。顺带：set_text 换文档时遮住的状态和 `<details>` 一样按相同的开头保留。测试：hide.rs `display_switches_do_not_count_as_text_changes`。
+
+**v0.48.0（表格不换行的列）**：用户问表格能不能限制某一列不换行，选定扩展分隔行的写法（2026-12-14）：用 `=` 代替 `-`（`:==`、`:=:`、`==:`、`===`），一直生效、不要开关，放不下时整张表横向滚动。实现：`BlockKind::Table` 加 `nowrap`，排版时这一列的最窄宽度等于内容宽度；表格操作保留 `=`；HTML 导出 `white-space:nowrap`；Joplin 模式不认。测试：edit.rs `table_columns_written_with_equals_do_not_wrap`（解析、窄版面下这一列一行、另一列换行、表格横向滚动、没写 `=` 时换行、加列和改对齐保留、HTML、Joplin），截图对比目检。安卓这次没跑（测试手机接着、UniReader 在用；只改了核心）。

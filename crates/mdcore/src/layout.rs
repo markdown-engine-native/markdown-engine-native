@@ -1683,7 +1683,7 @@ impl Engine {
                 self.callout(src, b.range.start, kind, header, title, line, children, x, y, w, ctx, lx)
             }
             BlockKind::List { ordered, start, items } => self.list(src, *ordered, *start, items, x, y, w, ctx, lx),
-            BlockKind::Table { aligns, rows } => self.table(src, aligns, rows, b.range.start, x, y, w, ctx, lx),
+            BlockKind::Table { aligns, nowrap, rows } => self.table(src, aligns, nowrap, rows, b.range.start, x, y, w, ctx, lx),
             BlockKind::Blank { .. } => (0.0, None),
             BlockKind::Footnote { label, marker, children } => self.footnote(src, b, label, marker, children, x, y, w, ctx, lx),
             BlockKind::LinkDef { .. } => {
@@ -2075,7 +2075,7 @@ impl Engine {
 
     #[allow(clippy::too_many_arguments)]
     #[allow(clippy::too_many_arguments)]
-    fn table(&mut self, src: &str, aligns: &[Align], rows: &[Row], at: usize, x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
+    fn table(&mut self, src: &str, aligns: &[Align], nowrap: &[bool], rows: &[Row], at: usize, x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
         let base = self.theme.base_size;
         let n = aligns.len().max(1);
         let (pad_x, pad_y) = (base * 0.75, base * 0.45);
@@ -2153,6 +2153,10 @@ impl Engine {
         }
         for i in 0..n {
             col_max[i] = col_max[i].max(col_min[i]);
+            // A column written `:==` / `===` …: its cells on one line (the table scrolls instead).
+            if nowrap.get(i).copied().unwrap_or(false) {
+                col_min[i] = col_max[i];
+            }
         }
         // 2. Distribute the available width. A column is not squeezed below its content or about
         // seven characters (Chinese text could otherwise break after every character); a table
@@ -4505,7 +4509,7 @@ mod tests {
                 e.table_op(op);
                 e.layout(300.0);
                 e.paint(0.0, 1e6);
-                let BlockKind::Table { aligns, rows: out } = &e.doc.blocks[0].kind else { panic!("op {op} on {src:?}: {:?}", e.source()) };
+                let BlockKind::Table { aligns, rows: out, .. } = &e.doc.blocks[0].kind else { panic!("op {op} on {src:?}: {:?}", e.source()) };
                 assert!(out.iter().all(|r| r.cells.len() == aligns.len()), "op {op} on {src:?}: {:?}", e.source());
                 for k in 0..e.source().len() {
                     if e.source().is_char_boundary(k) && e.doc.stops.iter().any(|r| r.start <= k && k <= r.end) {

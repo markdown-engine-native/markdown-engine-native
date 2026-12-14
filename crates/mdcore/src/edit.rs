@@ -1354,9 +1354,12 @@ impl Engine {
         let p = self.ed.focus;
         let Some(t) = self.table_at(p) else { return false };
         let Some(b) = self.doc.blocks.iter().find(|b| b.range.start <= p && p <= b.range.end) else { return false };
-        let BlockKind::Table { aligns, rows } = &b.kind else { return false };
+        let BlockKind::Table { aligns, nowrap, rows } = &b.kind else { return false };
         let range = b.range.clone();
         let mut aligns = aligns.clone();
+        // Columns that do not wrap (`:==`) keep that as they move.
+        let mut nowrap = nowrap.clone();
+        nowrap.resize(aligns.len(), false);
         let n = aligns.len();
         let mut m = TableModel { cells: Vec::new(), rows: rows.len(), cols: n };
         for (r, row) in rows.iter().enumerate() {
@@ -1395,6 +1398,7 @@ impl Engine {
                 }
                 m.cols += 1;
                 aligns.insert(at.min(aligns.len()), Align::None);
+                nowrap.insert(at.min(nowrap.len()), false);
                 ci = at;
             }
             DELETE_ROW => {
@@ -1428,6 +1432,7 @@ impl Engine {
                 }
                 m.cols -= 1;
                 aligns.remove(d);
+                nowrap.remove(d);
                 ci = d.min(n - 2);
             }
             // The header row stays first: it cannot move, and no row moves above it.
@@ -1460,6 +1465,7 @@ impl Engine {
                     }
                 }
                 aligns.swap(oc, to);
+                nowrap.swap(oc, to);
                 ci = to;
             }
             ALIGN_LEFT => aligns[oc] = Align::Left,
@@ -1535,12 +1541,13 @@ impl Engine {
             }
             if r == 0 {
                 out.push_str("\n|");
-                for a in &aligns {
-                    out.push_str(match a {
-                        Align::Left => " :--- |",
-                        Align::Center => " :---: |",
-                        Align::Right => " ---: |",
-                        Align::None => " --- |",
+                for (a, nw) in aligns.iter().zip(&nowrap) {
+                    let line = if *nw { "===" } else { "---" };
+                    out.push_str(&match a {
+                        Align::Left => format!(" :{line} |"),
+                        Align::Center => format!(" :{line}: |"),
+                        Align::Right => format!(" {line}: |"),
+                        Align::None => format!(" {line} |"),
                     });
                 }
             }
@@ -1818,7 +1825,7 @@ impl Engine {
             let BlockKind::Table { rows, .. } = &b.kind else { return None };
             let rows: Vec<(Range<usize>, Vec<Range<usize>>)> =
                 rows.iter().map(|r| (r.line.clone(), r.cells.iter().map(|c| c.content.clone()).collect())).collect();
-            let BlockKind::Table { aligns, rows: parsed } = &b.kind else { return None };
+            let BlockKind::Table { aligns, rows: parsed, .. } = &b.kind else { return None };
             let ri = rows.iter().position(|(line, _)| line.start <= p && p <= line.end)?;
             let cells = &rows[ri].1;
             let ci = cells.iter().position(|c| c.start <= p && p <= c.end).unwrap_or_else(|| {
@@ -2361,6 +2368,45 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn table_columns_written_with_equals_do_not_wrap() {
+        let long = "一段很长很长的说明文字，".repeat(6);
+        let src = format!("| 名称 | 说明 |\n|:==|---|\n| 牛顿第二定律的完整名称写在这里 | {long} |\n");
+        let doc = crate::parse::parse_document(&src);
+        let BlockKind::Table { aligns, nowrap, .. } = &doc.blocks[0].kind else { panic!("{:?}", doc.blocks[0].kind) };
+        assert_eq!((aligns.clone(), nowrap.clone()), (vec![Align::Left, Align::None], vec![true, false]));
+        // Joplin reads GFM: not a table.
+        assert!(!crate::parse::with_joplin(true, || matches!(crate::parse::parse_document(&src).blocks[0].kind, BlockKind::Table { .. })));
+        // Laid out narrow: the first column's cells are one line each, the second wraps.
+        let lines = |e: &mut Engine, text: &str| -> usize {
+            let at = e.source().find(text).unwrap();
+            let mut ys: Vec<i32> = e.range_rects(at, at + text.len(), 0.0, 1e6).iter().map(|r| r.1 as i32).collect();
+            ys.dedup();
+            ys.len()
+        };
+        let mut e = engine(&src);
+        e.layout(360.0);
+        assert_eq!(lines(&mut e, "牛顿第二定律的完整名称写在这里"), 1, "one line");
+        assert!(lines(&mut e, &long) > 1, "the other column wraps");
+        assert_eq!(e.placed[0].block.scrolls.len(), 1, "the table scrolls instead");
+        // Without `=` the first column wraps.
+        let plain = src.replace("|:==|", "|:--|");
+        let mut p = engine(&plain);
+        p.layout(360.0);
+        assert!(lines(&mut p, "牛顿第二定律的完整名称写在这里") > 1);
+        // Table operations keep it with its column.
+        e.set_selection(src.find("牛顿").unwrap(), src.find("牛顿").unwrap());
+        assert!(e.table_op(table_op::COL_LEFT));
+        assert!(e.source().contains("| --- | :=== | --- |"), "{}", e.source());
+        let at = e.source().find("牛顿").unwrap();
+        e.set_selection(at, at);
+        assert!(e.table_op(table_op::ALIGN_CENTER));
+        assert!(e.source().contains("| :===: |"), "{}", e.source());
+        // HTML.
+        let h = crate::html::to_html(&src);
+        assert!(h.contains("style=\"text-align:left;white-space:nowrap\""), "{h}");
     }
 
     #[test]
