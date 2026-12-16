@@ -426,6 +426,13 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_table
     unsafe { md_table_op(e(h), op as u32) }
 }
 
+/// Whether the caret's column does not wrap: 1, 0, or -1 outside a table / in Joplin mode.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_tableNowrap(_: *mut JNIEnv, _: jclass, h: jlong) -> jint {
+    let mut v = false;
+    if unsafe { md_table_nowrap(e(h), &mut v) } { v as jint } else { -1 }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_foldAll(_: *mut JNIEnv, _: jclass, h: jlong, fold: jboolean) {
     unsafe { md_fold_all(e(h), fold) }

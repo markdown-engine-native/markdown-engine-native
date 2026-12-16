@@ -243,6 +243,9 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** A table operation (`mdcore::edit::table_op`) on the table holding the caret. */
     fun tableOp(op: Int): Boolean = MdNative.tableOp(h(), op)
 
+    /** Whether the caret's column is written not to wrap (`:==`); null outside a table and in Joplin mode. [TABLE_TOGGLE_NOWRAP] switches it. */
+    val tableNowrap: Boolean? get() = when (MdNative.tableNowrap(h())) { 1 -> true; 0 -> false; else -> null }
+
     /** Folds (or opens) every heading's section. */
     fun foldAll(fold: Boolean) = MdNative.foldAll(h(), fold)
 
@@ -514,6 +517,8 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
         /** [spoilerAction]: hide the selection / unhide the hidden text at it. */
         const val SPOILER_HIDE = 1
         const val SPOILER_UNHIDE = 2
+        /** [tableOp]: the caret's column does not wrap / wraps again (`:--` ↔ `:==`). */
+        const val TABLE_TOGGLE_NOWRAP = 18
 
         /** The engine's colours are RGBA; Android's are ARGB. */
         fun argb(rgba: Int): Int = (rgba ushr 8) or (rgba shl 24)

@@ -38,6 +38,7 @@ public enum MDStrings {
         "Align Center": "居中",
         "Align Right": "右对齐",
         "No Alignment": "不指定对齐",
+        "Don't Wrap Column": "本列不换行",
         "Hide": "遮住",
         "Unhide": "取消遮住",
         "Fold All": "全部折叠",

@@ -197,6 +197,9 @@ enum {
     // the caret's cell with the cell(s) to its right / below (their text is kept after a <br>),
     // or split it back into single cells. A merged row / column cannot move.
     MD_TABLE_MERGE_RIGHT = 15, MD_TABLE_MERGE_DOWN = 16, MD_TABLE_UNMERGE = 17,
+    // The caret's column does not wrap / wraps again: its `-` in the delimiter row become `=` or
+    // back (`:--` ↔ `:==`), nothing else changes. Not in Joplin mode.
+    MD_TABLE_TOGGLE_NOWRAP = 18,
 };
 bool md_table_state(const MdEngine *e, uint32_t *row, uint32_t *col, uint32_t *rows, uint32_t *cols);
 // Columns and rows the (merged) cell holding the caret covers; 1 × 1 when not merged. False outside a table.
@@ -204,6 +207,9 @@ bool md_table_span(const MdEngine *e, uint32_t *cols, uint32_t *rows);
 bool md_table_op(MdEngine *e, uint32_t op);
 // Alignment of the caret's column as MD_TABLE_ALIGN_LEFT / CENTER / RIGHT / NONE; 0 outside a table.
 uint32_t md_table_align(const MdEngine *e);
+// Whether the caret's column is written not to wrap (`:==`): *nowrap. False outside a table and in
+// Joplin mode (no MD_TABLE_TOGGLE_NOWRAP there).
+bool md_table_nowrap(const MdEngine *e, bool *nowrap);
 
 // Find and replace. md_find searches the text as shown (also across formatting: **粗体**English is
 // found as 粗体English; not in hidden markers or link addresses, so every match can be highlighted)

@@ -1247,7 +1247,8 @@ fn delim_nowrap(line: &str) -> Vec<bool> {
 }
 
 fn parse_delim_row(line: &str) -> Option<Vec<Align>> {
-    if !line.contains('|') || !line.contains('-') {
+    // Every column may be written with `=` (none wraps).
+    if !line.contains('|') || !(line.contains('-') || (line.contains('=') && !joplin())) {
         return None;
     }
     let mut out = Vec::new();
@@ -2909,3 +2910,4 @@ mod tests {
         assert!(matches!(&doc.blocks[6].kind, BlockKind::Code { lang, body, .. } if lang == "rs" && body.len() == 1));
     }
 }
+

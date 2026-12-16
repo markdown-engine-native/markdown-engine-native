@@ -56,6 +56,7 @@ internal object MdNative {
     @JvmStatic external fun contentX(h: Long): Float
     @JvmStatic external fun canUndo(h: Long): Boolean
     @JvmStatic external fun tableOp(h: Long, op: Int): Boolean
+    @JvmStatic external fun tableNowrap(h: Long): Int
     @JvmStatic external fun foldAll(h: Long, fold: Boolean)
     @JvmStatic external fun foldAtCaret(h: Long, fold: Boolean): Boolean
     @JvmStatic external fun setFolds(h: Long, positions: IntArray)

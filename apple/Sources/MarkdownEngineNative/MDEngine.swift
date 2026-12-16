@@ -694,6 +694,13 @@ public final class MDEngine {
     /// The caret column's alignment as an MD_TABLE_ALIGN_* code; 0 outside a table.
     public var tableAlign: Int { Int(md_table_align(raw)) }
 
+    /// Whether the caret's column is written not to wrap (`:==`); nil outside a table and in
+    /// Joplin mode. `tableOp(MD_TABLE_TOGGLE_NOWRAP)` switches it.
+    public var tableNowrap: Bool? {
+        var v = false
+        return md_table_nowrap(raw, &v) ? v : nil
+    }
+
     // MARK: Find
 
     /// Highlights every match of `q` and selects the first from the selection on; returns how

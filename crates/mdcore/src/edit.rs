@@ -63,6 +63,9 @@ pub mod table_op {
     pub const MERGE_DOWN: u32 = 16;
     /// Split a merged cell back into single cells (the others become empty).
     pub const UNMERGE: u32 = 17;
+    /// The caret's column wraps / does not wrap: its `-` in the delimiter row become `=` or back
+    /// (`:--` ↔ `:==`); nothing else in the table changes. Not in Joplin mode.
+    pub const TOGGLE_NOWRAP: u32 = 18;
 }
 
 /// Brackets and quotes that close themselves.
@@ -1340,6 +1343,61 @@ impl Engine {
         })
     }
 
+    /// Whether the caret's column (the first column of the merged cell holding the caret) is
+    /// written not to wrap (`:==`); None outside a table and in Joplin mode, which does not read `=`.
+    pub fn table_nowrap(&self) -> Option<bool> {
+        if self.joplin {
+            return None;
+        }
+        let p = self.ed.focus;
+        let t = self.table_at(p)?;
+        let b = self.doc.blocks.iter().find(|b| b.range.start <= p && p <= b.range.end)?;
+        let BlockKind::Table { aligns, nowrap, .. } = &b.kind else { return None };
+        let (_, oc, _, _) = t.owner(t.ri, t.ci.min(aligns.len().saturating_sub(1)));
+        Some(nowrap.get(oc).copied().unwrap_or(false))
+    }
+
+    /// `table_op::TOGGLE_NOWRAP`: swaps `-` and `=` in the caret column's cell of the delimiter
+    /// row, keeping its colons and spacing; one undo step, the selection stays.
+    fn toggle_table_nowrap(&mut self) -> bool {
+        let Some(now) = self.table_nowrap() else { return false };
+        let p = self.ed.focus;
+        let Some(t) = self.table_at(p) else { return false };
+        let n = t.rows[0].1.len().max(1);
+        let (_, oc, _, _) = t.owner(t.ri, t.ci.min(n - 1));
+        // The delimiter row: the line after the header's.
+        let start = (t.rows[0].0.end + 1).min(self.text.len());
+        let end = self.text[start..].find('\n').map_or(self.text.len(), |i| start + i).min(t.end.max(start));
+        let line = &self.text[start..end];
+        // After the container's prefix (`> `, a list's indent): an optional leading `|`, then cells.
+        let Some(first) = line.find(['|', '-', '=', ':']) else { return false };
+        let from = first + usize::from(line.as_bytes()[first] == b'|');
+        let mut at = from;
+        let mut cell = None;
+        for (k, seg) in line[from..].split('|').enumerate() {
+            if k == oc {
+                cell = Some(start + at..start + at + seg.len());
+                break;
+            }
+            at += seg.len() + 1;
+        }
+        let Some(r) = cell else { return false };
+        let (from_c, to_c) = if now { ('=', "-") } else { ('-', "=") };
+        let with = self.text[r.clone()].replace(from_c, to_c);
+        if with == self.text[r.clone()] {
+            return false;
+        }
+        let (anchor, focus) = (self.ed.anchor, self.ed.focus);
+        self.replace(r, &with, focus, false);
+        // The same length: every position stays.
+        if let Some(c) = self.ed.undo.last_mut() {
+            c.sel_after = (anchor, focus);
+        }
+        self.ed.anchor = anchor;
+        self.relayout();
+        true
+    }
+
     /// Inserts / deletes a row or column, moves one, sets a column's alignment, or merges /
     /// splits cells. The table's source is written out again (cell contents kept verbatim) as one
     /// undo step. Rows / columns go before or after the whole merged cell holding the caret; a
@@ -1350,6 +1408,9 @@ impl Engine {
         use table_op::*;
         if !self.editable {
             return false;
+        }
+        if op == TOGGLE_NOWRAP {
+            return self.toggle_table_nowrap();
         }
         let p = self.ed.focus;
         let Some(t) = self.table_at(p) else { return false };
@@ -2331,6 +2392,52 @@ mod tests {
         assert_eq!(at(&mut e, "3"), Some(table_op::ALIGN_NONE));
         e.set_text("text".into());
         assert_eq!(e.table_align(), None);
+    }
+
+    #[test]
+    fn toggling_a_column_that_does_not_wrap_changes_only_its_delimiter() {
+        let mut e = Engine::new(false, 15.0);
+        e.editable = true;
+        let src = "前\n\n|a|b|c|d|\n|:--|:-:|--:|---|\n|1|2|3|4|\n";
+        e.set_text(src.into());
+        e.layout(600.0);
+        let mut toggle = |e: &mut Engine, cell: &str, want: &str| {
+            let p = e.source().find(cell).unwrap();
+            e.set_selection(p, p + 1);
+            let was = e.table_nowrap().unwrap();
+            assert!(e.table_op(table_op::TOGGLE_NOWRAP));
+            assert_eq!(e.source(), want);
+            assert_eq!(e.ed.range(), (p, p + 1), "the selection stays");
+            assert_eq!(e.table_nowrap(), Some(!was), "every column `=` is still a table");
+        };
+        toggle(&mut e, "1", "前\n\n|a|b|c|d|\n|:==|:-:|--:|---|\n|1|2|3|4|\n");
+        toggle(&mut e, "b", "前\n\n|a|b|c|d|\n|:==|:=:|--:|---|\n|1|2|3|4|\n");
+        toggle(&mut e, "3", "前\n\n|a|b|c|d|\n|:==|:=:|==:|---|\n|1|2|3|4|\n");
+        toggle(&mut e, "4", "前\n\n|a|b|c|d|\n|:==|:=:|==:|===|\n|1|2|3|4|\n");
+        toggle(&mut e, "1", "前\n\n|a|b|c|d|\n|:--|:=:|==:|===|\n|1|2|3|4|\n");
+        // One undo step each, and the layout follows.
+        assert!(e.undo());
+        assert_eq!(e.table_nowrap(), Some(true));
+        // No outer bars, a merged cell (its first column).
+        let mut q = Engine::new(false, 15.0);
+        q.editable = true;
+        q.set_text("a | b\n--- | :--\nx | y\n".into());
+        let y = q.source().find('y').unwrap();
+        q.set_selection(y, y);
+        assert!(q.table_op(table_op::TOGGLE_NOWRAP));
+        assert_eq!(q.source(), "a | b\n--- | :==\nx | y\n");
+        let mut m = Engine::new(false, 15.0);
+        m.editable = true;
+        m.set_text("| a | b | c |\n|---|---|---|\n| 合并 | < | 3 |\n".into());
+        let x = m.source().find("合并").unwrap();
+        m.set_selection(x, x);
+        assert!(m.table_op(table_op::TOGGLE_NOWRAP));
+        assert_eq!(m.source(), "| a | b | c |\n|===|---|---|\n| 合并 | < | 3 |\n");
+        // Outside a table, and Joplin (no `=` there): nothing.
+        m.set_selection(0, 0);
+        m.set_text("text".into());
+        assert_eq!(m.table_nowrap(), None);
+        assert!(!m.table_op(table_op::TOGGLE_NOWRAP));
     }
     use super::*;
 

@@ -141,6 +141,15 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             check(view.engine.spoilerAction == tech.xvanturing.markdownengine.MdEngine.SPOILER_UNHIDE, "the caret after it: Unhide")
             check(view.contextAction(MarkdownView.SPOILER_ITEM) && view.engine.source == t, "Unhide takes the bars off")
             view.hideContent = false
+            // A table column that does not wrap (`:==`).
+            val tb = "前\n\n|a|b|\n|:--|---|\n|1|2|\n"
+            view.setText(tb)
+            view.engine.select(0)
+            check(view.engine.tableNowrap == null, "tableNowrap outside a table: null")
+            view.engine.select(tb.indexOf("1"))
+            check(view.engine.tableNowrap == false, "tableNowrap: false for `:--`")
+            check(view.engine.tableOp(tech.xvanturing.markdownengine.MdEngine.TABLE_TOGGLE_NOWRAP) && view.engine.source == "前\n\n|a|b|\n|:==|---|\n|1|2|\n" && view.engine.tableNowrap == true,
+                "TABLE_TOGGLE_NOWRAP writes `:==` (${view.engine.source.replace("\n", "⏎")})")
         }
         // A long press in Chinese selects the dictionary's word, not the whole run.
         val zh = "社会主义初级阶段\n"

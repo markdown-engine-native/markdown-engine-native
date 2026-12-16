@@ -1196,6 +1196,11 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             for item in sub.items { item.state = item.tag == current ? .on : .off }
             alignItem.submenu = sub
             menu.addItem(alignItem)
+            // `:==`: the column keeps each cell on one line (the table scrolls sideways).
+            if let nowrap = engine.tableNowrap {
+                add(MDL("Don't Wrap Column"), #selector(tableAction(_:)), tag: Int(MD_TABLE_TOGGLE_NOWRAP))
+                menu.items.last?.state = nowrap ? .on : .off
+            }
         }
         addFoldItems()
         guard let customize = menuCustomizer else { return menu }

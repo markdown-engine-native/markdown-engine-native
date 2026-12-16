@@ -37,6 +37,7 @@ enum ApiTest {
         longMath()
         hiddenContent()
         hideMenu()
+        tableNowrapMenu()
         revealOnRelease()
         findBar()
         findIndicatorText()
@@ -696,6 +697,31 @@ enum ApiTest {
         check(view.text == text && changed == 2, "Unhide takes the bars off (\(view.text.debugDescription))")
         engine.undo()
         check(view.text == "单位是 ||牛顿|| 吧\n", "one undo brings the bars back")
+    }
+
+    /// The table menu's "Don't Wrap Column": checked as the delimiter row says, switches `-` / `=`.
+    private static func tableNowrapMenu() {
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let win = window(scroll)
+        win.makeFirstResponder(view)
+        let text = "| 名称 | 说明 |\n|:--|---|\n| 牛顿 | 力的单位 |\n"
+        view.setText(text)
+        func menuItem() -> NSMenuItem? {
+            let r = engine.rangeRects(NSRange(location: (view.text as NSString).range(of: "牛顿").location, length: 1)).first ?? .zero
+            guard let ev = NSEvent.mouseEvent(with: .rightMouseDown, location: view.convert(NSPoint(x: r.midX, y: r.midY), to: nil), modifierFlags: [], timestamp: 0,
+                                              windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
+            return view.menu(for: ev)?.items.first { $0.title == MDStrings.localize("Don't Wrap Column") }
+        }
+        guard let item = menuItem() else { check(false, "a table cell's menu has Don't Wrap Column"); return }
+        check(item.state == .off, "Don't Wrap Column: unchecked for `:--`")
+        _ = item.target?.perform(item.action, with: item)
+        check(view.text == "| 名称 | 说明 |\n|:==|---|\n| 牛顿 | 力的单位 |\n", "Don't Wrap Column writes `:==` (\(view.text.debugDescription))")
+        check(menuItem()?.state == .on, "and is checked then")
+        engine.undo()
+        check(view.text == text, "one undo")
     }
 
     /// Selecting with the mouse: markers are revealed at the release, not while the button is down

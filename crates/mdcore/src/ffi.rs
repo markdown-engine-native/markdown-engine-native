@@ -2013,6 +2013,22 @@ pub unsafe extern "C" fn md_table_align(e: *const Engine) -> u32 {
     })
 }
 
+/// Whether the caret's column is written not to wrap (`:==`), in `*nowrap`; false outside a table
+/// and in Joplin mode.
+///
+/// # Safety
+/// `e` valid, `nowrap` writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_table_nowrap(e: *const Engine, nowrap: *mut bool) -> bool {
+    guard(move || match unsafe { &*e }.table_nowrap() {
+        Some(v) => {
+            unsafe { *nowrap = v };
+            true
+        }
+        None => false,
+    })
+}
+
 thread_local! {
     static HTML_OUT: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
