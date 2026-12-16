@@ -677,6 +677,18 @@ pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_hideT
     unsafe { md_hide_tap(e(h), x, y) }
 }
 
+/// What the context menu can do with hidden text (see `md_spoiler_action`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_spoilerAction(_: *mut JNIEnv, _: jclass, h: jlong) -> jint {
+    unsafe { md_spoiler_action(e(h)) as jint }
+}
+
+/// Hides the selection or unhides the hidden text at it (see `md_toggle_spoiler`).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_toggleSpoiler(_: *mut JNIEnv, _: jclass, h: jlong) -> jboolean {
+    unsafe { md_toggle_spoiler(e(h)) }
+}
+
 /// While editing, long formulas stay drawn with the caret at them (see `md_set_collapse_long_math`).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_tech_xvanturing_markdownengine_MdNative_setCollapseLongMath(_: *mut JNIEnv, _: jclass, h: jlong, on: jboolean, len: jint) {

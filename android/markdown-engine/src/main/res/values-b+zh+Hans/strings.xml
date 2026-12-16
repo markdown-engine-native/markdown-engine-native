@@ -15,4 +15,6 @@
     <string name="md_spell_no_suggestions">没有建议</string>
     <string name="md_spell_ignore">忽略</string>
     <string name="md_spell_add">添加到字典</string>
+    <string name="md_hide">遮住</string>
+    <string name="md_unhide">取消遮住</string>
 </resources>

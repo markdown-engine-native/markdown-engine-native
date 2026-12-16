@@ -1647,6 +1647,37 @@ pub unsafe extern "C" fn md_hide_tap(e: *mut Engine, x: f32, y: f32) -> bool {
     guard(move || unsafe { &mut *e }.hide_tap(x, y))
 }
 
+/// A right-click at document point (x, y), before the view shows its context menu: as
+/// md_mouse_down with one click, except that on the eye of hidden text the text is not shown and
+/// the caret goes after it (so md_spoiler_action offers to unhide it).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_context_press(e: *mut Engine, x: f32, y: f32) {
+    guard(move || unsafe { &mut *e }.context_press(x, y))
+}
+
+/// What the context menu can do with hidden text at the selection: MD_SPOILER_HIDE (wrap the
+/// selection in `||…||`), MD_SPOILER_UNHIDE (take the `||` off the hidden text holding the
+/// selection or the caret), or 0. Always 0 unless hidden content is on (md_set_hide) and editing.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_spoiler_action(e: *const Engine) -> u32 {
+    guard(move || unsafe { &*e }.spoiler_action().map_or(0, |a| a as u32))
+}
+
+/// Does what md_spoiler_action says, as one undo step (lay out again). True when the text changed.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_toggle_spoiler(e: *mut Engine) -> bool {
+    guard(move || unsafe { &mut *e }.toggle_spoiler())
+}
+
 // ---------------------------------------------------------------------------
 // Long formulas the host edits (see longmath.rs)
 // ---------------------------------------------------------------------------

@@ -125,6 +125,23 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             check(view.engine.selectedText == "hello", "a long press selects the word (\"${view.engine.selectedText}\")")
             check(view.handles == MarkdownView.Handles.SELECTION, "and shows the selection's handles (${view.handles})")
         }
+        // Hidden text (hideContent): the selection menu's Hide wraps the selection, Unhide takes it off.
+        step {
+            val t = "单位是 牛顿 吧\n"
+            view.setText(t)
+            val w = t.indexOf("牛顿")
+            view.engine.select(w, 2)
+            check(view.engine.spoilerAction == 0, "hideContent off: no Hide")
+            view.hideContent = true
+            view.engine.select(w, 2)
+            check(view.engine.spoilerAction == tech.xvanturing.markdownengine.MdEngine.SPOILER_HIDE, "a selection: Hide (${view.engine.spoilerAction})")
+            val before = changes
+            check(view.contextAction(MarkdownView.SPOILER_ITEM) && view.engine.source == "单位是 ||牛顿|| 吧\n" && changes == before + 1 && lastText == view.engine.source,
+                "Hide wraps the selection, onTextChange (${view.engine.source.replace("\n", "⏎")})")
+            check(view.engine.spoilerAction == tech.xvanturing.markdownengine.MdEngine.SPOILER_UNHIDE, "the caret after it: Unhide")
+            check(view.contextAction(MarkdownView.SPOILER_ITEM) && view.engine.source == t, "Unhide takes the bars off")
+            view.hideContent = false
+        }
         // A long press in Chinese selects the dictionary's word, not the whole run.
         val zh = "社会主义初级阶段\n"
         step {

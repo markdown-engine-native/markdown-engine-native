@@ -1113,7 +1113,7 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         let index = engine.index(at: p)
         let sel = engine.selectedRange
         if !(sel.length > 0 && index >= sel.location && index <= NSMaxRange(sel)) {
-            engine.mouseDown(p, clicks: 1, shift: false)
+            engine.contextPress(p)
             engineDidChange()
         }
         let menu = NSMenu()
@@ -1156,6 +1156,17 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         add(MDL("Cut"), #selector(cut(_:)), enabled: hasSel)
         add(MDL("Copy"), #selector(copy(_:)), enabled: hasSel)
         add(MDL("Paste"), #selector(paste(_:)), enabled: NSPasteboard.general.string(forType: .string) != nil)
+        // Hidden text (hideContent on): hide the selection, or unhide the hidden text at it.
+        switch engine.spoilerAction {
+        case .hide?:
+            menu.addItem(.separator())
+            add(MDL("Hide"), #selector(toggleSpoiler(_:)))
+        case .unhide?:
+            menu.addItem(.separator())
+            add(MDL("Unhide"), #selector(toggleSpoiler(_:)))
+        case nil:
+            break
+        }
         if let t = engine.tableState {
             menu.addItem(.separator())
             add(MDL("Insert Row Above"), #selector(tableAction(_:)), enabled: t.row > 0, tag: Int(MD_TABLE_ROW_ABOVE))
@@ -1189,6 +1200,12 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         addFoldItems()
         guard let customize = menuCustomizer else { return menu }
         return customize(menu, context)
+    }
+
+    /// Hides the selection (`||…||`) or unhides the hidden text at it (the context menu's
+    /// Hide / Unhide; `engine.spoilerAction` says which).
+    @objc public func toggleSpoiler(_ sender: Any?) {
+        if engine.toggleSpoiler() { engineDidChange() }
     }
 
     @objc private func tableAction(_ sender: NSMenuItem) {

@@ -15,4 +15,6 @@
     <string name="md_spell_no_suggestions">No suggestions</string>
     <string name="md_spell_ignore">Ignore</string>
     <string name="md_spell_add">Add to dictionary</string>
+    <string name="md_hide">Hide</string>
+    <string name="md_unhide">Unhide</string>
 </resources>

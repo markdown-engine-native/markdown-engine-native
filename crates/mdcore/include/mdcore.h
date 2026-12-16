@@ -412,6 +412,19 @@ void md_set_hide_all(MdEngine *e, bool shown);
 // folds / opens it (lay out again) and returns true; elsewhere nothing happens (false). For drawings
 // without md_mouse_down, which handles eyes and arrows itself.
 bool md_hide_tap(MdEngine *e, float x, float y);
+// A right-click at document point (x, y), before the view shows its context menu: as md_mouse_down
+// with one click, except that on the eye of hidden text the text is not shown and the caret goes
+// after it (so md_spoiler_action offers to unhide it).
+void md_context_press(MdEngine *e, float x, float y);
+// What the context menu can do with hidden text at the selection: MD_SPOILER_HIDE (wrap the selection
+// in `||…||`, `\|\|…\|\|` in a table cell), MD_SPOILER_UNHIDE (take the `||` off the hidden text
+// holding the selection or the caret), or 0 (nothing: hidden content off, read-only, nothing
+// selected, the selection over several paragraphs or cells, in code or a formula …).
+enum { MD_SPOILER_HIDE = 1, MD_SPOILER_UNHIDE = 2 };
+uint32_t md_spoiler_action(const MdEngine *e);
+// Does what md_spoiler_action says as one undo step (lay out again); true when the text changed.
+// Hiding puts the caret after the hidden text, unhiding selects the text that was hidden.
+bool md_toggle_spoiler(MdEngine *e);
 
 // Long formulas the host edits (off by default): while editing, a formula with more than `len`
 // characters of TeX stays drawn with the caret at it (no source, so a table does not change shape).

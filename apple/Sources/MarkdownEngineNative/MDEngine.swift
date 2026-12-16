@@ -325,6 +325,33 @@ public final class MDEngine {
     /// Shows (true) or hides (false) all hidden content, forgetting the eyes clicked.
     public func showAllHidden(_ shown: Bool) { md_set_hide_all(raw, shown) }
 
+    /// What the context menu can do with hidden text at the selection (only with `hideContent`
+    /// on, while editing).
+    public enum SpoilerAction {
+        /// Wrap the selection in `||…||` (`\|\|…\|\|` in a table cell).
+        case hide
+        /// Take the `||` off the hidden text holding the selection or the caret.
+        case unhide
+    }
+
+    /// `.hide`, `.unhide`, or nil: nothing selected, the selection over several paragraphs or
+    /// table cells, in code or a formula, cutting through a link or `**…**` markers …
+    public var spoilerAction: SpoilerAction? {
+        switch md_spoiler_action(raw) {
+        case UInt32(MD_SPOILER_HIDE): return .hide
+        case UInt32(MD_SPOILER_UNHIDE): return .unhide
+        default: return nil
+        }
+    }
+
+    /// Does what `spoilerAction` says as one undo step: hiding puts the caret after the hidden
+    /// text, unhiding selects the text that was hidden. True when the text changed.
+    @discardableResult public func toggleSpoiler() -> Bool { md_toggle_spoiler(raw) }
+
+    /// A right-click at `p` before a context menu: as `mouseDown`, but on the eye of hidden text
+    /// the caret goes after it instead of the text showing.
+    public func contextPress(_ p: CGPoint) { md_context_press(raw, Float(p.x), Float(p.y)) }
+
     // MARK: Long formulas the host edits
 
     /// While editing, a formula with more than `longMathLength` characters of TeX stays drawn

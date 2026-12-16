@@ -378,6 +378,16 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     /** A tap at document point (x, y) on an eye shows / hides its content, on a foldable callout's arrow folds / opens it (lay out again) and returns true; elsewhere false. */
     fun hideTap(x: Float, y: Float): Boolean = MdNative.hideTap(h(), x, y)
 
+    /**
+     * What the selection menu can do with hidden text: [SPOILER_HIDE] (wrap the selection in
+     * `||…||`), [SPOILER_UNHIDE] (take the `||` off the hidden text holding the selection or the
+     * caret), or 0. Always 0 unless hidden content is on and the text is editable.
+     */
+    val spoilerAction: Int get() = MdNative.spoilerAction(h())
+
+    /** Does what [spoilerAction] says as one undo step; true when the text changed. */
+    fun toggleSpoiler(): Boolean = MdNative.toggleSpoiler(h())
+
     /** While editing, formulas with more than [len] characters of TeX stay drawn with the caret at them (see [MarkdownView.collapseLongMath]). */
     fun setCollapseLongMath(on: Boolean, len: Int) = MdNative.setCollapseLongMath(h(), on, len)
 
@@ -501,6 +511,9 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
         const val CARDS_NEVER = 0
         const val CARDS_NARROW = 1
         const val CARDS_ALWAYS = 2
+        /** [spoilerAction]: hide the selection / unhide the hidden text at it. */
+        const val SPOILER_HIDE = 1
+        const val SPOILER_UNHIDE = 2
 
         /** The engine's colours are RGBA; Android's are ARGB. */
         fun argb(rgba: Int): Int = (rgba ushr 8) or (rgba shl 24)

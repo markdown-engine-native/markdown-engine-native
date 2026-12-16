@@ -1199,6 +1199,11 @@ open class MarkdownView internal constructor(
                     }
                 }
                 menu.add(0, android.R.id.selectAll, 4, android.R.string.selectAll)
+                // Hidden text ([hideContent] on): hide the selection, or unhide the hidden text at it.
+                when (if (editable) engine.spoilerAction else 0) {
+                    MdEngine.SPOILER_HIDE -> menu.add(0, SPOILER_ITEM, 5, R.string.md_hide)
+                    MdEngine.SPOILER_UNHIDE -> menu.add(0, SPOILER_ITEM, 5, R.string.md_unhide)
+                }
                 hostItems = if (selected) engine.selection.let { sel -> selectionMenuItems?.invoke(sel[0], sel[0] + sel[1]) }.orEmpty() else emptyList()
                 hostItems.forEachIndexed { k, (title, _) -> menu.add(0, HOST_ITEM + k, 10 + k, title) }
                 return true
@@ -1254,6 +1259,7 @@ open class MarkdownView internal constructor(
                 return performReceiveContent(ContentInfo.Builder(c, ContentInfo.SOURCE_CLIPBOARD).setFlags(flags).build()) == null
             }
             android.R.id.selectAll -> engine.command(MdCommand.SELECT_ALL)
+            SPOILER_ITEM -> if (!editable || !engine.toggleSpoiler()) return false
             else -> return false
         }
         afterChange()
@@ -1751,6 +1757,9 @@ open class MarkdownView internal constructor(
 
         /** Menu item ids of [selectionMenuItems] (after the view's own). */
         private const val HOST_ITEM = 0x4D440000
+
+        /** The selection menu's Hide / Unhide (hidden text, [hideContent]); also for [contextAction]. */
+        const val SPOILER_ITEM = 0x4D43FF00
 
         /** Marks what these views copied (an extra of the clip's description): pasting it back takes the Markdown, not the HTML. */
         const val MARKDOWN_FLAVOUR = "tech.xvanturing.markdownengine.markdown"

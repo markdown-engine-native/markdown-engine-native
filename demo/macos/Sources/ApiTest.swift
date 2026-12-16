@@ -36,6 +36,7 @@ enum ApiTest {
         linkIcons()
         longMath()
         hiddenContent()
+        hideMenu()
         revealOnRelease()
         findBar()
         findIndicatorText()
@@ -646,6 +647,55 @@ enum ApiTest {
             sv.hideContent = false
             check(sv.height(forWidth: 520) > h0 + 40, "hideContent off: ordinary callouts")
         }
+    }
+
+    /// The editor's context menu hides the selection (`||…||`) and unhides hidden text; a
+    /// right-click on an eye does not show the text.
+    private static func hideMenu() {
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let win = window(scroll)
+        win.makeFirstResponder(view)
+        let text = "单位是 牛顿 吧\n"
+        view.setText(text)
+        var changed = 0
+        view.onTextChange = { _ in changed += 1 }
+        let ns = text as NSString
+        func rightClick(_ r: CGRect) -> NSMenu? {
+            guard let ev = NSEvent.mouseEvent(with: .rightMouseDown, location: view.convert(NSPoint(x: r.midX, y: r.midY), to: nil), modifierFlags: [], timestamp: 0,
+                                              windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
+            return view.menu(for: ev)
+        }
+        func item(_ m: NSMenu?, _ key: String) -> NSMenuItem? { m?.items.first { $0.title == MDStrings.localize(key) } }
+        let word = ns.range(of: "牛顿")
+        view.select(word)
+        check(item(rightClick(engine.rangeRects(word).first ?? .zero), "Hide") == nil, "hideContent off: no Hide")
+        view.hideContent = true
+        view.select(word)
+        let menu = rightClick(engine.rangeRects(word).first ?? .zero)
+        check(item(menu, "Unhide") == nil, "a selection of plain text: no Unhide")
+        if let hide = item(menu, "Hide") {
+            _ = hide.target?.perform(hide.action, with: hide)
+        } else {
+            check(false, "a selection: the menu has Hide (\(menu?.items.map(\.title) ?? []))")
+        }
+        check(view.text == "单位是 ||牛顿|| 吧\n" && changed == 1, "Hide wraps the selection, one change (\(view.text.debugDescription))")
+        // Away from it, it is an eye; a right-click there offers Unhide and leaves it hidden.
+        view.select(NSRange(location: 0, length: 0))
+        let start = (view.text as NSString).range(of: "||").location
+        let eye = engine.rangeRects(NSRange(location: start, length: (view.text as NSString).length - start - 3)).first ?? .zero
+        let menu2 = rightClick(eye)
+        check(!engine.selectedRange.contains(start) || engine.selectedRange.length == 0, "the right-click put the caret next to it")
+        if let unhide = item(menu2, "Unhide") {
+            _ = unhide.target?.perform(unhide.action, with: unhide)
+        } else {
+            check(false, "on the eye: the menu has Unhide (\(menu2?.items.map(\.title) ?? []))")
+        }
+        check(view.text == text && changed == 2, "Unhide takes the bars off (\(view.text.debugDescription))")
+        engine.undo()
+        check(view.text == "单位是 ||牛顿|| 吧\n", "one undo brings the bars back")
     }
 
     /// Selecting with the mouse: markers are revealed at the release, not while the button is down

@@ -159,12 +159,12 @@ fn prose_block(b: &Block, out: &mut Vec<Range<usize>>) {
 }
 
 #[derive(Clone, Debug)]
-struct Change {
+pub(crate) struct Change {
     at: usize,
     removed: String,
     inserted: String,
     sel_before: (usize, usize),
-    sel_after: (usize, usize),
+    pub(crate) sel_after: (usize, usize),
     typing: bool,
     time: Instant,
 }
@@ -189,8 +189,8 @@ pub struct EditState {
     /// Where the composition started, the text it replaced, and the selection before it.
     compose: Option<(usize, String, (usize, usize))>,
     preferred_x: Option<f32>,
-    undo: Vec<Change>,
-    redo: Vec<Change>,
+    pub(crate) undo: Vec<Change>,
+    pub(crate) redo: Vec<Change>,
     drag: Drag,
     pub(crate) find: Option<Find>,
     /// An empty line Enter just made where the document has only a gap between two blocks (a
