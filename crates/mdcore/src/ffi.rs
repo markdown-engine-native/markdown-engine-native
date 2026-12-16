@@ -1144,13 +1144,22 @@ pub unsafe extern "C" fn md_fold_at_caret(e: *mut Engine, fold: bool) -> bool {
     guard(move || unsafe { &mut *e }.fold_at_caret(fold))
 }
 
-/// Folds every foldable heading, or opens them all.
+/// Folds every foldable heading and callout (`> [!x]-` / `> [!x]+`), or opens them all.
 ///
 /// # Safety
 /// `e` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn md_fold_all(e: *mut Engine, fold: bool) {
     guard(move || unsafe { &mut *e }.fold_all(fold))
+}
+
+/// Whether a heading or a foldable callout is folded (what md_fold_all(false) would open).
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_any_folded(e: *const Engine) -> bool {
+    guard(move || unsafe { &*e }.any_folded())
 }
 
 /// The document as text to read aloud (screen readers): what is shown, without Markdown's markers

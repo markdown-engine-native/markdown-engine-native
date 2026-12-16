@@ -7,6 +7,7 @@ pub mod access;
 pub mod aligned;
 pub mod aside;
 pub mod bidi;
+pub mod callout;
 pub mod clock;
 pub mod custom;
 pub mod details;

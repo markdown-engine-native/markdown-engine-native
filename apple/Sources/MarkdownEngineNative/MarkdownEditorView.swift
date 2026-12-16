@@ -1129,8 +1129,8 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         let context = engine.menuContext(at: p)
         func addFoldItems() {
             menu.addItem(.separator())
-            add(MDL("Fold All Headings"), #selector(foldAllHeadings(_:)))
-            add(MDL("Unfold All Headings"), #selector(unfoldAllHeadings(_:)), enabled: !engine.folds.isEmpty)
+            add(MDL("Fold All"), #selector(foldAllHeadings(_:)))
+            add(MDL("Unfold All"), #selector(unfoldAllHeadings(_:)), enabled: engine.anyFolded)
         }
         if !engine.isEditable {
             add(MDL("Copy"), #selector(copy(_:)), enabled: engine.hasSelection)

@@ -38,8 +38,8 @@ public enum MDStrings {
         "Align Center": "居中",
         "Align Right": "右对齐",
         "No Alignment": "不指定对齐",
-        "Fold All Headings": "折叠全部标题",
-        "Unfold All Headings": "展开全部标题",
+        "Fold All": "全部折叠",
+        "Unfold All": "全部展开",
     ]
 }
 

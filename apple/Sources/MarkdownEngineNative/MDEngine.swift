@@ -479,8 +479,11 @@ public final class MDEngine {
     /// Folds the innermost section holding the caret (`true`), or opens the folded heading the caret is on.
     @discardableResult public func foldAtCaret(_ fold: Bool) -> Bool { md_fold_at_caret(raw, fold) }
 
-    /// Folds every foldable heading, or opens them all.
+    /// Folds every foldable heading and callout (`> [!x]-` / `> [!x]+`), or opens them all.
     public func foldAll(_ fold: Bool) { md_fold_all(raw, fold) }
+
+    /// Whether a heading or a foldable callout is folded (what `foldAll(false)` would open).
+    public var anyFolded: Bool { md_any_folded(raw) }
 
     /// Increases with every fold change the user makes (not when `folds` is set).
     public var foldRevision: UInt64 { md_fold_revision(raw) }

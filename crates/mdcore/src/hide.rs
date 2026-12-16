@@ -194,9 +194,13 @@ impl Engine {
         });
     }
 
-    /// A tap at document point (x, y) on an eye shows or hides its content, nothing else (for
-    /// views drawn without the engine's mouse handling). True when it hit an eye.
+    /// A tap at document point (x, y) on an eye shows or hides its content, on a foldable
+    /// callout's arrow (callout.rs) folds or opens it, nothing else (for views drawn without the
+    /// engine's mouse handling). True when it hit one.
     pub fn hide_tap(&mut self, x: f32, y: f32) -> bool {
+        if let Some(start) = self.callout_at(x, y) {
+            return self.toggle_callout(start);
+        }
         match self.hide_at(x, y) {
             Some(start) => self.toggle_hide(start),
             None => false,

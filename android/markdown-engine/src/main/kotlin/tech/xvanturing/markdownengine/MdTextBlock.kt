@@ -159,7 +159,8 @@ class MdTextBlock @JvmOverloads constructor(
 
     /**
      * A tap at block point (x, y), in points as [linkAt]: on the eye of hidden content it shows or
-     * hides that content, calls [onChange] (the [height] may have changed) and returns true; elsewhere
+     * hides that content, on the arrow of a foldable callout (`> [!note]-` / `> [!note]+`) it folds or
+     * opens it; then it calls [onChange] (the [height] may have changed) and returns true. Elsewhere
      * it returns false and the host handles the tap as usual.
      */
     fun tap(x: Float, y: Float): Boolean {

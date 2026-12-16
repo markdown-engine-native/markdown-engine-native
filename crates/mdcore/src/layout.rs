@@ -100,6 +100,9 @@ pub enum TargetKind {
     Details,
     /// A hidden content's eye (hide.rs); `src` is the content's start.
     Hide,
+    /// The ▸ / ▾ of a foldable callout, or in a reader its title line (callout.rs); `src` is the
+    /// callout's start.
+    Callout,
     /// A table cell's whole area (its row's height, or its rows' when merged, × its columns'
     /// width); `src` is its content. A press there puts the caret in that cell.
     Cell,
@@ -184,6 +187,8 @@ pub(crate) enum BoxObj {
     /// The eye of hidden content (hide.rs), centred in the box: `slash` when the content shows
     /// (click to hide it). `bg` (not 0) fills the box as a pill (hidden content).
     Eye { slash: bool, color: u32, bg: u32 },
+    /// A foldable callout's arrow (callout.rs): ▾ open, ▸ folded (◂ right to left).
+    Chevron { open: bool, rtl: bool, color: u32 },
 }
 
 pub(crate) struct Placed {
@@ -567,6 +572,10 @@ pub struct Engine {
     /// `<details>` clicked open (or shut, for `open` ones), by block start; and every top-level
     /// `<details>` with whether it is folded now (details.rs).
     pub(crate) details_toggled: Vec<usize>,
+    /// Foldable callouts clicked folded or open, by block start; and every foldable callout with
+    /// whether it is folded now, in order (callout.rs).
+    pub(crate) callout_toggled: Vec<usize>,
+    pub(crate) callout_state: Vec<(usize, bool)>,
     /// Top-level blocks inside an open aligned HTML element (aligned.rs).
     pub(crate) aligned: Vec<(R, Align)>,
     /// Where the document's text is while it is laid out (`self.text` is moved out then): tells
@@ -687,6 +696,8 @@ impl Engine {
             bar_y: 0.0,
             folds: Vec::new(),
             details_toggled: Vec::new(),
+            callout_toggled: Vec::new(),
+            callout_state: Vec::new(),
             aligned: Vec::new(),
             own_src: 0,
             details_state: Vec::new(),
@@ -918,6 +929,7 @@ impl Engine {
         self.table_scroll.retain(|&(p, _)| p <= old.len() && p <= new.len() && old.as_bytes()[..p] == new[..p]);
         self.details_toggled.retain(|&p| p <= old.len() && p <= new.len() && old.as_bytes()[..p] == new[..p]);
         self.hide_toggled.retain(|&p| p <= old.len() && p <= new.len() && old.as_bytes()[..p] == new[..p]);
+        self.callout_toggled.retain(|&p| p <= old.len() && p <= new.len() && old.as_bytes()[..p] == new[..p]);
         // Another document: nothing folded (the host may set its folds again).
         self.folds.clear();
         self.fold_hover = None;
@@ -1139,6 +1151,8 @@ impl Engine {
                     (self.collapsing_urls(), self.link_infos.on, self.collapsing_math()).hash(&mut h);
                     // Hidden content shown or not (hide.rs).
                     self.hide_sig(&b.range).hash(&mut h);
+                    // Foldable callouts folded or open (callout.rs).
+                    self.callout_sig(&b.range).hash(&mut h);
                     // A link address a find opened in this block.
                     self.ed.expanded.as_ref().filter(|p| b.range.start <= p.start && p.end <= b.range.end).map(|p| (p.start - b.range.start, p.len())).hash(&mut h);
                     // `[x]` / `[^x]` are references only while something defines them.
@@ -1958,7 +1972,9 @@ impl Engine {
         let mut f = Flat::new(tw);
         // `> [!hide]` (hide.rs): an eye before the title shows / hides the content.
         let hide = self.hide_on && !self.joplin && crate::hide::is_hide(kind) && children.iter().any(|c| !matches!(c.kind, BlockKind::Blank { .. }));
-        let folded = hide && !self.hide_shown(start);
+        // `> [!x]-` / `> [!x]+` (callout.rs): folded or open, with an arrow after the title.
+        let fold = if lx.own && !hide { self.callout_state_at(start) } else { None };
+        let folded = (hide && !self.hide_shown(start)) || fold == Some(true);
         if hide {
             let side = (base * 0.95).round();
             let w = side + (base * 0.5).round();
@@ -1984,9 +2000,26 @@ impl Engine {
         } else {
             self.flatten(src, &title.nodes, &st, SpanState::default(), rv, &mut f);
         }
+        // The arrow, unless the line shows its source (the caret on it: the `+` / `-` show).
+        if let Some(folded) = fold.filter(|_| !rv.marks(line)) {
+            let side = (base * 0.95).round();
+            let w = side + (base * 0.6).round();
+            let key = {
+                let mut hs = FastHasher::default();
+                ("chevron", folded, rtl, side.to_bits(), w.to_bits(), color).hash(&mut hs);
+                hs.finish()
+            };
+            f.clicks.push((f.objs.len(), start..start, TargetKind::Callout));
+            f.push_box(BoxObj::Chevron { open: !folded, rtl, color }, key, line.end..line.end, SpanState::default(), w, side, icon_baseline(side, base));
+        }
         f.placeholder(header.end);
         let mark = lx.items.len();
         let r = self.place(f, &st, tw, tx, y + pad_y, lx, true);
+        // In a reader the whole title line folds and opens it (as a `<details>` summary).
+        if fold.is_some() && !self.editable {
+            let at = lx.rel(&(start..start));
+            lx.targets.push(Target { src: at, x: tx - 4.0, y: y + pad_y - 2.0, w: tw + 4.0, h: r.height + 4.0, kind: TargetKind::Callout });
+        }
         let mut h = pad_y + r.height;
         if !children.is_empty() && !folded {
             h += base * 0.35;
@@ -3815,6 +3848,18 @@ fn emit_layout(layout: &Layout<Paint>, objs: &[BoxObj], ox: f32, oy: f32, fonts:
                         }
                         let s = ib.height * if *bg != 0 { 0.8 } else { 1.0 };
                         fg.extend(eye_icon(ox + ib.x + (ib.width - s) / 2.0, oy + ib.y + (ib.height - s) / 2.0, s, *slash, *color));
+                    }
+                    Some(BoxObj::Chevron { open, rtl, color }) => {
+                        let s = ib.height;
+                        let (cx, cy, a) = (ox + ib.x + ib.width / 2.0, oy + ib.y + ib.height / 2.0, s * 0.26);
+                        let ops = if *open {
+                            vec![PathOp::Move(cx - a, cy - a * 0.45), PathOp::Line(cx + a, cy - a * 0.45), PathOp::Line(cx, cy + a * 0.75), PathOp::Close]
+                        } else if *rtl {
+                            vec![PathOp::Move(cx + a * 0.45, cy - a), PathOp::Line(cx - a * 0.75, cy), PathOp::Line(cx + a * 0.45, cy + a), PathOp::Close]
+                        } else {
+                            vec![PathOp::Move(cx - a * 0.45, cy - a), PathOp::Line(cx + a * 0.75, cy), PathOp::Line(cx - a * 0.45, cy + a), PathOp::Close]
+                        };
+                        fg.push(Item::Path { ops, color: *color, fill: true, width: 0.0 });
                     }
                     Some(BoxObj::Checkbox { checked, accent, muted }) => {
                         let s = ib.height;

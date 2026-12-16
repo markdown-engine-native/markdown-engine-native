@@ -258,7 +258,10 @@ bool md_link_at(MdEngine *e, float x, float y, uint32_t *kind, const uint8_t **t
 // to a heading inside one.
 bool md_set_hover(MdEngine *e, float x, float y);
 bool md_fold_at_caret(MdEngine *e, bool fold);
+// Folds every foldable heading and callout (`> [!x]-` / `> [!x]+`, callout.rs), or opens them all.
 void md_fold_all(MdEngine *e, bool fold);
+// Whether a heading or a foldable callout is folded (what md_fold_all(false) would open).
+bool md_any_folded(const MdEngine *e);
 uint64_t md_fold_revision(const MdEngine *e);
 size_t md_folds(const MdEngine *e, uint32_t *out, size_t cap);
 void md_set_folds(MdEngine *e, const uint32_t *positions, size_t n);
@@ -405,8 +408,9 @@ bool md_link_url_at(MdEngine *e, float x, float y, MdLinkUrl *out);
 // and forgets the clicks. Off, `||…||` is text and `[!hide]` an ordinary callout.
 void md_set_hide(MdEngine *e, bool on);
 void md_set_hide_all(MdEngine *e, bool shown);
-// A tap at document point (x, y) on an eye shows / hides its content (lay out again) and returns true;
-// elsewhere nothing happens (false). For drawings without md_mouse_down, which handles eyes itself.
+// A tap at document point (x, y) on an eye shows / hides its content, on a foldable callout's arrow
+// folds / opens it (lay out again) and returns true; elsewhere nothing happens (false). For drawings
+// without md_mouse_down, which handles eyes and arrows itself.
 bool md_hide_tap(MdEngine *e, float x, float y);
 
 // Long formulas the host edits (off by default): while editing, a formula with more than `len`

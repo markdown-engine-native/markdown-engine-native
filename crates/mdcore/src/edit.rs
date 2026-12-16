@@ -1933,6 +1933,13 @@ impl Engine {
             }
             return;
         }
+        // The ▸ / ▾ of a foldable callout (callout.rs).
+        if let Some(start) = self.callout_at(x, y) {
+            if !shift {
+                self.toggle_callout(start);
+            }
+            return;
+        }
         // The eye of hidden content (hide.rs): shows or hides it.
         if let Some(start) = self.hide_at(x, y) {
             if !shift {

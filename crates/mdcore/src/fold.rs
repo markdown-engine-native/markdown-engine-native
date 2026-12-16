@@ -61,6 +61,9 @@ impl Engine {
         // Hidden `> [!hide]` callouts' content too (hide.rs).
         let hide_hidden = self.hidden_by_hide();
         det_hidden.extend(hide_hidden);
+        // And folded `> [!x]-` callouts' (callout.rs).
+        let callout_hidden = self.callout_folds();
+        det_hidden.extend(callout_hidden);
         if self.folds.is_empty() && det_hidden.is_empty() && !self.stops_filtered {
             self.hidden.clear();
             return;
@@ -91,6 +94,7 @@ impl Engine {
         self.shift_table_scroll(at, removed, inserted);
         self.shift_details(at, removed, inserted);
         self.shift_hides(at, removed, inserted);
+        self.shift_callouts(at, removed, inserted);
         if self.folds.is_empty() {
             return;
         }
@@ -124,7 +128,7 @@ impl Engine {
         let secs = self.sections();
         let n = self.folds.len();
         self.folds.retain(|f| !secs.iter().any(|s| s.start == *f && (inside(lo, &s.hidden) || inside(hi, &s.hidden))));
-        let details = self.open_details_holding(lo, hi) | self.open_hides_holding(lo, hi);
+        let details = self.open_details_holding(lo, hi) | self.open_hides_holding(lo, hi) | self.open_callouts_holding(lo, hi);
         if self.folds.len() != n || details {
             self.fold_revision += 1;
             self.apply_folds();
@@ -139,7 +143,7 @@ impl Engine {
         let secs = self.sections();
         let n = self.folds.len();
         self.folds.retain(|f| !secs.iter().any(|s| s.start == *f && s.hidden.start <= p && p <= s.hidden.end));
-        let details = self.open_details_holding(p, p) | self.open_hides_holding(p, p);
+        let details = self.open_details_holding(p, p) | self.open_hides_holding(p, p) | self.open_callouts_holding(p, p);
         if self.folds.len() == n && !details {
             return false;
         }
@@ -222,17 +226,24 @@ impl Engine {
         }
     }
 
-    /// Folds every foldable heading, or opens them all.
+    /// Folds every foldable heading and callout (callout.rs), or opens them all.
     pub fn fold_all(&mut self, fold: bool) {
         let all: Vec<usize> = if fold { self.sections().iter().map(|s| s.start).collect() } else { Vec::new() };
-        if all == self.folds {
+        let callouts = self.fold_all_callouts(fold);
+        if all == self.folds && !callouts {
             return;
         }
         self.folds = all;
         self.fold_revision += 1;
         self.apply_folds();
         self.caret_out_of_folds();
+        self.caret_out_of_callouts();
         self.relayout();
+    }
+
+    /// Whether anything Unfold All would open is folded: a heading or a callout.
+    pub fn any_folded(&self) -> bool {
+        !self.folds.is_empty() || self.any_callout_folded()
     }
 
     /// Room for the arrows: they sit in the left page margin.
