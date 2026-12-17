@@ -39,6 +39,23 @@ pub fn u16_to_u8(s: &str, u16_pos: usize) -> usize {
     s.len()
 }
 
+/// UTF-8 offsets for UTF-16 `start` and `end` (`start <= end`) in one pass, each as
+/// `u16_to_u8` gives it.
+pub fn u16_span_to_u8(s: &str, start: usize, end: usize) -> (usize, usize) {
+    let mut n = 0;
+    let mut a = None;
+    for (i, c) in s.char_indices() {
+        if a.is_none() && n >= start {
+            a = Some(i);
+        }
+        if n >= end {
+            return (a.unwrap_or(i), i);
+        }
+        n += c.len_utf16();
+    }
+    (a.unwrap_or(s.len()), s.len())
+}
+
 pub fn len_u16(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()
 }
@@ -245,6 +262,12 @@ mod tests {
         assert_eq!(u8_to_u16(s, 4), 2); // after 中
         assert_eq!(u16_to_u8(s, 4), 8); // after 😀
         assert_eq!(u16_to_u8(s, 99), s.len());
+        // One pass gives what two calls give, inside a surrogate pair and past the end too.
+        for a in 0..8 {
+            for b in a..8 {
+                assert_eq!(u16_span_to_u8(s, a, b), (u16_to_u8(s, a), u16_to_u8(s, b)), "{a}..{b}");
+            }
+        }
     }
 
     #[test]

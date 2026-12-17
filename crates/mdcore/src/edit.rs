@@ -1723,17 +1723,36 @@ impl Engine {
     }
 
     /// Source ranges of plain prose (no code, formulas, link targets) in blocks intersecting
-    /// `y0..y1`, for spell checking. Adjacent pieces are merged.
+    /// `y0..y1`, for spell checking. Adjacent pieces are merged. What folding hides (sections,
+    /// callouts, `<details>`, hidden `[!hide]` content) is left out: folded blocks take no room,
+    /// so a folded document would otherwise put all of its text "in view".
     pub fn prose_ranges(&self, y0: f32, y1: f32) -> Vec<Range<usize>> {
+        // The hidden ranges as a sorted union (folds nest), to look up by binary search.
+        let mut hidden: Vec<Range<usize>> = self.hidden.clone();
+        hidden.sort_unstable_by_key(|h| h.start);
+        let mut union: Vec<Range<usize>> = Vec::with_capacity(hidden.len());
+        for h in hidden {
+            match union.last_mut() {
+                Some(l) if h.start <= l.end => l.end = l.end.max(h.end),
+                _ => union.push(h),
+            }
+        }
+        let is_hidden = |r: &Range<usize>| {
+            let k = union.partition_point(|h| h.start <= r.start);
+            k > 0 && r.end <= union[k - 1].end
+        };
         let start = self.placed.partition_point(|p| p.y + p.block.height < y0);
         let mut raw = Vec::new();
         for (i, p) in self.placed.iter().enumerate().skip(start) {
             if p.y > y1 {
                 break;
             }
-            if let Some(b) = self.doc.blocks.get(i) {
+            if let Some(b) = self.doc.blocks.get(i).filter(|b| !is_hidden(&b.range)) {
                 prose_block(b, &mut raw);
             }
+        }
+        if !union.is_empty() {
+            raw.retain(|r| !is_hidden(r));
         }
         let mut out: Vec<Range<usize>> = Vec::with_capacity(raw.len());
         for r in raw {
@@ -2115,7 +2134,8 @@ impl Engine {
     // -----------------------------------------------------------------------
 
     fn u16_range(&self, start: usize, len: usize) -> Range<usize> {
-        u16_to_u8(&self.text, start)..u16_to_u8(&self.text, start + len)
+        let (a, b) = crate::text::u16_span_to_u8(&self.text, start, start.saturating_add(len));
+        a..b
     }
 
     /// The host replaces `r` (bytes) with `text` as one undo step (a completion written back, a

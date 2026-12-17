@@ -332,4 +332,15 @@ mod tests {
         e.layout(600.0);
         assert!(!shown(&mut e, "内容"));
     }
+
+    #[test]
+    fn folded_content_is_not_spell_checked() {
+        let mut e = engine(DOC, true);
+        let prose = |e: &Engine| e.prose_ranges(f32::MIN, f32::MAX).iter().map(|r| DOC[r.clone()].to_string()).collect::<Vec<_>>().join("|");
+        let p = prose(&e);
+        assert!(p.contains("答案") && !p.contains("第二行"), "{p}");
+        assert!(p.contains("默认展开") && p.contains("不带加减号"), "{p}");
+        click(&mut e, 0);
+        assert!(prose(&e).contains("第二行"));
+    }
 }

@@ -293,6 +293,13 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     private var handledKey = false
     private var spellWork: DispatchWorkItem?
     private let spellTag = NSSpellChecker.uniqueSpellDocumentTag()
+    /// Misspelled words of the prose pieces checked so far (UTF-16 ranges in each), by text.
+    private var spellCache: [String: [NSRange]] = [:]
+    /// When the background check running started (nil: none), and the last one's number.
+    private var spellRunningSince: CFTimeInterval?
+    private var spellRequest = 0
+    /// Answers to requests before this one are dropped (see `forgetSpelling`).
+    private var spellValidFrom = 0
     private var observers: [NSObjectProtocol] = []
 
     public override var isFlipped: Bool { true }
@@ -645,25 +652,97 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
-    /// Checks the prose visible on screen (code, formulas and link targets are skipped by the
-    /// engine). The word the caret is in is left alone while typing.
+    /// Checks the prose seen on screen (±300 pt; code, formulas, link targets and folded content
+    /// are left out by the engine). The system checker runs in the background, all new pieces in
+    /// one call, and its answers are kept by text: scrolling back, folding and typing elsewhere
+    /// check nothing again, and pieces without non-CJK letters are never sent (Chinese is not
+    /// flagged). Each call has a large fixed cost in an app (a new word tokenizer, a round trip to
+    /// the spelling service), so calls are few and never on the main thread.
     private func runSpellCheck() {
         guard spellCheck else { return }
+        let pieces = visibleProse()
+        var todo: [String] = []
+        var seen = Set<String>()
+        for p in pieces where spellCache[p.text] == nil && seen.insert(p.text).inserted {
+            if Self.needsSpelling(p.text) { todo.append(p.text) } else { spellCache[p.text] = [] }
+        }
+        showMisspellings(pieces)
+        // One check at a time: the one running checks again when it returns.
+        if let since = spellRunningSince, CACurrentMediaTime() - since < 5 { return }
+        guard !todo.isEmpty else { return }
+        if spellCache.count > 5000 {
+            let shown = Set(pieces.map(\.text))
+            spellCache = spellCache.filter { shown.contains($0.key) }
+        }
+        // Pieces apart by a newline: no word runs from one into the next.
+        let sent = todo
+        let joined = sent.joined(separator: "\n")
+        spellRequest += 1
+        let request = spellRequest
+        spellRunningSince = CACurrentMediaTime()
+        NSSpellChecker.shared.requestChecking(
+            of: joined, range: NSRange(location: 0, length: (joined as NSString).length),
+            types: NSTextCheckingResult.CheckingType.spelling.rawValue,
+            options: nil, inSpellDocumentWithTag: spellTag
+        ) { [weak self] _, results, _, _ in
+            // Called on some other thread.
+            let found = results.map(\.range)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { self?.spellChecked(sent, joined: joined, found: found, request: request) }
+            }
+        }
+    }
+
+    /// The prose pieces in and near the visible part: UTF-16 location in the document and text.
+    private func visibleProse() -> [(location: Int, text: String)] {
         let vis = visibleRect.insetBy(dx: 0, dy: -300)
+        let ranges = engine.proseRanges(y0: vis.minY, y1: vis.maxY)
+        guard let lo = ranges.map(\.location).min(), let hi = ranges.map({ NSMaxRange($0) }).max() else { return [] }
+        // One substring for all of them (each call finds its position from the document's start).
+        let (s, got) = engine.substring(NSRange(location: lo, length: hi - lo))
+        let span = s as NSString
+        return ranges.compactMap { r in
+            let a = r.location - got.location
+            guard a >= 0, a + r.length <= span.length else { return nil }
+            return (r.location, span.substring(with: NSRange(location: a, length: r.length)))
+        }
+    }
+
+    /// The checker's answer for `pieces` (joined by newlines into `joined`).
+    private func spellChecked(_ pieces: [String], joined: String, found: [NSRange], request: Int) {
+        if request == spellRequest { spellRunningSince = nil }
+        // Asked before a word was ignored or learned: may flag it still.
+        guard request >= spellValidFrom else { return }
+        let all = joined as NSString
+        var starts: [Int] = []
+        var at = 0
+        for p in pieces {
+            starts.append(at)
+            at += (p as NSString).length + 1
+        }
+        var bad = [[NSRange]](repeating: [], count: pieces.count)
+        for r in found where r.location >= 0 && NSMaxRange(r) <= all.length {
+            guard let k = starts.lastIndex(where: { $0 <= r.location }) else { continue }
+            let rel = NSRange(location: r.location - starts[k], length: r.length)
+            guard NSMaxRange(rel) <= (pieces[k] as NSString).length else { continue }
+            // The checker can split mixed Chinese / Latin text into "words" (`排版：parley`) and
+            // flag them; Chinese is never flagged.
+            if all.substring(with: r).unicodeScalars.contains(where: { Self.isCJK($0) }) { continue }
+            bad[k].append(rel)
+        }
+        for (k, p) in pieces.enumerated() { spellCache[p] = bad[k] }
+        // Shows them, and checks what came into view or changed meanwhile.
+        runSpellCheck()
+    }
+
+    /// Underlines the known misspellings of `pieces`. The word the caret is in is left alone
+    /// while typing.
+    private func showMisspellings(_ pieces: [(location: Int, text: String)]) {
         let sel = engine.selectedRange
         var found: [NSRange] = []
-        for r in engine.proseRanges(y0: vis.minY, y1: vis.maxY) {
-            let (s, _) = engine.substring(r)
-            let results = NSSpellChecker.shared.check(
-                s, range: NSRange(location: 0, length: (s as NSString).length),
-                types: NSTextCheckingResult.CheckingType.spelling.rawValue,
-                options: nil, inSpellDocumentWithTag: spellTag, orthography: nil, wordCount: nil)
-            for res in results {
-                // The checker can split mixed Chinese / Latin text into "words" (`排版：parley`) and
-                // flag them; Chinese is never flagged.
-                let word = (s as NSString).substring(with: res.range)
-                if word.unicodeScalars.contains(where: { Self.isCJK($0) }) { continue }
-                let dr = NSRange(location: r.location + res.range.location, length: res.range.length)
+        for p in pieces {
+            for r in spellCache[p.text] ?? [] {
+                let dr = NSRange(location: p.location + r.location, length: r.length)
                 if sel.length == 0, sel.location >= dr.location, sel.location <= NSMaxRange(dr) { continue }
                 found.append(dr)
             }
@@ -672,6 +751,20 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
             misspelled = found
             needsDisplay = true
         }
+    }
+
+    /// A word was ignored or learned: every answer so far, and those still on their way, may
+    /// flag it.
+    private func forgetSpelling() {
+        spellCache = [:]
+        spellRunningSince = nil
+        spellValidFrom = spellRequest + 1
+    }
+
+    /// Whether the checker could flag anything in `s`: letters other than Chinese, Japanese or
+    /// Korean ones.
+    private static func needsSpelling(_ s: String) -> Bool {
+        s.unicodeScalars.contains { $0.properties.isAlphabetic && !isCJK($0) }
     }
 
     private static func isCJK(_ u: Unicode.Scalar) -> Bool {
@@ -691,12 +784,14 @@ public final class MarkdownEditorView: NSView, NSTextInputClient, NSMenuItemVali
     @objc private func ignoreSpelling(_ sender: NSMenuItem) {
         guard let w = sender.representedObject as? String else { return }
         NSSpellChecker.shared.ignoreWord(w, inSpellDocumentWithTag: spellTag)
+        forgetSpelling()
         runSpellCheck()
     }
 
     @objc private func learnSpelling(_ sender: NSMenuItem) {
         guard let w = sender.representedObject as? String else { return }
         NSSpellChecker.shared.learnWord(w)
+        forgetSpelling()
         runSpellCheck()
     }
 

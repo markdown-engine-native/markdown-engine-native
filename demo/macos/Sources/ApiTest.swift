@@ -2,6 +2,7 @@ import AppKit
 import CMarkdownEngineNative
 import ImageIO
 import MarkdownEngineNative
+import QuartzCore
 import UniformTypeIdentifiers
 
 /// Checks the MarkdownEngineNative package's host interface (what an app like UniReader calls)
@@ -38,6 +39,7 @@ enum ApiTest {
         hiddenContent()
         hideMenu()
         tableNowrapMenu()
+        spelling()
         revealOnRelease()
         findBar()
         findIndicatorText()
@@ -697,6 +699,65 @@ enum ApiTest {
         check(view.text == text && changed == 2, "Unhide takes the bars off (\(view.text.debugDescription))")
         engine.undo()
         check(view.text == "单位是 ||牛顿|| 吧\n", "one undo brings the bars back")
+    }
+
+    /// Spelling is checked in the background: a misspelled word gets the spelling items in the
+    /// context menu, Chinese is not flagged, Ignore Spelling takes the underline away, and a
+    /// fold or a scroll does not hold the main thread up.
+    private static func spelling() {
+        let engine = MDEngine(dark: false, baseSize: 15)
+        let view = MarkdownEditorView(engine: engine)
+        let scroll = view.makeScrollView()
+        scroll.frame = NSRect(x: 0, y: 0, width: 640, height: 480)
+        let win = window(scroll)
+        win.makeFirstResponder(view)
+        var text = "# 第一节\n\nThis sentence has a wrnog word 和中文。\n\n"
+        for k in 0..<300 { text += "## 小节 \(k)\n\n第 \(k) 段中文没有字母，Some Englsh txt \(k) here.\n\n" }
+        view.setText(text)
+        view.select(NSRange(location: 0, length: 0))
+        let ns = text as NSString
+        func menu(at word: NSRange) -> NSMenu? {
+            let r = engine.rangeRects(word).first ?? .zero
+            guard let ev = NSEvent.mouseEvent(with: .rightMouseDown, location: view.convert(NSPoint(x: r.midX, y: r.midY), to: nil), modifierFlags: [], timestamp: 0,
+                                              windowNumber: win.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) else { return nil }
+            return view.menu(for: ev)
+        }
+        func ignoreItem(_ word: NSRange) -> NSMenuItem? { menu(at: word)?.items.first { $0.title == MDStrings.localize("Ignore Spelling") } }
+        func ignoreItem(_ word: String) -> NSMenuItem? { ignoreItem(ns.range(of: word)) }
+        // A right-click puts the caret in the word, and the word the caret is in is not
+        // underlined: wait with the caret elsewhere, then look once.
+        func settle() {
+            view.select(NSRange(location: 0, length: 0))
+            RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        }
+        settle()
+        check(ignoreItem("wrnog") != nil, "a misspelled word gets Ignore Spelling in its menu")
+        settle()
+        check(ignoreItem("中文") == nil && ignoreItem("sentence") == nil && ignoreItem("word") == nil, "Chinese and right words are not flagged")
+        settle()
+        if let item = ignoreItem("wrnog") {
+            _ = item.target?.perform(item.action, with: item)
+            settle()
+            check(ignoreItem("wrnog") == nil, "Ignore Spelling takes the word's underline away")
+        }
+        // Folding everything brings 300 sections' worth into view; the work after it stays off
+        // the main thread (the checker used to run there, once per piece of prose).
+        engine.foldAll(true)
+        view.engineDidChange(scroll: false)
+        var longest: CFTimeInterval = 0
+        let end = Date().addingTimeInterval(1.5)
+        while Date() < end {
+            let t0 = CACurrentMediaTime()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            longest = max(longest, CACurrentMediaTime() - t0)
+        }
+        check(longest < 0.1, "after Fold All the main thread is never busy long (longest \(Int(longest * 1000)) ms)")
+        engine.foldAll(false)
+        view.engineDidChange(scroll: false)
+        let later = ns.range(of: "Englsh txt 150 ")
+        view.scroll(NSPoint(x: 0, y: (engine.rangeRects(later).first?.minY ?? 0) - 100))
+        RunLoop.main.run(until: Date().addingTimeInterval(1.2))
+        check(ignoreItem(NSRange(location: later.location, length: 6)) != nil, "after scrolling the words now in view are checked")
     }
 
     /// The table menu's "Don't Wrap Column": checked as the delimiter row says, switches `-` / `=`.

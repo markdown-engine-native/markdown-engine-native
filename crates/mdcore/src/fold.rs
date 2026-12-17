@@ -436,6 +436,19 @@ mod tests {
     }
 
     #[test]
+    fn folded_sections_are_not_spell_checked() {
+        let mut e = engine();
+        let words = |e: &Engine| -> Vec<String> { e.prose_ranges(f32::MIN, f32::MAX).iter().map(|r| DOC[r.clone()].to_string()).collect() };
+        assert_eq!(words(&e), ["A", "one", "B", "two", "C", "three"]);
+        e.toggle_fold(0);
+        e.layout(640.0);
+        assert_eq!(words(&e), ["A", "C", "three"]);
+        e.fold_all(true);
+        e.layout(640.0);
+        assert_eq!(words(&e), ["A", "C"]);
+    }
+
+    #[test]
     fn arrows_toggle_on_click() {
         let mut e = engine();
         e.page.left = 40.0;
