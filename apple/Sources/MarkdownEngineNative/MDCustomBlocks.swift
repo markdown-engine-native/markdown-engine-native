@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 
 /// What a custom block's view may do with its block.
 public struct MDCustomBlockContext {
@@ -29,13 +33,13 @@ public protocol MDCustomBlockProvider: AnyObject {
     func height(source: String, width: CGFloat) -> CGFloat
     /// The interactive view shown over the block in an editor. Clicks it does not handle reach the
     /// editor, which then puts the caret in the block's source.
-    func makeView(source: String, width: CGFloat, context: MDCustomBlockContext) -> NSView
+    func makeView(source: String, width: CGFloat, context: MDCustomBlockContext) -> MDView
     /// A still picture for read-only views. The default draws `makeView` offscreen.
-    func snapshot(source: String, size: CGSize, appearance: NSAppearance) -> CGImage?
+    func snapshot(source: String, size: CGSize, appearance: MDAppearance) -> CGImage?
 }
 
 public extension MDCustomBlockProvider {
-    func snapshot(source: String, size: CGSize, appearance: NSAppearance) -> CGImage? {
+    func snapshot(source: String, size: CGSize, appearance: MDAppearance) -> CGImage? {
         let view = makeView(source: source, width: size.width, context: MDCustomBlockContext(id: 0, replaceSource: { _ in }, editSource: {}))
         return MDCustomBlocks.render(view, size: size, appearance: appearance)
     }
@@ -48,7 +52,7 @@ public extension MDCustomBlockProvider {
 public final class MDCustomBlocks {
     private let engine: MDEngine
     private var providers: [String: MDCustomBlockProvider] = [:]
-    private var views: [UInt32: NSView] = [:]
+    private var views: [UInt32: MDView] = [:]
     private var snapshots: [String: CGImage] = [:]
     /// Set by the view showing the blocks.
     var replaceSource: ((UInt32, String) -> Void)?
@@ -78,11 +82,11 @@ public final class MDCustomBlocks {
 
     /// Puts a view on every custom block (in `container`'s coordinates = document coordinates),
     /// reusing the views of blocks still there and removing the others.
-    public func sync(in container: NSView) {
+    public func sync(in container: MDView) {
         var keep = Set<UInt32>()
         for f in engine.customFrames() {
             keep.insert(f.id)
-            let view: NSView
+            let view: MDView
             if let v = views[f.id] {
                 view = v
             } else {
@@ -113,10 +117,15 @@ public final class MDCustomBlocks {
 
     /// Draws snapshots of the blocks intersecting `visible` (document coordinates, y down) —
     /// what read-only views and offscreen pictures use.
-    public func drawSnapshots(in ctx: CGContext, visible: CGRect, appearance: NSAppearance) {
+    public func drawSnapshots(in ctx: CGContext, visible: CGRect, appearance: MDAppearance) {
+        #if os(macOS)
+        let look = appearance.name.rawValue
+        #else
+        let look = appearance.userInterfaceStyle == .dark ? "dark" : "light"
+        #endif
         for f in engine.customFrames() where f.rect.intersects(visible) {
             guard let info = engine.customInfo(f.id), let p = providers[info.lang.lowercased()] else { continue }
-            let key = "\(f.id)/\(Int(f.rect.width))x\(Int(f.rect.height))/\(appearance.name.rawValue)"
+            let key = "\(f.id)/\(Int(f.rect.width))x\(Int(f.rect.height))/\(look)"
             let image: CGImage
             if let cached = snapshots[key] {
                 image = cached
@@ -138,7 +147,7 @@ public final class MDCustomBlocks {
     /// A view drawn offscreen at `size` (Retina scale) under `appearance`.
     /// Drawn into its own bitmap (not through the window's display machinery), so it also works
     /// while another view is drawing.
-    public static func render(_ view: NSView, size: CGSize, appearance: NSAppearance, scale: CGFloat = 2) -> CGImage? {
+    public static func render(_ view: MDView, size: CGSize, appearance: MDAppearance, scale: CGFloat = 2) -> CGImage? {
         guard size.width >= 1, size.height >= 1,
               let space = CGColorSpace(name: CGColorSpace.sRGB),
               let ctx = CGContext(data: nil, width: Int((size.width * scale).rounded(.up)), height: Int((size.height * scale).rounded(.up)),
@@ -146,6 +155,7 @@ public final class MDCustomBlocks {
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
         else { return nil }
         view.frame = CGRect(origin: .zero, size: size)
+        #if os(macOS)
         view.appearance = appearance
         view.layoutSubtreeIfNeeded()
         ctx.scaleBy(x: scale, y: scale)
@@ -154,6 +164,15 @@ public final class MDCustomBlocks {
         NSGraphicsContext.current = ns
         appearance.performAsCurrentDrawingAppearance { view.displayIgnoringOpacity(view.bounds, in: ns) }
         NSGraphicsContext.restoreGraphicsState()
+        #else
+        view.overrideUserInterfaceStyle = appearance.userInterfaceStyle
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        // UIKit draws with y pointing down.
+        ctx.translateBy(x: 0, y: CGFloat(ctx.height))
+        ctx.scaleBy(x: scale, y: -scale)
+        view.traitCollection.performAsCurrent { view.layer.render(in: ctx) }
+        #endif
         return ctx.makeImage()
     }
 }

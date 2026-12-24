@@ -3,7 +3,7 @@
 [English](README.md) | 简体中文
 
 从零写的 Markdown 编辑与显示引擎。写的时候就是排好版的样子，光标移到哪里，哪里才露出 Markdown 标记，
-和 Typora、Obsidian 的实时预览一样。目标是同一个核心用在 macOS、安卓和 Windows 上。
+和 Typora、Obsidian 的实时预览一样。目标是同一个核心用在 macOS、iOS、安卓、网页和 Windows 上。
 
 ![预览](docs/images/zh/preview.png)
 
@@ -35,7 +35,7 @@
 
 ## 现状
 
-早期版本。macOS 有 Swift 包和演示程序，可以打开、编辑、保存 Markdown 文件；安卓（12 及以上）有第一版的编辑视图和演示程序；网页有第一版的编辑视图（Chrome、Edge、Firefox、Safari，字体可以用网页自己的字体、电脑上装的字体或随包的开源字体）。各平台显示和编辑用的是同一个核心；Windows 还没有开始。
+早期版本。macOS 有 Swift 包和演示程序，可以打开、编辑、保存 Markdown 文件；安卓（12 及以上）有第一版的编辑视图和演示程序；iOS 和 iPadOS（17 及以上）有只读视图；网页有第一版的编辑视图（Chrome、Edge、Firefox、Safari，字体可以用网页自己的字体、电脑上装的字体或随包的开源字体）。各平台显示和编辑用的是同一个核心；Windows 还没有开始。
 
 ## 试用
 

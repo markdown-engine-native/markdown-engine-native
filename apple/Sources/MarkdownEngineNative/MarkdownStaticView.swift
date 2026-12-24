@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import CMarkdownEngineNative
 
@@ -376,3 +377,4 @@ public final class MarkdownStaticView: NSView, NSMenuItemValidation {
         item.action == #selector(copy(_:)) ? engine.hasSelection : true
     }
 }
+#endif

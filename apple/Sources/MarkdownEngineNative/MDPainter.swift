@@ -1,6 +1,7 @@
-import AppKit
 import CMarkdownEngineNative
+import CoreGraphics
 import CoreText
+import Foundation
 
 /// Native font objects for the engine's font ids. The font bytes belong to the Rust engine (it
 /// keeps them alive as long as it lives), so they are wrapped without copying.
@@ -24,12 +25,17 @@ public final class MDFontCache {
 
     private func descriptor(_ id: UInt32) -> CTFontDescriptor? {
         if let d = descriptors[id] { return d }
-        guard let info = engine.font(id), let bytes = info.data,
-              let data = CFDataCreateWithBytesNoCopy(nil, bytes, info.len, kCFAllocatorNull)
-        else { return nil }
-        let all = CTFontManagerCreateFontDescriptorsFromData(data) as NSArray
-        guard all.count > 0 else { return nil }
-        var d = all[min(Int(info.index), all.count - 1)] as! CTFontDescriptor
+        guard let info = engine.font(id), let bytes = info.data else { return nil }
+        var d: CTFontDescriptor
+        if let name = MDSystemFonts.drawnWith(bytes, info.len) {
+            // Laid out with a copy without outlines: the system's own font draws it.
+            d = CTFontDescriptorCreateWithNameAndSize(name as CFString, 0)
+        } else {
+            guard let data = CFDataCreateWithBytesNoCopy(nil, bytes, info.len, kCFAllocatorNull) else { return nil }
+            let all = CTFontManagerCreateFontDescriptorsFromData(data) as NSArray
+            guard all.count > 0 else { return nil }
+            d = all[min(Int(info.index), all.count - 1)] as! CTFontDescriptor
+        }
         for k in 0..<Int(info.var_count) {
             d = CTFontDescriptorCreateCopyWithVariation(d, NSNumber(value: info.var_tags[k]) as CFNumber, CGFloat(info.var_values[k]))
         }
@@ -121,10 +127,7 @@ public enum MDPainter {
                 let rect = CGRect(x: CGFloat(c.x), y: CGFloat(c.y), width: CGFloat(c.w), height: CGFloat(c.h))
                 if let svg = images?.vector(c.font) {
                     // Vectors: drawn at whatever size and scale (the context is flipped).
-                    NSGraphicsContext.saveGraphicsState()
-                    NSGraphicsContext.current = NSGraphicsContext(cgContext: ctx, flipped: true)
-                    svg.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-                    NSGraphicsContext.restoreGraphicsState()
+                    drawPlatformImage(svg, in: rect, ctx)
                 } else if let img = images?.picture(c.font) {
                     // The view is flipped; images are drawn y-up.
                     ctx.saveGState()

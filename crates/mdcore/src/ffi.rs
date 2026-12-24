@@ -2177,6 +2177,31 @@ pub unsafe extern "C" fn md_set_table_cards(e: *mut Engine, mode: u32) {
     })
 }
 
+/// The host draws the selection itself (iOS: the system, with its handles): md_paint leaves it out.
+/// Off by default. The marked text's underline, find matches and highlights are painted as always.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_set_host_selection(e: *mut Engine, on: bool) {
+    guard(move || {
+        let e = unsafe { &mut *e };
+        e.host_selection = on;
+    })
+}
+
+/// Whether a press at document point (x, y) works something drawn there (a fold arrow, the eye of
+/// hidden content, the ▸ of a `<details>` or a foldable callout, a properties button, an editor's
+/// checkbox) rather than placing the caret: md_mouse there does it. For touch screens, where a tap
+/// elsewhere belongs to the system's text selection or to the view around this one.
+///
+/// # Safety
+/// `e` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn md_control_at(e: *mut Engine, x: f32, y: f32) -> bool {
+    guard(move || unsafe { &mut *e }.control_at(x, y))
+}
+
 /// Whether the last layout left lines out (`md_set_max_lines`).
 ///
 /// # Safety

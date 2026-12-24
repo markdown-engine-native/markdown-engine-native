@@ -1,3 +1,4 @@
+#if os(macOS)
 import AppKit
 import CMarkdownEngineNative
 
@@ -139,3 +140,4 @@ extension MarkdownEditorView: NSTextFinderClient {
         finderTextChanged()
     }
 }
+#endif

@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import ImageIO
 
 /// The host half of image support (see `crates/mdcore/src/image.rs`): after each layout the
@@ -11,7 +15,7 @@ import ImageIO
 /// view lays out again when they arrive. Animated pictures (GIF, animated PNG / WebP / HEIC) play
 /// while they are on screen, frame by frame at their own pace, unless the system asks for reduced
 /// motion. SVG is read by the system (`NSImage`) and drawn as vectors (sharp at any size); where the
-/// system cannot read it, it shows as a placeholder. With a `vault`, a picture not found next to the
+/// system cannot read it, it shows as a placeholder (iOS cannot: give it a `decodeSVG`). With a `vault`, a picture not found next to the
 /// document is looked up there by name (Obsidian's attachments). Main thread only.
 public final class MDImageLoader {
     public enum Mode {
@@ -43,7 +47,21 @@ public final class MDImageLoader {
     /// rectangles (in the coordinates they were drawn in) to draw again.
     public var onFrame: (([CGRect]) -> Void)?
     /// Animated pictures play (off: their first frame). Starts off when the system asks for reduced motion.
-    public var animates = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+    public var animates = !MDImageLoader.reduceMotion
+
+    private static var reduceMotion: Bool {
+        #if os(macOS)
+        return NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        #else
+        return UIAccessibility.isReduceMotionEnabled
+        #endif
+    }
+
+    #if !os(macOS)
+    /// Reads an SVG file's data as a picture (its `size` is the natural size), e.g. with a library of
+    /// the host's: UIKit has no public way to. Without it SVG shows as a placeholder.
+    public var decodeSVG: ((Data) -> UIImage?)?
+    #endif
 
     private var files: [UInt32: URL] = [:]
     private var pictures: [UInt32: CGImage] = [:]
@@ -52,7 +70,7 @@ public final class MDImageLoader {
     /// Web pictures' bytes (for the picture viewer).
     private var webData: [UInt32: Data] = [:]
     /// SVG pictures, drawn as vectors.
-    private var vectors: [UInt32: NSImage] = [:]
+    private var vectors: [UInt32: MDImage] = [:]
 
     private struct Animation {
         let source: CGImageSource
@@ -133,7 +151,7 @@ public final class MDImageLoader {
                     files[id] = url
                     if let size = Self.pixelSize(of: url) {
                         engine.setImageSize(id, size)
-                    } else if let svg = Self.svg(url: url) {
+                    } else if let svg = svg(url: url) {
                         vectors[id] = svg
                         engine.setImageSize(id, Self.naturalSize(svg))
                     } else {
@@ -175,23 +193,36 @@ public final class MDImageLoader {
     }
 
     /// An SVG picture, drawn as vectors (nil for anything else, or when the system cannot read it).
-    public func vector(_ id: UInt32) -> NSImage? {
+    public func vector(_ id: UInt32) -> MDImage? {
         vectors[id]
     }
 
-    private static func svg(url: URL) -> NSImage? {
+    #if os(macOS)
+    private func svg(url: URL) -> NSImage? {
         guard ["svg", "svgz"].contains(url.pathExtension.lowercased()), let img = NSImage(contentsOf: url), img.isValid else { return nil }
         return img
     }
 
-    private static func svg(data: Data, url: URL) -> NSImage? {
+    private func svg(data: Data, url: URL) -> NSImage? {
         let head = String(decoding: data.prefix(512), as: UTF8.self)
         guard url.pathExtension.lowercased() == "svg" || head.contains("<svg"), let img = NSImage(data: data), img.isValid else { return nil }
         return img
     }
+    #else
+    private func svg(url: URL) -> UIImage? {
+        guard ["svg", "svgz"].contains(url.pathExtension.lowercased()), let data = try? Data(contentsOf: url) else { return nil }
+        return decodeSVG?(data)
+    }
+
+    private func svg(data: Data, url: URL) -> UIImage? {
+        let head = String(decoding: data.prefix(512), as: UTF8.self)
+        guard url.pathExtension.lowercased() == "svg" || head.contains("<svg") else { return nil }
+        return decodeSVG?(data)
+    }
+    #endif
 
     /// An SVG's own size (its width and height, else its viewBox); 300 × 150 without either, as browsers.
-    private static func naturalSize(_ img: NSImage) -> CGSize {
+    private static func naturalSize(_ img: MDImage) -> CGSize {
         img.size.width > 0 && img.size.height > 0 ? img.size : CGSize(width: 300, height: 150)
     }
 
@@ -219,10 +250,28 @@ public final class MDImageLoader {
     }
 
     /// A full-size copy of picture `id` for the picture viewer (animated ones play there too).
-    public func viewerImage(_ id: UInt32) -> NSImage? {
+    public func viewerImage(_ id: UInt32) -> MDImage? {
+        #if os(macOS)
         if let url = files[id] { return NSImage(contentsOf: url) }
         if let data = webData[id] { return NSImage(data: data) }
         return pictures[id].map { NSImage(cgImage: $0, size: .zero) }
+        #else
+        if let svg = vectors[id] { return svg }
+        if animates, let a = animations[id] {
+            // All frames for the viewer, each repeated in proportion to its delay (UIKit shows
+            // every frame equally long).
+            let step = max(0.02, a.delays.min() ?? 0.1)
+            var frames: [UIImage] = []
+            for (i, d) in a.delays.enumerated() {
+                guard let f = a.frames[i] ?? decode(a.source, index: i) else { continue }
+                frames += Array(repeating: UIImage(cgImage: f), count: min(100, max(1, Int((d / step).rounded()))))
+            }
+            return UIImage.animatedImage(with: frames, duration: Double(frames.count) * step)
+        }
+        if let url = files[id], let img = UIImage(contentsOfFile: url.path) { return img }
+        if let data = webData[id], let img = UIImage(data: data) { return img }
+        return pictures[id].map { UIImage(cgImage: $0) }
+        #endif
     }
 
     /// Remembers `src` as an animation when it has several frames.
@@ -329,7 +378,7 @@ public final class MDImageLoader {
                     self.webData[id] = data
                     self.watchAnimation(id, src)
                     self.engine.setImageSize(id, size)
-                } else if let data, let svg = Self.svg(data: data, url: url) {
+                } else if let data, let svg = self.svg(data: data, url: url) {
                     self.vectors[id] = svg
                     self.webData[id] = data
                     self.engine.setImageSize(id, Self.naturalSize(svg))

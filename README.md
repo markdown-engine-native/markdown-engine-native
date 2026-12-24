@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-A Markdown editor and viewer engine written from scratch. What you type is laid out as you type it; Markdown markers show only where the caret is, as in the live preview of Typora and Obsidian. One core is meant to serve macOS, Android, the web and Windows.
+A Markdown editor and viewer engine written from scratch. What you type is laid out as you type it; Markdown markers show only where the caret is, as in the live preview of Typora and Obsidian. One core is meant to serve macOS, iOS, Android, the web and Windows.
 
 ![Preview](docs/images/en/preview.png)
 
@@ -34,7 +34,7 @@ A Markdown editor and viewer engine written from scratch. What you type is laid 
 
 ## Status
 
-Early versions. macOS has a Swift package and a demo app that open, edit and save Markdown files; Android (12 and later) has a first editor view and a demo app; the web has a first editor view (Chrome, Edge, Firefox, Safari; fonts can be the page's own web fonts, fonts installed on the computer, or the open fonts that come with the package). All platforms display and edit with the same core; Windows has not started yet.
+Early versions. macOS has a Swift package and a demo app that open, edit and save Markdown files; Android (12 and later) has a first editor view and a demo app; iOS and iPadOS (17 and later) have a read-only view; the web has a first editor view (Chrome, Edge, Firefox, Safari; fonts can be the page's own web fonts, fonts installed on the computer, or the open fonts that come with the package). All platforms display and edit with the same core; Windows has not started yet.
 
 ## Trying it
 

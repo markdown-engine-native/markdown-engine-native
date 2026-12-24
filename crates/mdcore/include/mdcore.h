@@ -547,6 +547,13 @@ void md_set_max_lines(MdEngine *e, uint32_t lines);
 // 0 never (default: they scroll sideways), 1 on narrow columns (a phone held upright), 2 always.
 void md_set_table_cards(MdEngine *e, uint32_t mode);
 bool md_truncated(const MdEngine *e);
+// The host draws the selection itself (iOS: the system, with its handles): md_paint leaves it out. Off
+// by default; the marked text's underline, find matches and highlights are painted as always.
+void md_set_host_selection(MdEngine *e, bool on);
+// Whether a press at document point (x, y) works something drawn there (a fold arrow, the eye of hidden
+// content, the arrow of a <details> or a foldable callout, a properties button, an editor's checkbox)
+// rather than placing the caret; md_mouse there does it.
+bool md_control_at(MdEngine *e, float x, float y);
 
 // Highlights under the text (UTF-16 ranges, 0xRRGGBBAA), replacing the previous set; count 0 clears.
 // They do not follow edits: meant for read-only views.

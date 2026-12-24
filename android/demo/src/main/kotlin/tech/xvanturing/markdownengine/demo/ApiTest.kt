@@ -279,7 +279,9 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             touch(MotionEvent.ACTION_UP, x, y)
         }
         step {
-            view.tableCards = tech.xvanturing.markdownengine.MdEngine.CARDS_ALWAYS
+            view.tableCards = tech.xvanturing.markdownengine.MdEngine.CARDS_NARROW
+            // As wide as a phone, whatever the screen: on a tablet the table fits and stays one.
+            view.layoutParams = view.layoutParams.apply { width = (360 * density).toInt() }
             view.setText(doc)
             view.scrollToY(0f)
         }
@@ -313,7 +315,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         }
         step(200) {
             check(cards(), "the editor without the focus: still cards")
-            view.tableCards = tech.xvanturing.markdownengine.MdEngine.CARDS_NARROW
+            view.layoutParams = view.layoutParams.apply { width = android.view.ViewGroup.LayoutParams.MATCH_PARENT }
             view.requestFocus()
         }
     }

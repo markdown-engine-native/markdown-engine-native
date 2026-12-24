@@ -1,4 +1,8 @@
+#if os(macOS)
 import AppKit
+#else
+import UIKit
+#endif
 import CMarkdownEngineNative
 import CoreGraphics
 import Foundation
@@ -10,6 +14,7 @@ public final class MDEngine {
     public let raw: OpaquePointer
 
     public init(dark: Bool, baseSize: Float) {
+        MDSystemFonts.install
         raw = md_engine_new(dark, baseSize)
         self.baseSize = baseSize
         self.dark = dark
@@ -438,6 +443,7 @@ public final class MDEngine {
         md_scroll_table(raw, Float(point.x), Float(point.y), Float(dx))
     }
 
+    #if os(macOS)
     /// Horizontal wheel / trackpad movement of `event` over a wide table or block formula in `view`:
     /// scrolls it. False when the movement is mostly vertical or nothing scrolled (pass it on).
     public func scrollTable(with event: NSEvent, in view: NSView) -> Bool {
@@ -447,6 +453,7 @@ public final class MDEngine {
         let step = event.hasPreciseScrollingDeltas ? dx : dx * 12
         return scrollTable(at: view.convert(event.locationInWindow, from: nil), by: -step)
     }
+    #endif
 
     /// Whether `![[note]]` alone on its line is shown as the note (the views turn it on with `resolveEmbed`).
     public func setEmbedsEnabled(_ on: Bool) { md_set_embeds(raw, on) }
@@ -737,9 +744,14 @@ public final class MDEngine {
     }
 
     public func rangeRects(_ r: NSRange) -> [CGRect] {
-        var buf = [MdRect](repeating: MdRect(), count: 64)
-        let n = md_range_rects(raw, UInt32(r.location), UInt32(r.length), &buf, 64)
-        return buf.prefix(n).map(\.cg)
+        var cap = 64
+        while true {
+            var buf = [MdRect](repeating: MdRect(), count: cap)
+            let n = md_range_rects(raw, UInt32(max(r.location, 0)), UInt32(max(r.length, 0)), &buf, cap)
+            // Full: maybe there are more (a selection of many lines).
+            if n < cap || cap >= 1 << 16 { return buf.prefix(n).map(\.cg) }
+            cap *= 8
+        }
     }
 
     public var selectedText: String {
@@ -798,7 +810,7 @@ public final class MDEngine {
     /// Left edge of the text column after the last layout.
     public var contentX: CGFloat { CGFloat(md_content_x(raw)) }
 
-    public func setThemeColor(_ key: MDThemeColor, _ color: NSColor) {
+    public func setThemeColor(_ key: MDThemeColor, _ color: MDColor) {
         md_theme_set_color(raw, key.rawValue, MDEngine.rgba(color))
     }
 
@@ -823,14 +835,20 @@ public final class MDEngine {
     public func resetTheme() { md_theme_reset(raw) }
 
     /// 0xRRGGBBAA of a colour in sRGB (resolve dynamic colours under the right appearance first).
-    public static func rgba(_ color: NSColor) -> UInt32 {
-        let c = color.usingColorSpace(.sRGB) ?? color
+    public static func rgba(_ color: MDColor) -> UInt32 {
         let f = { (v: CGFloat) in UInt32(max(0, min(255, (v * 255).rounded()))) }
+        #if os(macOS)
+        let c = color.usingColorSpace(.sRGB) ?? color
         return f(c.redComponent) << 24 | f(c.greenComponent) << 16 | f(c.blueComponent) << 8 | f(c.alphaComponent)
+        #else
+        var (r, g, b, a): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 1)
+        color.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return f(r) << 24 | f(g) << 16 | f(b) << 8 | f(a)
+        #endif
     }
 
     /// Highlights drawn under the text (UTF-16 ranges); an empty list clears them.
-    public func setHighlights(_ items: [(NSRange, NSColor)]) {
+    public func setHighlights(_ items: [(NSRange, MDColor)]) {
         var buf = items.map { MdHighlight(start: UInt32(max($0.0.location, 0)), len: UInt32(max($0.0.length, 0)), color: MDEngine.rgba($0.1)) }
         md_set_highlights(raw, &buf, buf.count)
     }
@@ -843,6 +861,21 @@ public final class MDEngine {
     /// Tables too wide for the column as cards, one per row, also while they are edited:
     /// 0 never (the default: they scroll sideways), 1 on narrow columns, 2 always.
     public func setTableCards(_ mode: Int) { md_set_table_cards(raw, UInt32(max(mode, 0))) }
+
+    /// The host draws the selection itself (iOS: the system does, with its handles); off by default.
+    public func setHostDrawsSelection(_ on: Bool) { md_set_host_selection(raw, on) }
+
+    /// Whether a press at `p` works something drawn there (a fold arrow, the eye of hidden content,
+    /// the arrow of a `<details>` or a foldable callout, a properties button, an editor's checkbox)
+    /// rather than placing the caret; `mouseDown` there does it.
+    public func control(at p: CGPoint) -> Bool { md_control_at(raw, Float(p.x), Float(p.y)) }
+
+    /// The document as text to read aloud: what is shown, without Markdown's markers.
+    public var readableText: String {
+        var n = 0
+        guard let p = md_readable_text(raw, &n), n > 0 else { return "" }
+        return String(decoding: UnsafeBufferPointer(start: p, count: n), as: UTF8.self)
+    }
 
     /// The last layout left lines out (`setMaxLines`).
     public var truncated: Bool { md_truncated(raw) }

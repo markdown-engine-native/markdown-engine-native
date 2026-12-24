@@ -1,14 +1,5 @@
+#if os(macOS)
 import AppKit
-
-/// A picture that was clicked (see `onImageClick` on the views).
-public struct MDImageClick {
-    /// The engine's image id (`MDImageLoader.viewerImage(_:)` gives a full-size copy).
-    public let id: UInt32
-    /// The source as written in the document (`img/cat.png`, a web address …).
-    public let source: String
-    /// Where the picture is drawn, in the view's coordinates.
-    public let rect: CGRect
-}
 
 /// The built-in picture viewer: the picture in a window of its own, fitted to the screen, zoomed
 /// with a pinch, ⌘+ / ⌘− or ⌘0 (actual size), moved by scrolling; animated pictures play. Esc
@@ -99,3 +90,4 @@ private final class ZoomView: NSScrollView {
         return true
     }
 }
+#endif

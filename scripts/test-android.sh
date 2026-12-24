@@ -1,6 +1,7 @@
 #!/bin/bash
 # 安卓自动化测试（在 Mac 上）：
-#   1. 没有连着的设备时，在后台无窗口启动模拟器 mdengine_test（安卓 16，arm64），等它开机
+#   1. 用专用的模拟器 mdengine_test（安卓 16，arm64）：没开就在后台无窗口启动，等它开机。接着的真机和别人开的
+#      模拟器都不碰；要在某台设备上跑，自己写明 ANDROID_SERIAL=序列号（动真机前先问用户）
 #   2. 编译并安装演示 App（scripts/build-android.sh）
 #   3. 引擎自己的测试在设备上跑（单元测试、编辑场景、随机文本、样张回放；用安卓的系统字体排版）
 #   4. 在 App 里用真实的按键事件和输入法接口跑 tests/editing/*.cases（和 macOS 的 MdDemo --cases 同一批场景）
@@ -17,9 +18,24 @@ OUT="$ROOT/demo/macos/build"
 mkdir -p "$OUT"
 failed=0
 
+if [ -z "${ANDROID_SERIAL:-}" ]; then
+  # The emulator that runs our AVD, whatever port it got.
+  used=" "
+  for s in $("$ADB" devices | awk '/^emulator-/ { print $1 }'); do
+    used="$used$s "
+    if [ "$("$ADB" -s "$s" emu avd name 2>/dev/null | head -1 | tr -d '\r')" = "$AVD" ]; then ANDROID_SERIAL="$s"; fi
+  done
+  if [ -z "${ANDROID_SERIAL:-}" ]; then
+    port=5554
+    while case "$used" in *" emulator-$port "*) true ;; *) false ;; esac; do port=$((port + 2)); done
+    ANDROID_SERIAL="emulator-$port"
+  fi
+fi
+export ANDROID_SERIAL
 if ! "$ADB" get-state >/dev/null 2>&1; then
-  echo "== 启动模拟器 $AVD"
-  nohup "$SDK/emulator/emulator" -avd "$AVD" -no-window -no-audio -no-boot-anim -no-snapshot-save \
+  case "$ANDROID_SERIAL" in emulator-*) ;; *) echo "没有接着设备 $ANDROID_SERIAL"; exit 1 ;; esac
+  echo "== 启动模拟器 ${AVD}（${ANDROID_SERIAL}）"
+  nohup "$SDK/emulator/emulator" -avd "$AVD" -port "${ANDROID_SERIAL#emulator-}" -no-window -no-audio -no-boot-anim -no-snapshot-save \
     -gpu swiftshader_indirect >/tmp/mdengine-emulator.log 2>&1 &
   "$ADB" wait-for-device
 fi

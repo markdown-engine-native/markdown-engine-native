@@ -75,6 +75,12 @@ after:
 
 即使还有漏网的错误，每个 C 接口入口也会接住它并返回默认值；解析出错时整篇按纯文字显示，某一块排版出错时只有这一块按纯文字显示。
 
+## iOS / iPadOS
+
+`scripts/test-ios.sh`，在 Mac 上跑，不需要设备和模拟器：检查真机和模拟器版编得过、链接得上，再把同一份 UIKit 代码编成 Mac Catalyst 版，在后台跑 `demo/ios/Sources/SelfTest.swift`（高度、分块绘制和直接绘制逐像素比较、系统选字接口、点按、宽表格、深浅色、自动行高、旁白）。报告和截图在 `demo/ios/build/selftest/`。`--quick` 只跑自测；`--device` 在接着的 iPhone / iPad 上跑同一份自测（动设备前先问用户）。
+
+Catalyst 用的是 Mac 的字体，证明不了 iPhone 上的字体、触摸手感和系统选字手柄，这些要在真机上看。
+
 ## 其他
 
 - 单元测试：`cargo test -p markdown-engine-native --lib`（解析、映射、编辑命令的细节）。

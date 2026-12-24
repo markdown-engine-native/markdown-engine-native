@@ -556,6 +556,8 @@ pub struct Engine {
     pub max_lines: u32,
     /// Tables too wide for the column as cards (`table_cards`): 0 never, 1 on narrow columns, 2 always.
     pub table_cards: u8,
+    /// The host draws the selection itself (iOS: the system does, with its handles): not painted.
+    pub host_selection: bool,
     /// Where the last layout cut the document for `max_lines`.
     pub(crate) truncation: Option<crate::maxlines::Truncation>,
     /// Properties panel (front matter): collapsed to its header (the host keeps the state).
@@ -688,6 +690,7 @@ impl Engine {
             underlays: Vec::new(),
             max_lines: 0,
             table_cards: 0,
+            host_selection: false,
             truncation: None,
             properties_collapsed: false,
             properties_label: "Properties".to_string(),
@@ -1398,7 +1401,7 @@ impl Engine {
         // The selection is drawn in read-only views too (selecting to copy).
         let (lo, hi) = self.ed.range();
         let color = with_alpha(self.theme.accent, if self.theme.dark { 0x55 } else { 0x40 });
-        if lo < hi {
+        if lo < hi && !self.host_selection {
             for r in self.range_rects(lo, hi, y0, y1) {
                 self.paint_buf.push(&Item::Rect { x: r.0, y: r.1, w: r.2, h: r.3, color, radius: 0.0 }, 0.0, 0.0);
             }
@@ -2850,6 +2853,18 @@ impl Engine {
     }
 
     /// The panel button at document point (x, y), if any.
+    /// Whether a press at (x, y) works something drawn there (a fold arrow or the ⋯ of a folded
+    /// heading, the ▸ of a `<details>` or a foldable callout, the eye of hidden content, a button of
+    /// the properties panel, a checkbox of an editor) rather than placing the caret.
+    pub fn control_at(&mut self, x: f32, y: f32) -> bool {
+        self.fold_target_at(x, y).is_some()
+            || self.details_at(x, y).is_some()
+            || self.callout_at(x, y).is_some()
+            || self.hide_at(x, y).is_some()
+            || self.button_at(x, y).is_some()
+            || (self.editable && self.hit_at(x, y).2.is_some())
+    }
+
     pub(crate) fn button_at(&self, x: f32, y: f32) -> Option<u32> {
         let px = x - self.content_x;
         let hit = |t: &Target, py: f32| match t.kind {
@@ -4907,6 +4922,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn controls_are_told_from_text() {
+        let md = "# 标题\n\n正文\n\n> [!note]- 收起的\n> 内容\n\n<details><summary>更多</summary>\n\n里面\n\n</details>\n\n- [ ] 待办\n";
+        let mut e = Engine::new(false, 15.0);
+        e.page = Page { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0, max_width: 0.0 };
+        e.set_text(md.into());
+        e.layout(400.0);
+        // Every control found: a press there changes the view, not the text.
+        let found = |e: &mut Engine| {
+            let (mut n, mut y) = (Vec::new(), 1.0);
+            while y < e.doc_height() {
+                let hit = (0..100).any(|k| e.control_at(k as f32 * 4.0, y));
+                if hit && n.last().is_none_or(|l: &f32| y - l > 6.0) {
+                    n.push(y);
+                } else if hit {
+                    *n.last_mut().unwrap() = y;
+                }
+                y += 2.0;
+            }
+            n.len()
+        };
+        let reader = found(&mut e);
+        assert!(reader >= 2, "the callout's and the details' arrows: {reader}");
+        let i = md.find("正文").unwrap();
+        let r = e.range_rects(i, i + 6, -1e6, 1e6)[0];
+        assert!(!e.control_at(r.0 + 4.0, r.1 + r.3 / 2.0), "text is not a control");
+        // An editor's checkbox is one.
+        e.editable = true;
+        e.layout(400.0);
+        assert!(found(&mut e) > reader, "the checkbox too");
+    }
+
+    #[test]
+    fn the_host_can_draw_the_selection() {
+        let mut e = flat_engine("一行文字\n", 300.0);
+        e.set_selection(0, 6);
+        e.paint(0.0, 100.0);
+        let with = e.paint_buf.cmds.len();
+        e.host_selection = true;
+        e.paint(0.0, 100.0);
+        assert_eq!(e.paint_buf.cmds.len(), with - 1, "no rectangle for the selection");
     }
 
     fn flat_engine(md: &str, width: f32) -> Engine {

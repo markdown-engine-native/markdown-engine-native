@@ -31,17 +31,18 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 | `crates/mdcore/src/bin/mdbench.rs` | 不开界面的计时程序 |
 | `Package.swift`、`apple/Sources/MarkdownEngineNative` | Swift 包：视图和 Rust 核心的 Swift 包装 |
 | `demo/macos` | macOS 演示 App（xcodegen 生成工程，用上面的 Swift 包） |
+| `demo/ios` | iOS / iPadOS 演示 App，也是 iOS 版的自测入口（`Sources/SelfTest.swift`） |
 | `android/markdown-engine` | 安卓库 `tech.xvanturing.markdownengine`：`MarkdownView`（编辑视图，自己滚动）、`MarkdownStaticView`（列表里的只读视图，按内容定高）、`MdEngine`（引擎包装）、`MdPainter`（画绘制命令）、`MdInputConnection`（输入法） |
 | `android/demo` | 安卓演示 App，也是安卓上的测试入口（用 adb 启动测试模式） |
 | `web/` | 网页库（ES 模块，不用打包工具也能用）：`src/core.js` 加载 WASM、包装 C 接口，`src/fonts.js` 字体，`src/painter.js` 在 canvas 上画绘制命令，`src/view.js` 编辑视图；`index.d.ts` 类型；`demo/` 演示页；`test/` 浏览器测试 |
 | `samples/` | 样张 `demo.md` 和它用到的图片；README 预览图用的 `showcase.en.md` / `showcase.zh.md` |
 | `tests/editing/*.cases` | 编辑场景测试 |
-| `scripts/` | `fetch-deps.sh` 下载依赖、`build-macos.sh` 编译、`test.sh` 跑全部测试、`build-android.sh` / `test-android.sh` 安卓的编译和测试、`build-web.sh` / `test-web.sh` / `fetch-web-fonts.sh` 网页的编译、测试和随包字体 |
+| `scripts/` | `fetch-deps.sh` 下载依赖、`build-macos.sh` 编译、`test.sh` 跑全部测试、`build-xcframework.sh [--ios]` 编 Swift 包要用的 xcframework、`test-ios.sh` iOS 版的编译和自测、`build-android.sh` / `test-android.sh` 安卓的编译和测试、`build-web.sh` / `test-web.sh` / `fetch-web-fonts.sh` 网页的编译、测试和随包字体 |
 | `docs/` | 调研报告、实测结果、测试说明、README 里的预览图（README.md 是英文版，默认显示；中文版是 README.zh-CN.md） |
 
 ## 在 App 里使用（Swift 包）
 
-仓库根目录的 `Package.swift` 提供 `MarkdownEngineNative` 模块（AppKit 视图 + Rust 核心的 Swift 包装），C 接口在 `CMarkdownEngineNative` 模块。
+仓库根目录的 `Package.swift` 提供 `MarkdownEngineNative` 模块（macOS 是 AppKit 视图，iOS / iPadOS 是 UIKit 视图，见下面「iOS / iPadOS」；Rust 核心的 Swift 包装两边共用），C 接口在 `CMarkdownEngineNative` 模块。
 
 1. 检出一个发布 tag 到一个不改动的目录，在里面运行一次 `scripts/build-xcframework.sh`。
    它离线编出 `apple/CMarkdownEngineNative.xcframework`（arm64 + x86_64）；没有改动时不重编、不重新打包。
@@ -105,6 +106,31 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 要自己处理时用 `engine.footnote(at:)`。`#标签` 的点击交给 `onTagClick`（编辑视图 ⌘ 点击，只读时普通点击；不设就不能点），`engine.tags` 是文档的全部标签（属性里的 `tags` 在前）。`MDEngine.markdown(fromHTML:)` 把剪贴板里的 HTML（网页、Word、Pages、Google 文档）转成 Markdown；代码编辑器复制的内容返回 nil，应按纯文字粘贴。
 
 演示 App（`demo/macos`）就是用这个包写的，可以当例子看。
+
+## iOS / iPadOS
+
+同一个 Swift 包、同一个模块 `MarkdownEngineNative`，iOS 17 以上，也能编成 Mac Catalyst。现在有只读视图 `MarkdownStaticView`（v0.52.0 起），编辑视图还没做。
+
+```bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi   # 第一次
+scripts/build-xcframework.sh --ios   # macOS + 真机 + 模拟器 + Mac Catalyst；不带 --ios 时只有 macOS
+```
+
+类型和成员名与 macOS 版一样，只有系统类型不同：`NSView` → `UIView`、`NSColor` → `UIColor`、`NSMenu` → `UIMenu`、`NSImage` → `UIImage`，自定义块 `snapshot` 的 `NSAppearance` → `UITraitCollection`。包里给了两边通用的名字 `MDView`、`MDColor`、`MDImage`、`MDAppearance`，要两端编同一份代码时用它们。区分平台用 `#if os(macOS)`：在 Catalyst 里 `canImport(AppKit)` 也是真的。
+
+只读视图（`MarkdownStaticView(dark:baseSize:)`，设 `markdown`）：视图和正文一样高，由外面的列表或滚动视图滚动。
+- 高度：`height(forWidth:)` 同步算好；用自动布局时视图有固有高度，自动行高的列表在行还没有宽度时先设 `preferredMaxLayoutWidth`；高度自己变了（网络图片到了、点开折叠的内容）调 `onHeightChange`。
+- 绘制：正文按 512 点一段分块画，只画屏幕附近的几段，很长的回复不会占大量显存（自测里约 7.7 万点高的正文只有 3～4 段）。分块是图层，要把正文画成图片用 `drawContent(in:rect:)`。
+- 点按：链接（`onLinkClick`，没接手的网址交给系统打开）、标签（`onTagClick`）、图片（`onImageClick`，没接手时全屏看图）、脚注（滚到定义）、遮住内容的小眼睛、折叠箭头。点普通文字不拦，交给外面的卡片或列表行；`tap(at:)` 可以由宿主自己调。`acceptsMouse = false`（名字和 macOS 一样）时不接任何触摸。
+- 选字：长按、拖手柄、放大镜、菜单都是系统的（`UITextInteraction`），不弹键盘。拷贝的内容和 macOS 一样是 Markdown + HTML。`menuCustomizer` 收到系统准备好的 `UIMenu`。嵌入的笔记和 HTML 块里的文字还不能选。
+- 宽表格、宽公式：横向滑动，有惯性；手指竖着滑、或者已经到头时，手势交给外面的滚动视图。`tableCards` 默认 1，窄屏上宽表格显示成卡片，和安卓一样。
+- 字体：中文用系统的苹方。iOS 18 起苹方只有苹果自己的 hvgl 字形格式，核心用的字体库（fontique）不认，中文会全是方块；Swift 层（`MDSystemFonts.swift`）在第一个引擎创建前向系统要这个字体除字形以外的数据表（约 0.7 MB），登记给核心排版，画字仍用系统的苹方。macOS 上只有老格式苹方（按需下载的那份）不在时才会走这条路。
+- 图片：`MDImageLoader` 用法同 macOS。UIKit 没有公开的 SVG 解码，要显示 SVG 就给 `decodeSVG`，不给时显示占位框。
+- 旁白（VoiceOver）整篇读显示出来的文字。
+
+自己接触摸的宿主可以用核心的两个新接口：`md_set_host_selection`（选区由系统画，`md_paint` 不画）和 `md_control_at`（这一点上是不是可以点的控件）。
+
+测试：`scripts/test-ios.sh`（见 docs/TESTING.md）。
 
 ## 安卓
 
