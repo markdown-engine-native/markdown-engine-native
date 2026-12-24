@@ -31,6 +31,8 @@
 //! `link_urls=collapse` draws links' addresses as icons (`Engine::set_collapse_link_urls`).
 //! `hide=on` hides `||…||` and `> [!hide]` content behind an eye (`Engine::set_hide`).
 //! `long_math=10` collapses formulas longer than 10 characters (`Engine::set_collapse_long_math`).
+//! `cards=320` lays out 320 pt wide with wide tables as cards (`md_set_table_cards`), and checks
+//! that no table scrolls sideways instead.
 //!
 //! Besides comparing the result, every step checks invariants (see `check`): the caret has a
 //! rectangle, rests on a caret stop and does not overlap a paragraph it is not part of; undoing
@@ -304,11 +306,17 @@ fn configured(opts: &[(String, String)]) -> Engine {
             "link_urls" => e.set_collapse_link_urls(v == "collapse"),
             "hide" => e.set_hide(on),
             "long_math" => e.set_collapse_long_math(true, v.parse().unwrap_or(crate::longmath::DEFAULT_LEN)),
+            "cards" => e.table_cards = 1,
             "custom" => e.customs.register(v.split(':').next().unwrap_or("")),
             _ => {}
         }
     }
     e
+}
+
+/// The width to lay out at: `cards=N`, else the usual one.
+fn width(opts: &[(String, String)]) -> f32 {
+    opts.iter().find(|(k, _)| k == "cards").and_then(|(_, v)| v.parse().ok()).unwrap_or(WIDTH)
 }
 
 /// Plays the host for images (`options: images=WxH | missing`): answers every new request and
@@ -384,6 +392,9 @@ pub fn check(e: &mut Engine, when: &str, out: &mut Vec<String>) {
     if e.snap(p, 0) != p && !edge {
         out.push(format!("{when}: the caret ({p}) is not on a caret stop"));
     }
+    if e.table_cards != 0 && e.placed.iter().any(|p| !p.block.scrolls.is_empty()) {
+        out.push(format!("{when}: the table scrolls sideways instead of being cards"));
+    }
     if let Some(problem) = e.caret_problem() {
         out.push(format!("{when}: {problem}"));
     }
@@ -419,7 +430,7 @@ pub fn run_case(case: &Case) -> Outcome {
     let (want_text, want_a, want_f) = split_marks(&case.after);
     let mut e = configured(&case.options);
     e.set_text(text.clone());
-    e.layout(WIDTH);
+    e.layout(width(&case.options));
     serve_images(&mut e, &case.options);
     match case.options.iter().find(|(k, _)| k == "fold").map(|(_, v)| v.as_str()) {
         Some("all") => e.fold_all(true),
@@ -461,7 +472,7 @@ pub fn run_case(case: &Case) -> Outcome {
     // Wide tables scrolled as far as in the incremental run (the view state, like folds).
     fresh.table_scroll = e.table_scroll.clone();
     fresh.table_caret_seen = (sel_f, fresh.revision);
-    fresh.layout(WIDTH);
+    fresh.layout(width(&case.options));
     serve_images(&mut fresh, &case.options);
     fresh.set_selection(sel_a, sel_f);
     if e.ed.open_line.is_some() {

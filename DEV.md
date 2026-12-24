@@ -144,7 +144,7 @@ ADB_SERVER_SOCKET=tcp:localhost:5038 ANDROID_SERIAL=<设备序列号> bash scrip
 
 图片晚到：两个视图的 `images` / `imageDrawable` 在主线程排版时调用。大图不要在回调里同步解码：先返回 null（画成带替代文字的占位框，不会再来问），后台解码完再调 `reloadImages(地址列表)`（不传就是全部），视图重新询问这些图并重新排版。`setText` 会让引擎忘掉以前的图，新文字里的图都会重新询问（列表复用视图时不会画成空框）。
 
-宽表格变卡片：`tableCards`（两个视图和 `MdTextBlock` 默认 `MdEngine.CARDS_NARROW`；引擎的 `md_set_table_cards`，默认关；Swift `MDEngine.setTableCards`）。内容区窄于约 28 个字（竖屏手机）、表格又比它宽时，每行画成一张卡片：第一列在顶部（表头底色、加粗），其余逐条「表头　内容」，表头一栏最多占四成宽，卡片太窄时表头放在内容上面；空格子不显示，合并的格子在它跨过的每一行都显示。光标进表格时变回普通表格（可以左右滑），离开后又是卡片。格子里的文字照常能选、能查找、点了能把光标放进去。`CARDS_NEVER` 关掉，`CARDS_ALWAYS` 宽屏上也用。
+宽表格变卡片：`tableCards`（两个视图和 `MdTextBlock` 默认 `MdEngine.CARDS_NARROW`；引擎的 `md_set_table_cards`，默认关；Swift `MDEngine.setTableCards`）。内容区窄于约 28 个字（竖屏手机）、表格又比它宽时，每行画成一张卡片：第一列在顶部（表头底色、加粗），其余逐条「表头　内容」，表头一栏最多占四成宽，卡片太窄时表头放在内容上面；合并的格子在它跨过的每一行都显示。编辑时也一直是卡片（v0.51.2 起；以前光标进表格会变回普通表格）。可编辑的视图里空格子也显示（只有表头、内容空着），点了就能填；第一张卡片里的表头就是表头那一行，点了能改，后面的卡片只是重复它，点上去光标进旁边的内容。只读时空格子不显示。格子里的文字照常能选、能查找。`CARDS_NEVER` 关掉，`CARDS_ALWAYS` 宽屏上也用。
 
 外观：`MdEngine.setThemeColor(MdThemeColor.TEXT…, argb)`、`setThemeValue(MdThemeValue.LIST_INDENT, 点)`、`setHeadingScales` / `setHeadingGaps`（1~6 级，× 正文字号）、`setFontFamily(mono, "字体族列表")`、`resetTheme()`，和 macOS 的同名接口对应，换深浅色后仍保留；改完视图要 `relayout(force = true)`，`MdTextBlock` 要 `relayout()`。
 

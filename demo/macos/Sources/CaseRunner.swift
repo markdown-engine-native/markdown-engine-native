@@ -218,8 +218,11 @@ enum CaseRunner {
             engine.longMathLength = n
             engine.collapseLongMath = true
         }
+        // `cards=320`: 320 wide, wide tables as cards (as mdcore::testkit has it).
+        let cards = c.options["cards"].flatMap(Int.init)
+        engine.setTableCards(cards == nil ? 0 : 1)
         engine.setText(text)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: cards ?? 700, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         let scroll = NSScrollView(frame: window.contentLayoutRect)
         let view = MarkdownEditorView(engine: engine)
         view.spellCheck = false

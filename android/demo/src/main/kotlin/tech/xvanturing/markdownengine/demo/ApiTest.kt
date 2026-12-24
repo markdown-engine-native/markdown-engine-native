@@ -200,6 +200,8 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         val last = table.indexOf(cells[7])
         var hidden = false
         step {
+            // (On a phone it would be cards.)
+            view.tableCards = tech.xvanturing.markdownengine.MdEngine.CARDS_NEVER
             view.setText(table)
             hidden = view.engine.rangeRects(last, cells[7].length).isEmpty()
         }
@@ -226,6 +228,7 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
             val shown = view.engine.rangeRects(last, cells[7].length).isNotEmpty()
             check(hidden && shown, "swiping on reaches the table's last column (hidden before: $hidden, shown after: $shown)")
         }
+        cardTables()
         // A reader: a tap on a link calls onLinkClick.
         var clicked: MdLink? = null
         val linkDoc = "看 [这个链接](https://example.com/a) 吧\n"
@@ -258,6 +261,61 @@ class ApiTest(private val activity: MainActivity, private val view: MarkdownView
         textBlocks()
         staticViews(table, cells)
         next(0)
+    }
+
+    /** A table as cards stays cards while it is edited, and after the editor lost the focus with the caret in it. */
+    private fun cardTables() {
+        val doc = "前面一段\n\n| 概念 | 提出者 | 年代 | 主要内容 | 备注 | 来源 |\n|---|---|---|---|---|---|\n" +
+            "| 剩余价值 | 马克思 | 1867 | 工人在剩余劳动时间里创造的、被资本家无偿占有的价值 | 重点内容，常考选择题 | 《资本论》第一卷 |\n" +
+            "| 边际效用 | 杰文斯 |  | 消费者每增加一单位商品所得到的满足程度的增量 | 了解即可，不用背 | 《政治经济学理论》 |\n\n后面一段\n"
+        // Cards: the row's second cell is under its first one, and nothing scrolls sideways.
+        fun cards(): Boolean {
+            val a = view.engine.firstRect(view.text.indexOf("边际效用"), 0)!!
+            val b = view.engine.firstRect(view.text.indexOf("杰文斯"), 0)!!
+            return b.top > a.top + 5f && !view.engine.scrollTable(view.width / density / 2, a.top + 5f, 50f)
+        }
+        fun tap(x: Float, y: Float) {
+            touch(MotionEvent.ACTION_DOWN, x, y)
+            touch(MotionEvent.ACTION_UP, x, y)
+        }
+        step {
+            view.tableCards = tech.xvanturing.markdownengine.MdEngine.CARDS_ALWAYS
+            view.setText(doc)
+            view.scrollToY(0f)
+        }
+        step(200) {
+            check(cards(), "a wide table shows as cards")
+            val (x, y) = at(doc.indexOf("杰文斯") + 1)
+            tap(x, y)
+        }
+        step(400) {
+            val at = view.engine.selection[0]
+            check(at in doc.indexOf("杰文斯")..doc.indexOf("杰文斯") + 3 && cards(), "a tap on a cell puts the caret there, still cards (at $at)")
+            view.engine.select(doc.indexOf("杰文斯") + 3)
+            view.onCreateInputConnection(EditorInfo())!!.commitText("等人", 1)
+            check(view.text.contains("| 杰文斯等人 |") && cards(), "typing keeps the cards")
+            // The empty cell: the line under this one.
+            val r = view.engine.firstRect(view.text.indexOf("杰文斯"), 0)!!
+            tap((r.left + 8f) * density, (r.top + (r.bottom - r.top) * 1.8f - view.scrollTop) * density)
+        }
+        step(400) {
+            view.onCreateInputConnection(EditorInfo())!!.commitText("1871", 1)
+            check(view.text.contains("| 杰文斯等人 | 1871") && cards(), "a tap on an empty cell, typed into it (${view.text.lines()[5]})")
+            // The first card's header is the header row.
+            val (x, y) = at(view.text.indexOf("提出者") + 1)
+            tap(x, y)
+        }
+        step(400) {
+            view.engine.select(view.text.indexOf("提出者") + 3)
+            view.onCreateInputConnection(EditorInfo())!!.commitText("们", 1)
+            check(view.text.contains("| 概念 | 提出者们 |") && cards(), "a header is edited in the first card (${view.text.lines()[2]})")
+            view.clearFocus()
+        }
+        step(200) {
+            check(cards(), "the editor without the focus: still cards")
+            view.tableCards = tech.xvanturing.markdownengine.MdEngine.CARDS_NARROW
+            view.requestFocus()
+        }
     }
 
     /** Find and replace through the view and through the ready-made bar; Ctrl+F shows the bar. */

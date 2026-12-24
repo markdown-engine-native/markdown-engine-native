@@ -2162,9 +2162,10 @@ pub unsafe extern "C" fn md_set_max_lines(e: *mut Engine, lines: u32) {
     })
 }
 
-/// Tables too wide for the column shown as cards, one per row ("header  cell" lines), while the
-/// caret is not in them: 0 never (the default; they scroll sideways), 1 when the column is narrow
-/// (under about 28 characters: a phone held upright), 2 always.
+/// Tables too wide for the column shown as cards, one per row ("header  cell" lines), also while
+/// they are edited: 0 never (the default; they scroll sideways), 1 when the column is narrow
+/// (under about 28 characters: a phone held upright), 2 always. An editor shows empty cells too,
+/// and the first card's headers are the header row's cells.
 ///
 /// # Safety
 /// `e` valid.

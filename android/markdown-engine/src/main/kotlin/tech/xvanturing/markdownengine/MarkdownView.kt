@@ -138,7 +138,7 @@ open class MarkdownView internal constructor(
         }
 
     /**
-     * Tables too wide for the view as cards, one per row, while the caret is not in them
+     * Tables too wide for the view as cards, one per row, also while they are edited
      * ([MdEngine.setTableCards]): by default on narrow views (a phone held upright); a tablet or a
      * phone turned sideways keeps tables that scroll sideways.
      */

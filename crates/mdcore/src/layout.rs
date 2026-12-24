@@ -1171,9 +1171,8 @@ impl Engine {
                     }
                     self.span_align(&b.range).hash(&mut h);
                     self.default_rtl.hash(&mut h);
-                    // Tables as cards turn back into tables with the caret in them.
                     if self.table_cards != 0 && block_has_table(b) {
-                        (self.table_cards, rv.caret.is_some_and(|c| b.range.start <= c && c <= b.range.end)).hash(&mut h);
+                        self.table_cards.hash(&mut h);
                     }
                     if self.source_view() {
                         (self.source_mono, self.source_sig(&b.range)).hash(&mut h);
@@ -2221,8 +2220,8 @@ impl Engine {
         let table_w: f32 = col_w.iter().sum();
         let wide = scrolls && table_w > w + 0.5;
         // A narrow screen (a phone held upright): a table that would scroll sideways is shown as
-        // cards, one per row, unless the caret is in it (then it is the table, to edit).
-        if wide && rows.len() > 1 && self.cards_at(w) && !rv.caret.is_some_and(|p| at <= p && p <= rows.last().map_or(at, |r| r.line.end)) {
+        // cards, one per row, also while it is edited.
+        if wide && rows.len() > 1 && self.cards_at(w) {
             return self.table_cards(src, rows, n, &owner, x, y, w, ctx, lx);
         }
         // Left edge of each column, and the table's right edge.
@@ -2363,21 +2362,30 @@ impl Engine {
     /// (in the header colour, the cell in bold), then every other column as "header  cell" (the
     /// headers in a column of their own, up to about two fifths of the card; under each other when
     /// the card is too narrow). Empty cells are left out; a merged cell shows in each row it covers.
+    ///
+    /// An editor edits the cards themselves: empty cells are shown too (to be filled in), and the
+    /// first card's headers are the header row's cells (the other cards repeat them), so the caret
+    /// has a place in every cell. They show whether or not the caret is in the table: a tap moves
+    /// nothing.
     #[allow(clippy::too_many_arguments)]
     fn table_cards(&mut self, src: &str, rows: &[Row], n: usize, owner: &[Vec<(usize, usize)>], x: f32, y: f32, w: f32, ctx: Ctx, lx: &mut Lx) -> (f32, Option<f32>) {
         let base = self.theme.base_size;
         let (pad_x, pad_y, field_gap, card_gap, col_gap) = (base * 0.75, base * 0.55, base * 0.35, base * 0.7, base * 0.75);
-        let rv = lx.rv;
+        let edit = self.editable;
+        // Repeated text (headers after the first card, merged cells) never shows its markers.
+        let (rv, plain) = (lx.rv, Reveal { caret: None, markers: lx.rv.markers });
         let ctx = Ctx { rtl: false, ..ctx };
         let label_st = ParaStyle { color: self.theme.muted, line_height: 1.5, align: Align::None, ..self.body(ctx) };
         let value_st = ParaStyle { line_height: 1.5, align: Align::None, ..self.body(ctx) };
         let empty = Cell { content: 0..0, inlines: Inlines::default(), merge: Merge::No };
-        let flat = |me: &mut Self, cell: &Cell, st: &ParaStyle| {
+        let flat = |me: &mut Self, cell: &Cell, st: &ParaStyle, own: bool| {
             let mut f = Flat::new(w);
-            me.flatten(src, &cell.inlines.nodes, st, SpanState::default(), rv, &mut f);
+            me.flatten(src, &cell.inlines.nodes, st, SpanState::default(), if own { rv } else { plain }, &mut f);
             f.placeholder(cell.content.start);
             f
         };
+        // Column c has a header cell of its own (not joined to the one on its left).
+        let own_header = |c: usize| owner[0][c] == (0, c) && c < rows[0].cells.len();
         // The header of column c (a merged header cell: the one it belongs to).
         let header = |c: usize| -> &Cell {
             let (hr, hc) = owner.first().map_or((0, c), |o| o[c]);
@@ -2387,8 +2395,12 @@ impl Engine {
         let inner = w - 2.0 * pad_x;
         let mut label_w: f32 = 0.0;
         for c in 1..n {
-            let f = flat(&mut *self, header(c), &label_st);
+            let f = flat(&mut *self, header(c), &label_st, edit && own_header(c));
             label_w = label_w.max(self.flat_widths(f, &label_st, lx).max);
+        }
+        if edit {
+            // Room for the caret (and a finger) in empty headers.
+            label_w = label_w.max(base * 2.0);
         }
         let label_w = label_w.min(inner * 0.4).ceil();
         let stacked = inner - label_w - col_gap < base * 6.0;
@@ -2402,35 +2414,48 @@ impl Engine {
             let mut fields = 0;
             for c in 0..n {
                 let (or, oc) = owner[r][c];
+                // The first card holds the header row's cells while editing.
+                let head = edit && r == 1 && own_header(c);
                 // Joined to the cell on its left: that cell shows it.
-                if oc != c {
+                if oc != c && !head {
                     continue;
                 }
-                let cell = rows[or].cells.get(c).unwrap_or(&empty);
-                if src[cell.content.clone()].trim().is_empty() {
+                let cell = rows[or].cells.get(oc).unwrap_or(&empty);
+                if !edit && src[cell.content.clone()].trim().is_empty() {
                     continue;
                 }
-                // A cell over several rows is the source in its first row only (the others repeat it).
-                let own = or == r && c < rows[or].cells.len();
-                let lf = flat(&mut *self, header(c), &label_st);
+                // A merged cell is the source in its first row and column only (the others repeat it).
+                let real = oc < rows[or].cells.len();
+                let own = real && (or, oc) == (r, c);
+                let lf = flat(&mut *self, header(c), &label_st, head);
                 let title = fields == 0;
                 let vst = if title { ParaStyle { bold: true, ..value_st } } else { value_st };
-                let vf = flat(&mut *self, cell, &vst);
-                let (vx, vy, vw, field_h) = if stacked {
-                    let l = self.place(lf, &label_st, inner, x + pad_x, fy, lx, false);
+                let vf = flat(&mut *self, cell, &vst, own);
+                // (`lh`: how much of the field's height the header's own cell takes.)
+                let (vx, vy, vw, lw, lh, field_h) = if stacked {
+                    let l = self.place(lf, &label_st, inner, x + pad_x, fy, lx, head);
                     let vy = fy + l.height;
                     let v = self.place(vf, &vst, inner, x + pad_x, vy, lx, own);
                     first.get_or_insert(fy + l.first_baseline);
-                    (x + pad_x, vy, inner, l.height + v.height)
+                    (x + pad_x, vy, inner, inner, l.height, l.height + v.height)
                 } else {
-                    let l = self.place(lf, &label_st, label_w, x + pad_x, fy, lx, false);
+                    let l = self.place(lf, &label_st, label_w, x + pad_x, fy, lx, head);
                     let vx = x + pad_x + label_w + col_gap;
                     let v = self.place(vf, &vst, inner - label_w - col_gap, vx, fy, lx, own);
                     first.get_or_insert(fy + l.first_baseline.min(v.first_baseline));
-                    (vx, fy, inner - label_w - col_gap, l.height.max(v.height))
+                    let h = l.height.max(v.height);
+                    (vx, fy, inner - label_w - col_gap, label_w, h, h)
                 };
-                if own {
-                    lx.targets.push(Target { src: lx.rel(&cell.content), x: vx, y: vy, w: vw, h: fy + field_h - vy, kind: TargetKind::Cell });
+                // A press on a header that is only repeated goes to the cell it names; one on a
+                // repeated merged cell to where that cell is the source.
+                let area = |x: f32, y: f32, w: f32, h: f32, src: R| Target { src, x, y, w, h, kind: TargetKind::Cell };
+                if head {
+                    lx.targets.push(area(x + pad_x, fy, lw, lh, lx.rel(&rows[0].cells[c].content)));
+                }
+                if real && head {
+                    lx.targets.push(area(vx, vy, vw, fy + field_h - vy, lx.rel(&cell.content)));
+                } else if real {
+                    lx.targets.push(area(x + pad_x, fy, inner, field_h, lx.rel(&cell.content)));
                 }
                 fy += field_h;
                 if title {
@@ -4747,18 +4772,141 @@ mod tests {
         assert!(at >= i && at <= i + "杰文斯".len(), "tap at {at}, cell at {i}");
     }
 
+    /// The user's report (2026-12-24): after editing a table on a phone it stayed a table, as the
+    /// caret was still in it; and editing should keep the cards.
     #[test]
-    fn the_caret_in_a_card_table_shows_the_table() {
+    fn a_card_table_stays_cards_while_it_is_edited() {
         let md = format!("前面一段\n\n{CARD_TABLE}\n后面一段\n");
         let mut e = card_engine(true, 1, 320.0);
-        assert!(e.placed.iter().all(|p| p.block.scrolls.is_empty()));
-        let i = md.find("马克思").unwrap();
-        e.set_selection(i, i);
+        let cards = |e: &Engine| e.placed.iter().all(|p| p.block.scrolls.is_empty());
+        assert!(cards(&e));
+        let h = e.doc_height;
+        // The caret in a cell, in a header, in an empty cell: the same cards, nothing moves.
+        for at in [md.find("马克思").unwrap(), md.find("提出者").unwrap(), md.find("杰文斯 | ").unwrap() + "杰文斯 | ".len()] {
+            e.set_selection(at, at);
+            e.layout(320.0);
+            assert!(cards(&e) && (e.doc_height - h).abs() < 0.1, "caret at {at}: {} vs {h}", e.doc_height);
+            assert!(e.caret_problem().is_none(), "caret at {at}: {:?}", e.caret_problem());
+        }
+        e.insert_text("1871", None);
         e.layout(320.0);
-        assert!(e.placed.iter().any(|p| !p.block.scrolls.is_empty()), "caret in it: the table, scrolling");
-        e.set_selection(0, 0);
-        e.layout(320.0);
-        assert!(e.placed.iter().all(|p| p.block.scrolls.is_empty()), "caret out: cards again");
+        assert!(cards(&e) && e.source().contains("| 杰文斯 | 1871"), "typed into the empty cell: {}", e.source());
+        // A reader leaves the empty cell out.
+        assert!(card_engine(false, 1, 320.0).doc_height < h - 10.0);
+    }
+
+    #[test]
+    fn presses_on_cards_reach_every_cell() {
+        let md = format!("前面一段\n\n{CARD_TABLE}\n后面一段\n");
+        let press = |x: f32, y: f32| {
+            let mut e = card_engine(true, 1, 320.0);
+            e.mouse_down(x, y, 1, false);
+            e.ed.focus
+        };
+        let mut e = card_engine(true, 1, 320.0);
+        let mut rect = |s: &str| {
+            let i = md.find(s).unwrap();
+            (i, i + s.len(), e.range_rects(i, i + s.len(), -1e6, 1e6)[0])
+        };
+        // The first card's header is the header cell; beside it the value.
+        let (a, b, q) = rect("提出者");
+        let p = press(q.0 + 2.0, q.1 + q.3 / 2.0);
+        assert!(a <= p && p <= b, "the first card's header: {p}, cell {a}..{b}");
+        // The second card repeats the header: a press there goes to the cell beside it.
+        let (a, b, v) = rect("杰文斯");
+        let p = press(q.0 + 2.0, v.1 + v.3 / 2.0);
+        assert!(a <= p && p <= b, "the second card's header: {p}, cell {a}..{b}");
+        // The empty cell, a line below.
+        let p = press(v.0 + 10.0, v.1 + v.3 * 1.8);
+        assert_eq!(p, md.find("杰文斯 | ").unwrap() + "杰文斯 | ".len(), "the empty cell");
+    }
+
+    #[test]
+    fn down_and_up_walk_through_the_cards() {
+        use crate::edit::cmd;
+        let merged = "| 概念 | 提出者 | < | 主要内容 |\n|---|---|---|---|\n| 剩余价值 | 马克思 | < | 工人在剩余劳动时间里创造的、被资本家无偿占有的价值 |\n| ^ | 杰文斯 | ^ |  |\n| 边际 | ^ | 3 | 消费者每增加一单位商品所得到的满足程度的增量 |\n";
+        for (table, width) in [(CARD_TABLE, 320.0), (merged, 320.0), (CARD_TABLE, 200.0), (merged, 200.0)] {
+            let mut e = card_engine(true, 1, width);
+            e.set_text(format!("前面一段\n\n{table}\n后面一段\n"));
+            e.layout(width);
+            for (from, key, to) in [(cmd::DOC_START, cmd::DOWN, "后面一段"), (cmd::DOC_END, cmd::UP, "前面一段")] {
+                e.command(from);
+                let want = e.source().find(to).unwrap();
+                let mut n = 0;
+                while !(want..=want + to.len()).contains(&e.ed.focus) && n < 60 {
+                    e.command(key);
+                    assert!(e.caret_problem().is_none(), "width {width}: {:?}", e.caret_problem());
+                    n += 1;
+                }
+                assert!(n > 6 && n < 60, "width {width}: {n} presses to reach {to}, the caret at {}", e.ed.focus);
+            }
+        }
+    }
+
+    #[test]
+    fn every_cell_of_random_cards_holds_the_caret() {
+        // Random grids of text, `<`, `^`, empty and missing cells as cards, two widths (headers
+        // beside and above the cells): the caret has its place at every stop, and a press where it
+        // is drawn puts it back into the same cell.
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut rnd = |k: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % k
+        };
+        for round in 0..80 {
+            let (rows, cols) = (2 + rnd(4) as usize, 3 + rnd(3) as usize);
+            let mut src = String::new();
+            for r in 0..rows {
+                src.push('|');
+                // (The last row may be short.)
+                let n = if r > 0 && r + 1 == rows { 1 + rnd(cols as u64) as usize } else { cols };
+                for c in 0..n {
+                    let cell = match rnd(6) {
+                        0 => format!("t{r}{c}"),
+                        1 => format!("**格**子{r}{c}写了一段比较长的说明文字"),
+                        2 => "<".into(),
+                        3 => "^".into(),
+                        4 => format!("表头或内容{r}{c}"),
+                        _ => String::new(),
+                    };
+                    src.push_str(&format!(" {cell} |"));
+                }
+                src.push('\n');
+                if r == 0 {
+                    src.push_str(&format!("|{}\n", "---|".repeat(cols)));
+                }
+            }
+            let width = if round % 2 == 0 { 320.0 } else { 200.0 };
+            let mut e = card_engine(true, 2, width);
+            e.set_text(src.clone());
+            e.layout(width);
+            if e.doc_height < 1.0 || !matches!(e.doc.blocks[0].kind, BlockKind::Table { .. }) {
+                continue;
+            }
+            let cells: Vec<(Range<usize>, Merge)> = match &e.doc.blocks[0].kind {
+                BlockKind::Table { rows, .. } => rows.iter().flat_map(|r| r.cells.iter().map(|c| (c.content.clone(), c.merge))).collect(),
+                _ => unreachable!(),
+            };
+            for (cell, merge) in cells {
+                for at in [cell.start, cell.end] {
+                    e.set_selection(at, at);
+                    e.layout(width);
+                    assert!(e.placed.iter().all(|p| p.block.scrolls.is_empty()), "cards: {src:?}");
+                    if e.ed.focus != at {
+                        continue;
+                    }
+                    assert!(e.caret_problem().is_none(), "width {width}, {:?} in {src:?}", e.caret_problem());
+                    let (x, y, _, h) = e.caret_rect(at, Affinity::Upstream).unwrap();
+                    assert!((0.0..=width).contains(&x), "in the column: {x} at {at} in {src:?}");
+                    e.mouse_down(x + 0.5, y + h / 2.0, 1, false);
+                    if merge == Merge::No {
+                        assert!(cell.start <= e.ed.focus && e.ed.focus <= cell.end, "a press at the caret of {cell:?} went to {} in {src:?}", e.ed.focus);
+                    }
+                }
+            }
+        }
     }
 
     fn flat_engine(md: &str, width: f32) -> Engine {

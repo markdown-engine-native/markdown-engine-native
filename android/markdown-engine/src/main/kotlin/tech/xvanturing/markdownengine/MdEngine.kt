@@ -140,9 +140,10 @@ class MdEngine(dark: Boolean = false, baseSize: Float = 16f) : AutoCloseable {
     fun setMaxLines(lines: Int) = MdNative.setMaxLines(h(), lines)
 
     /**
-     * Tables too wide for the column shown as cards, one per row ("header  cell" lines), while the
-     * caret is not in them: [CARDS_NEVER] (they scroll sideways), [CARDS_NARROW] (when the column is
-     * narrow, under about 28 characters: a phone held upright), [CARDS_ALWAYS].
+     * Tables too wide for the column shown as cards, one per row ("header  cell" lines), also while
+     * they are edited: [CARDS_NEVER] (they scroll sideways), [CARDS_NARROW] (when the column is
+     * narrow, under about 28 characters: a phone held upright), [CARDS_ALWAYS]. An editor shows
+     * empty cells too, and the first card's headers are the header row's cells.
      */
     fun setTableCards(mode: Int) = MdNative.setTableCards(h(), mode)
 

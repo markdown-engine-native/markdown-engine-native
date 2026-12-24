@@ -12,6 +12,7 @@ import tech.xvanturing.markdownengine.MarkdownView
 import tech.xvanturing.markdownengine.MdCustomBlockContext
 import tech.xvanturing.markdownengine.MdCustomBlockProvider
 import tech.xvanturing.markdownengine.MdCustomBlocks
+import tech.xvanturing.markdownengine.MdEngine
 
 /**
  * Runs the editing scenarios (tests/editing/\*.cases, the format mdcore::testkit reads) through
@@ -276,7 +277,10 @@ class CaseRunner(private val activity: MainActivity) {
             view.images = { if (p.size == 2) Bitmap.createBitmap(p[0], p[1], Bitmap.Config.ARGB_8888) else null }
         }
         val density = activity.resources.displayMetrics.density
-        val (w, h) = (700 * density).toInt() to (600 * density).toInt()
+        // `cards=320`: 320 wide, wide tables as cards (as mdcore::testkit has it).
+        val cards = c.options["cards"]?.toIntOrNull()
+        view.tableCards = if (cards != null) MdEngine.CARDS_NARROW else MdEngine.CARDS_NEVER
+        val (w, h) = ((cards ?: 700) * density).toInt() to (600 * density).toInt()
         root.removeAllViews()
         root.addView(view, FrameLayout.LayoutParams(w, h))
         view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))

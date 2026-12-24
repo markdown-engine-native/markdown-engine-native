@@ -45,10 +45,12 @@ const T = {
   setupCase(c) {
     view?.destroy()
     const box = document.getElementById('box')
-    box.style.width = '700px'
+    // `cards=320`: 320 wide, wide tables as cards (as mdcore::testkit has it).
+    box.style.width = `${c.options.cards ?? 700}px`
     box.style.height = '600px'
     view = new MarkdownView(box, core, { fontSize: 15 })
     const e = view.engine
+    e.setTableCards(c.options.cards ? 1 : 0)
     e.setEditable(true, c.options.reveal !== 'off')
     e.setAutoPair(c.options.auto_pair !== 'off')
     e.setCjkSpacing(c.options.cjk === 'on')
