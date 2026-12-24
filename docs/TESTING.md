@@ -77,7 +77,7 @@ after:
 
 ## iOS / iPadOS
 
-`scripts/test-ios.sh`，在 Mac 上跑，不需要设备和模拟器：检查真机和模拟器版编得过、链接得上，再把同一份 UIKit 代码编成 Mac Catalyst 版，在后台跑 `demo/ios/Sources/SelfTest.swift`（高度、分块绘制和直接绘制逐像素比较、系统选字接口、点按、宽表格、深浅色、自动行高、旁白）。报告和截图在 `demo/ios/build/selftest/`。`--quick` 只跑自测；`--device` 在接着的 iPhone / iPad 上跑同一份自测（动设备前先问用户）。
+`scripts/test-ios.sh`，在 Mac 上跑，不需要设备和模拟器：检查真机和模拟器版编得过、链接得上，再把同一份 UIKit 代码编成 Mac Catalyst 版，在后台跑 `demo/ios/Sources/SelfTest.swift`（高度、分块绘制和直接绘制逐像素比较、系统选字接口、点按、宽表格、深浅色、自动行高、旁白），以及同一批 `tests/editing/*.cases` 编辑场景（经过系统键盘用的 `UITextInput` 接口）和输入法、系统光标、键盘遮挡、粘贴等检查（`EditorTest.swift`）。报告和截图在 `demo/ios/build/selftest/`。`--quick` 只跑自测；`--device` 在接着的 iPhone / iPad 上跑同一份自测（动设备前先问用户）；`--touch` 用真实触摸和系统键盘测（`demo/ios/UITests`，约 2 分钟，手机要解锁、装了拼音键盘），可以在后面写一个测试名只跑那一项。改了选字、光标、键盘、手势，要跑 `--touch`。
 
 Catalyst 用的是 Mac 的字体，证明不了 iPhone 上的字体、触摸手感和系统选字手柄，这些要在真机上看。
 

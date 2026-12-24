@@ -31,7 +31,8 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 | `crates/mdcore/src/bin/mdbench.rs` | 不开界面的计时程序 |
 | `Package.swift`、`apple/Sources/MarkdownEngineNative` | Swift 包：视图和 Rust 核心的 Swift 包装 |
 | `demo/macos` | macOS 演示 App（xcodegen 生成工程，用上面的 Swift 包） |
-| `demo/ios` | iOS / iPadOS 演示 App，也是 iOS 版的自测入口（`Sources/SelfTest.swift`） |
+| `demo/ios` | iOS / iPadOS 演示 App，也是 iOS 版的自测入口（`Sources/SelfTest.swift`、`EditorTest.swift`）；`UITests` 是真机触摸测试 |
+| `demo/shared` | macOS 和 iOS 演示 App 共用的编辑场景读取 |
 | `android/markdown-engine` | 安卓库 `tech.xvanturing.markdownengine`：`MarkdownView`（编辑视图，自己滚动）、`MarkdownStaticView`（列表里的只读视图，按内容定高）、`MdEngine`（引擎包装）、`MdPainter`（画绘制命令）、`MdInputConnection`（输入法） |
 | `android/demo` | 安卓演示 App，也是安卓上的测试入口（用 adb 启动测试模式） |
 | `web/` | 网页库（ES 模块，不用打包工具也能用）：`src/core.js` 加载 WASM、包装 C 接口，`src/fonts.js` 字体，`src/painter.js` 在 canvas 上画绘制命令，`src/view.js` 编辑视图；`index.d.ts` 类型；`demo/` 演示页；`test/` 浏览器测试 |
@@ -109,7 +110,7 @@ Markdown 文字 ──▶ 解析（保留每个标记的源码位置）──▶
 
 ## iOS / iPadOS
 
-同一个 Swift 包、同一个模块 `MarkdownEngineNative`，iOS 17 以上，也能编成 Mac Catalyst。现在有只读视图 `MarkdownStaticView`（v0.52.0 起），编辑视图还没做。
+同一个 Swift 包、同一个模块 `MarkdownEngineNative`，iOS 17 以上，也能编成 Mac Catalyst。只读视图 `MarkdownStaticView`（v0.52.0 起）、编辑视图 `MarkdownEditorView`（v0.53.0 起）。
 
 ```bash
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-ios-macabi   # 第一次
@@ -127,6 +128,18 @@ scripts/build-xcframework.sh --ios   # macOS + 真机 + 模拟器 + Mac Catalyst
 - 字体：中文用系统的苹方。iOS 18 起苹方只有苹果自己的 hvgl 字形格式，核心用的字体库（fontique）不认，中文会全是方块；Swift 层（`MDSystemFonts.swift`）在第一个引擎创建前向系统要这个字体除字形以外的数据表（约 0.7 MB），登记给核心排版，画字仍用系统的苹方。macOS 上只有老格式苹方（按需下载的那份）不在时才会走这条路。
 - 图片：`MDImageLoader` 用法同 macOS。UIKit 没有公开的 SVG 解码，要显示 SVG 就给 `decodeSVG`，不给时显示占位框。
 - 旁白（VoiceOver）整篇读显示出来的文字。
+
+编辑视图（`MarkdownEditorView(engine:)`，放在 `makeScrollView()` 返回的滚动视图里，和 macOS 一样）：`setText` / `text`、`onTextChange`、`select`、`replace`、`scrollTo(position:)`、`engineDidChange()`、`onFoldChange`、`onPasteImage`、`collapseLinkURLs`、`collapseLongMath`、属性栏、占位文字等成员名同 macOS。
+- 光标、手柄、放大镜、菜单、键盘和输入法都是系统的（`UITextInput` + `UITextInteraction`），打字规则全部走引擎：回车续列表、括号自动补全、表格里 Tab / 回车等和别的平台一致。
+- 点按：点画出来的链接、标签直接打开；光标已经在链接里时，再点是放光标、改文字。勾选框、小眼睛、折叠箭头点了就生效，不弹键盘。点图片和脚注是把光标放过去。手指拖动时版面不变，抬起后才露出标记。
+- 键盘：滚动视图自己在下面留出键盘的高度，光标不会被挡；宿主已经让视图避开键盘时不会重复留。键盘上方的工具条用 `inputAccessoryView`。弯引号和长破折号默认关（会改坏 `---`、`"标题"`），`autocorrectionType` 等键盘选项都能设。
+- 硬件键盘：方向键（⌥ 按词、⌘ 到行首尾和全文首尾、⇧ 选择）、Tab / ⇧Tab、⇧回车、⌥⌫、⌘⌫、⌘Z / ⇧⌘Z、⌘⌥[ 和 ⌘⌥]。组字时方向键归输入法。`keyInterceptor` 收到的是 `MDKeyPress`（macOS 是 `NSEvent`），补全列表打开时用。
+- 撤销用引擎的历史，系统的撤销方式（三指手势、摇一摇、iPad 键盘上的按钮）经 `undoManager` 走到引擎。
+- 菜单：系统的剪切、拷贝、粘贴等之外，有选区能遮住时加「遮住」，光标在表格里时加「表格」（插入、删除、移动、合并、对齐）；`menuCustomizer` 可以再改。
+- 只读：`engine.setEditable(false)` 后调 `refresh()`，就只能选字、不弹键盘。
+- 还没有的：查找栏（⌘F 交给 `onFind`）、拼写检查的红线、拖放、Apple Pencil 随手写。
+
+接系统输入时要注意（都是真机上试出来的）：系统画的光标只在收到「选区变了」（`selectionDidChange`）时才动，组字时也要发；「文字变了」（`textDidChange`）只在结果和键盘预期的不一样时发，组字时发会打断拼音。韩文键盘先删后插，两步之间不能发任何通知。点一行右边的空白时，系统会把光标吸附到换行之后或表格的隐藏竖线上，要自己拉回点的那一行。
 
 自己接触摸的宿主可以用核心的两个新接口：`md_set_host_selection`（选区由系统画，`md_paint` 不画）和 `md_control_at`（这一点上是不是可以点的控件）。
 

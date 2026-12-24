@@ -13,7 +13,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.52.0"
+    MARKETING_VERSION: "0.53.0"
     CURRENT_PROJECT_VERSION: "1"
     # Replace DEVELOPMENT_TEAM with your own team to build for a device.
     DEVELOPMENT_TEAM: T8F5T6HKG8
@@ -29,6 +29,10 @@ targets:
     sources:
       - path: Sources
         excludes: ["Info.plist"]
+      - path: ../shared
+      - path: ../../tests/editing
+        type: folder
+        buildPhase: resources
       - path: ../../samples
         type: folder
         buildPhase: resources
@@ -47,3 +51,29 @@ targets:
         Debug:
           SUPPORTS_MACCATALYST: YES
           ENABLE_TESTABILITY: YES
+  # Real touches and the system's keyboard, on a device (scripts/test-ios.sh --touch).
+  MdDemoIOSTouch:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: MdDemoIOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tech.xvanturing.MdDemoIOS.touch
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        TEST_TARGET_NAME: MdDemoIOS
+schemes:
+  MdDemoIOS:
+    build:
+      targets:
+        MdDemoIOS: all
+  MdDemoIOSTouch:
+    build:
+      targets:
+        MdDemoIOS: all
+        MdDemoIOSTouch: [test]
+    test:
+      targets: [MdDemoIOSTouch]

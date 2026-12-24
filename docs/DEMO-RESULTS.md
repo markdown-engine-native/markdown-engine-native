@@ -799,3 +799,7 @@ Swift 包接口的宽表格横扫检查改稳：先核对合成滚轮事件落�
 **v0.52.0（iOS / iPadOS 的只读视图）**：用户要引擎支持 iOS（UniReader 的 iOS 版开工，批注、习题、Agent 回复要显示 Markdown），分两步，这一版是只读视图，编辑视图在下一步。同一个 Swift 包和模块，成员名和 macOS 一样，只有系统类型不同（`MDPlatform.swift` 给两边通用的名字）；macOS 的代码只挪了位置、加了平台判断，行为不变。新的有 `MDTextSurface`（分块绘制、`UITextInput` + `UITextInteraction` 系统选字、横向滑动）和 `MarkdownStaticView`、全屏看图。`build-xcframework.sh --ios` 多编真机、模拟器、Mac Catalyst 三个切片，不带参数时和以前一样。最低 iOS 17。核心加两个接口：`md_set_host_selection`、`md_control_at`，都不影响别的平台。
 
 真机（iPhone 12，iOS 27）上才发现的两个问题：① 中文全是方块。iOS 18 起苹方只有一个 hvgl 字形格式的文件，fontique 扫描时直接跳过；Mac 上另有一份老格式的，所以 Catalyst 测不出来。改成排版用它除字形以外的数据表（742 KB，原文件 61 MB），画字用系统字体。② 程序设的选区没有高亮和手柄，要自己激活系统的 `UITextSelectionDisplayInteraction`。真机数据：一条带公式的短回复从新建到排好 0.5 ms；约 7.8 万点高的正文屏幕附近只有 3～5 个分块。没验证的：手指长按选字、拖手柄、放大镜、横向滑动的手感（自测合成不了触摸）。没做的：SVG（要宿主给解码）、嵌入笔记和 HTML 块里的选字、悬停提示。
+
+**v0.53.0（iOS / iPadOS 的编辑视图）**：iOS 支持的第二步。`MarkdownEditorView` 的 iOS 版，成员名同 macOS；光标、手柄、放大镜、菜单、键盘是系统的，规则都在引擎里，核心没有改动。两个 iOS 视图共用的部分（图片、链接、自定义块、点按）收进基类 `MDTextSurface`。和别的平台同一批的 242 个编辑场景经 `UITextInput` 全部通过，81 KB 的文档里按一个键 0.5～1 ms。
+
+真实触摸和系统键盘的测试在 iPhone 12 上跑（用户选的；`test-ios.sh --touch`，11 项全过），查出并修了自测发现不了的几个问题：① 拼音打到第三个字母后系统画的光标停住不动（要在组字时也通知选区变了）；② 点一行文字右边的空白，光标跑到下一行，在卡片表格里跑到下一格（系统把光标吸附到换行或隐藏的竖线之后，现在拉回点的那一行）；③ 点链接时系统先放了光标，链接打不开（系统的单击手势不是 `UITapGestureRecognizer`，要另外让它等）；④ 手指抬起时多余的通知偶尔会关掉刚弹出的菜单。另外 `test-ios.sh --device` 曾在 App 没启动成功时把手机上的旧报告当成这次的结果，现在每次运行带编号核对。没做的：查找栏、拼写检查红线、拖放、Apple Pencil 随手写；没测的：韩文键盘（只在自测里模拟过）、第三方输入法、iPad 和硬件键盘。

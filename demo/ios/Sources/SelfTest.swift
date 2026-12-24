@@ -26,25 +26,33 @@ enum SelfTest {
         // On a device the last run's report is still there: not to be taken for this one's.
         if !path.hasPrefix("/") { try? FileManager.default.removeItem(at: folder) }
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        // Which run this is: the script takes no older report for it.
+        out.append("  run \(ProcessInfo.processInfo.environment["MDDEMO_RUN"] ?? "-")")
         MDImageViewer.showsWindows = false
         MDTextSurface.pasteboard = UIPasteboard.withUniqueName()
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 300_000_000)
             await run(window)
+            await EditorTest.run(window)
             UIPasteboard.remove(withName: MDTextSurface.pasteboard.name)
             write(done: true)
             exit(failures == 0 ? 0 : 1)
         }
     }
 
-    private static func settle() async { try? await Task.sleep(nanoseconds: 120_000_000) }
+    static func note(_ s: String) {
+        out.append("  " + s)
+        write()
+    }
 
-    private static func save(_ image: UIImage, _ name: String) {
+    static func settle() async { try? await Task.sleep(nanoseconds: 120_000_000) }
+
+    static func save(_ image: UIImage, _ name: String) {
         try? image.pngData()?.write(to: folder.appendingPathComponent(name))
     }
 
     /// The document drawn directly (no layers).
-    private static func picture(_ v: MarkdownStaticView, _ rect: CGRect, scale: CGFloat = 2) -> UIImage {
+    static func picture(_ v: MDTextSurface, _ rect: CGRect, scale: CGFloat = 2) -> UIImage {
         let f = UIGraphicsImageRendererFormat()
         f.scale = scale
         return UIGraphicsImageRenderer(size: rect.size, format: f).image { r in
@@ -72,7 +80,7 @@ enum SelfTest {
     }
 
     /// The share of pixels that differ clearly between two pictures of one size.
-    private static func difference(_ a: UIImage, _ b: UIImage) -> Double {
+    static func difference(_ a: UIImage, _ b: UIImage) -> Double {
         let (x, y) = (pixels(a), pixels(b))
         guard x.w == y.w, x.h == y.h, x.w > 0 else { return 1 }
         var n = 0
@@ -407,8 +415,8 @@ enum SelfTest {
             await settle()
             await settle()
             let cells = list.tableView.visibleCells
-            let fits = cells.allSatisfy { c in c.contentView.subviews.compactMap { $0 as? MarkdownStaticView }.allSatisfy { abs($0.bounds.height - $0.height(forWidth: $0.bounds.width)) < 1.5 } }
-            check(cells.count >= 3 && fits, "self-sizing rows are as tall as their replies (\(cells.map { Int($0.bounds.height) }))")
+            let off = cells.flatMap { c in c.contentView.subviews.compactMap { $0 as? MarkdownStaticView }.map { ($0.bounds.height, $0.height(forWidth: $0.bounds.width)) } }.filter { abs($0.0 - $0.1) >= 1.5 }
+            check(cells.count >= 3 && off.isEmpty, "self-sizing rows are as tall as their replies (\(cells.map { Int($0.bounds.height) }), off: \(off))")
             save(screen(list.view), "list.png")
             list.view.removeFromSuperview()
             let v = MarkdownStaticView(dark: false, baseSize: 16)

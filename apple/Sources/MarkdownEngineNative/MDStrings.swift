@@ -20,6 +20,7 @@ public enum MDStrings {
         "Copy": "拷贝",
         "Paste": "粘贴",
         "Select All": "全选",
+        "Table": "表格",
         "Insert Row Above": "在上方插入行",
         "Insert Row Below": "在下方插入行",
         "Insert Column Left": "在左侧插入列",

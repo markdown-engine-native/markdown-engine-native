@@ -20,6 +20,12 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
             SelfTest.start(in: w, folder: folder)
             return
         }
+        // MDDEMO_UITEST: the page the touch tests work on (UITests/TouchTests.swift).
+        if let kind = ProcessInfo.processInfo.environment["MDDEMO_UITEST"] {
+            w.rootViewController = UITestPage(kind: kind)
+            w.makeKeyAndVisible()
+            return
+        }
         w.rootViewController = UINavigationController(rootViewController: SampleList())
         w.makeKeyAndVisible()
     }
@@ -41,6 +47,29 @@ enum Samples {
     /// A reader set up as an app would: pictures from the samples folder, a custom block, dark mode.
     @MainActor static func reader(_ text: String, dark: Bool, fontSize: CGFloat = 16) -> MarkdownStaticView {
         let v = MarkdownStaticView(dark: dark, baseSize: Float(fontSize))
+        connect(v)
+        v.onAppearanceChange = { v in
+            v.engine.setTheme(dark: v.traitCollection.userInterfaceStyle == .dark, baseSize: v.engine.baseSize)
+            v.refresh()
+        }
+        v.markdown = text
+        return v
+    }
+
+    /// An editor set up the same way.
+    @MainActor static func editor(_ text: String, dark: Bool, fontSize: CGFloat = 16) -> (scroll: UIScrollView, view: MarkdownEditorView) {
+        let v = MarkdownEditorView(engine: MDEngine(dark: dark, baseSize: Float(fontSize)))
+        connect(v)
+        v.onAppearanceChange = { v in
+            v.engine.setTheme(dark: v.traitCollection.userInterfaceStyle == .dark, baseSize: v.engine.baseSize)
+            v.refresh()
+        }
+        let scroll = v.makeScrollView()
+        v.setText(text)
+        return (scroll, v)
+    }
+
+    @MainActor private static func connect(_ v: MDTextSurface) {
         let images = MDImageLoader(engine: v.engine)
         images.baseURL = root
         v.images = images
@@ -50,12 +79,6 @@ enum Samples {
         v.hideContent = true
         v.resolveWiki = { MDWikiInfo(exists: names.contains($0 + ".md")) }
         v.resolveEmbed = { name in names.contains(name + ".md") ? Samples.text(name + ".md") : nil }
-        v.onAppearanceChange = { v in
-            v.engine.setTheme(dark: v.traitCollection.userInterfaceStyle == .dark, baseSize: v.engine.baseSize)
-            v.refresh()
-        }
-        v.markdown = text
-        return v
     }
 }
 
@@ -69,12 +92,12 @@ final class SampleList: UITableViewController {
         tableView.register(UITableViewCell.self, forCellReuseIdentifier: "c")
     }
 
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { names.count + 2 }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { names.count + 3 }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let c = tableView.dequeueReusableCell(withIdentifier: "c", for: indexPath)
         var content = c.defaultContentConfiguration()
-        content.text = indexPath.row < names.count ? names[indexPath.row] : L(indexPath.row == names.count ? "Long Reply" : "Replies")
+        content.text = indexPath.row < names.count ? names[indexPath.row] : L(["Long Reply", "Replies", "New Note"][indexPath.row - names.count])
         c.contentConfiguration = content
         c.accessoryType = .disclosureIndicator
         return c
@@ -87,8 +110,10 @@ final class SampleList: UITableViewController {
             page = ReaderPage(title: names[i], text: Samples.text(names[i]))
         } else if i == names.count {
             page = ReaderPage(title: L("Long Reply"), text: String(repeating: Samples.text("demo.md") + "\n\n", count: 20))
-        } else {
+        } else if i == names.count + 1 {
             page = ReplyList()
+        } else {
+            page = EditorPage(title: L("New Note"), text: "")
         }
         navigationController?.pushViewController(page, animated: true)
     }
@@ -124,6 +149,10 @@ final class ReaderPage: UIViewController {
             return true
         }
         scroll.addSubview(reader)
+        navigationItem.rightBarButtonItem = UIBarButtonItem(systemItem: .edit, primaryAction: UIAction { [weak self] _ in
+            guard let self else { return }
+            self.navigationController?.pushViewController(EditorPage(title: self.title ?? "", text: self.text), animated: true)
+        })
     }
 
     private func say(_ title: String, _ text: String) {
@@ -139,6 +168,37 @@ final class ReaderPage: UIViewController {
         let h = reader.height(forWidth: w)
         reader.frame = CGRect(x: 16, y: 16, width: w, height: h)
         scroll.contentSize = CGSize(width: w, height: h + 48)
+    }
+}
+
+/// One document in the editor. Undo, redo, and Done (puts the keyboard away).
+final class EditorPage: UIViewController {
+    private let text: String
+    private(set) var editor: MarkdownEditorView!
+
+    init(title: String, text: String) {
+        self.text = text
+        super.init(nibName: nil, bundle: nil)
+        self.title = title
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .systemBackground
+        let (scroll, editor) = Samples.editor(text, dark: traitCollection.userInterfaceStyle == .dark)
+        self.editor = editor
+        editor.placeholder = L("Write something")
+        scroll.frame = view.bounds
+        scroll.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        view.addSubview(scroll)
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak editor] _ in editor?.resignFirstResponder() }),
+            UIBarButtonItem(systemItem: .redo, primaryAction: UIAction { [weak editor] _ in editor?.redo(nil) }),
+            UIBarButtonItem(systemItem: .undo, primaryAction: UIAction { [weak editor] _ in editor?.undo(nil) }),
+        ]
     }
 }
 

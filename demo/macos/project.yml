@@ -28,6 +28,7 @@ targets:
       - package: MarkdownEngineNative
     sources:
       - path: Sources
+      - path: ../shared
       - path: ../../samples/demo.md
         buildPhase: resources
       - path: ../../samples/images
