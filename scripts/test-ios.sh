@@ -45,9 +45,13 @@ if [ "${1:-}" = "--device" ] || [ "${1:-}" = "--register" ] || [ "${1:-}" = "--t
 d = [x for x in json.load(open(sys.argv[1]))["result"]["devices"]
      if x.get("connectionProperties", {}).get("pairingState") == "paired" and x.get("hardwareProperties", {}).get("platform") in ("iOS", "iPadOS")]
 print(d[0]["hardwareProperties"]["udid"] if len(d) == 1 else "")' "$T")"
+  WIRED="$(python3 -c 'import json, sys
+print(sum(x.get("connectionProperties", {}).get("transportType") == "wired" for x in json.load(open(sys.argv[1]))["result"]["devices"]))' "$T")"
   rm -f "$T"
   if [ -z "$ID" ]; then echo "要恰好接着一台配对过的 iPhone / iPad"; exit 1; fi
   if [ "$1" = "--touch" ]; then
+    # Over Wi-Fi the test runner is cut off before it starts (exit code 74).
+    if [ "$WIRED" = 0 ]; then echo "触摸测试要用数据线接着手机（现在走的是 Wi-Fi）"; exit 1; fi
     rm -rf "$B/touch.xcresult"
     xcodebuild -project MdDemoIOS.xcodeproj -scheme MdDemoIOSTouch -configuration Debug -destination "id=$ID" -derivedDataPath "$B/device" \
       -collect-test-diagnostics never -resultBundlePath "$B/touch.xcresult" ${2:+"-only-testing:MdDemoIOSTouch/TouchTests/$2"} test >"$B/touch.log" 2>&1

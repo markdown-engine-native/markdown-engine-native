@@ -13,7 +13,7 @@ packages:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.53.0"
+    MARKETING_VERSION: "0.54.0"
     CURRENT_PROJECT_VERSION: "1"
     # Replace DEVELOPMENT_TEAM with your own team to build for a device.
     DEVELOPMENT_TEAM: T8F5T6HKG8

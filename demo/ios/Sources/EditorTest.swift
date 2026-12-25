@@ -41,6 +41,9 @@ enum EditorTest {
         await systemCaret(root)
         await selecting(root)
         await surroundings(root, window)
+        await finding(root, window)
+        await spelling(root)
+        await dragging(root)
     }
 
     // MARK: The shared scenarios
@@ -406,6 +409,240 @@ enum EditorTest {
             check(v.text.contains("$x$"), "replaceMath writes it back")
             scroll.removeFromSuperview()
         }
+    }
+
+    // MARK: The system's find bar
+
+    private static func finding(_ root: UIView, _ window: UIWindow) async {
+        let text = "# 查找\n\n一个 alpha，**alp**ha，Alpha 和 alphabet。\n\n看 [链接](https://e.com/alpha) 吧\n\n## 收起\n\n里面的 alpha\n" + String(repeating: "\n一段\n", count: 60) + "\n最后的 alpha\n"
+        let (scroll, v) = make(root, text)
+        defer { scroll.removeFromSuperview() }
+        let ns = text as NSString
+        check(!v.canPerformAction(#selector(UIResponderStandardEditActions.find(_:)), withSender: nil), "no Find without a find bar or onFind")
+        var host: [MDFindAction] = []
+        v.onFind = { host.append($0) }
+        v.find(nil)
+        v.findNext(nil)
+        v.findPrevious(nil)
+        check(host.count == 3 && host[1] == .next && host[2] == .previous, "without the find bar ⌘F, ⌘G go to onFind")
+        v.usesFindBar = true
+        guard v.findInteraction != nil else { return check(false, "usesFindBar brings the find interaction") }
+        v.find(nil)
+        check(host.count == 3, "with it onFind hears nothing")
+        v.findInteraction?.dismissFindNavigator()
+        check(v.matches("alpha", compare: .caseInsensitive, words: .contains).count == 6, "matches in the Markdown as written, any case (\(v.matches("alpha", compare: .caseInsensitive, words: .contains).count))")
+        check(v.matches("alpha", compare: [], words: .contains).count == 5, "exact case")
+        check(v.matches("alpha", compare: .caseInsensitive, words: .fullWord).count == 5, "whole words (\(v.matches("alpha", compare: .caseInsensitive, words: .fullWord).count))")
+        check(v.matches("lpha", compare: [], words: .startsWith).isEmpty && v.matches("段", compare: [], words: .contains).count == 60, "beginnings of words; Chinese")
+
+        // The system's session, as its bar drives it.
+        let session = UITextSearchingFindSession(searchableObject: v)
+        let options = UITextSearchOptions()
+        session.performSearch(query: "alpha", options: options)
+        await SelfTest.settle()
+        SelfTest.note("find: \(session.resultCount) results, at \(session.highlightedResultIndex), marked \(v.finds.found.count), selection \(v.selectedRange())")
+        check(session.resultCount == v.matches("alpha", options).count && session.resultCount > 0, "the session counts them (\(session.resultCount))")
+        session.highlightNextResult(in: .forward)
+        await SelfTest.settle()
+        check(v.finds.current != nil && v.finds.current == v.selectedRange(), "at a match: marked and selected (\(String(describing: v.finds.current)), \(v.selectedRange()))")
+        let plain = SelfTest.picture(v, CGRect(x: 0, y: 0, width: 390, height: 200))
+        SelfTest.save(plain, "find.png")
+        // To the one in the link's hidden address: it shows.
+        let inLink = NSRange(location: ns.range(of: "e.com/alpha").location + 6, length: 5)
+        for _ in 0..<8 where v.finds.current != inLink { session.highlightNextResult(in: .forward) }
+        check(v.finds.current == inLink && !v.engine.rangeRects(inLink).isEmpty, "a match in a hidden address shows it (\(String(describing: v.finds.current)))")
+        let last = ns.range(of: "alpha", options: .backwards)
+        for _ in 0..<8 where v.finds.current != last { session.highlightNextResult(in: .forward) }
+        await SelfTest.settle()
+        let r = v.engine.rangeRects(last).first ?? .zero
+        check(v.finds.current == last && r.minY > scroll.contentOffset.y && r.maxY < scroll.contentOffset.y + 600, "and one far down is scrolled to (\(r), \(scroll.contentOffset.y))")
+        // In a folded section.
+        v.engine.foldAll(true)
+        v.engineDidChange(scroll: false)
+        let folded = NSRange(location: ns.range(of: "里面的 alpha").location + 4, length: 5)
+        v.willHighlight(foundTextRange: MDTextRange(folded), document: nil)
+        check(!v.engine.rangeRects(folded).isEmpty, "one in a folded section opens it")
+
+        // The text changes while the bar is open.
+        let before = session.resultCount
+        v.replace(NSRange(location: 0, length: 0), with: "alpha\n\n")
+        await SelfTest.settle()
+        check(v.finds.found.allSatisfy { v.engine.substring($0).0.lowercased() == "alpha" }, "typing under it leaves no marks in wrong places")
+        session.performSearch(query: "alpha", options: options)
+        await SelfTest.settle()
+        check(session.resultCount == before + 1, "and it finds the new one (\(before) → \(session.resultCount))")
+        // Replacing: one, then all as one step.
+        check(session.supportsReplacement, "an editor can replace")
+        session.highlightNextResult(in: .forward)
+        if let at = v.finds.current {
+            session.performSingleReplacement(query: "alpha", replacementString: "β", options: options)
+            check(v.engine.substring(NSRange(location: at.location, length: 1)).0 == "β", "Replace replaces the match it is at")
+        } else { check(false, "at a match to replace") }
+        let mid = v.text
+        session.replaceAll(searchQuery: "alpha", replacementString: "gamma", options: options)
+        check(!v.text.contains("alpha") && v.text.contains("gammabet"), "Replace All")
+        v.undo(nil)
+        check(v.text == mid, "is one undo step")
+        session.invalidateFoundResults()
+        await SelfTest.settle()
+        check(v.finds.isEmpty, "nothing stays marked after it (\(v.finds.found.count))")
+        v.engine.setEditable(false)
+        check(!v.supportsTextReplacement, "a read-only document only finds")
+        v.engine.setEditable(true)
+        // Thousands of matches do not slow drawing down.
+        v.setText(String(repeating: "word and word\n\n", count: 3000))
+        for m in v.matches("word", compare: [], words: .contains) { v.decorate(foundTextRange: MDTextRange(m), document: nil, usingStyle: .found) }
+        let t0 = CACurrentMediaTime()
+        _ = SelfTest.picture(v, CGRect(x: 0, y: 20000, width: 390, height: 512))
+        SelfTest.note(String(format: "a strip with %d matches marked: %.1f ms", v.finds.found.count, (CACurrentMediaTime() - t0) * 1000))
+        v.clearAllDecoratedFoundText()
+        v.usesFindBar = false
+        check(v.findInteraction == nil, "and off again")
+    }
+
+    // MARK: Spelling
+
+    private static func spelling(_ root: UIView) async {
+        let text = "This sentense is wrnog. 中文里夹一个 mispelled 单词。\n\n`wrnog code` and [text](https://wrnog.example) $wrnog$\n"
+        let (scroll, v) = make(root, text)
+        defer { scroll.removeFromSuperview() }
+        SelfTest.note("spelling languages: \(v.speller.languages) of \(UITextChecker.availableLanguages.count)")
+        guard !v.speller.languages.isEmpty else { return check(false, "the system has a spelling checker") }
+        v.select(NSRange(location: 0, length: 0))
+        for _ in 0..<30 where v.speller.marks.count < 3 { await SelfTest.settle() }
+        let words = v.speller.marks.map { v.engine.substring($0).0 }
+        check(words == ["sentense", "wrnog", "mispelled"], "misspelled words in the prose only, also among Chinese (\(words))")
+        let mark = v.engine.rangeRects((text as NSString).range(of: "wrnog")).first!.insetBy(dx: 0, dy: -2)
+        func screen() -> UIImage {
+            let f = UIGraphicsImageRendererFormat()
+            f.scale = 2
+            return UIGraphicsImageRenderer(size: CGSize(width: 390, height: 120), format: f).image { r in
+                UIColor.white.setFill()
+                r.fill(CGRect(x: 0, y: 0, width: 390, height: 120))
+                v.drawContent(in: r.cgContext, rect: CGRect(x: 0, y: 0, width: 390, height: 120))
+                v.drawMarks(in: r.cgContext, rect: CGRect(x: 0, y: 0, width: 390, height: 120))
+            }
+        }
+        SelfTest.save(screen(), "spelling.png")
+        check(SelfTest.difference(screen(), SelfTest.picture(v, CGRect(x: 0, y: 0, width: 390, height: 120))) > 0.0005 && mark.width > 0, "underlined on screen, not in a picture of the document")
+        func menu(_ r: NSRange) -> [UIAction] {
+            v.select(r)
+            return (v.editMenu(for: MDTextRange(r), suggestedActions: [UIAction(title: "Copy") { _ in }])?.children ?? []).compactMap { $0 as? UIAction }
+        }
+        let bad = (text as NSString).range(of: "wrnog")
+        let items = menu(bad)
+        check(items.first?.title == "wrong" || items.contains { $0.title == "wrong" }, "the menu on it offers the right word (\(items.map(\.title)))")
+        check(items.contains { $0.title == MDStrings.localize("Ignore Spelling") } && items.contains { $0.title == MDStrings.localize("Learn Spelling") }, "and to ignore or learn it")
+        check(menu((text as NSString).range(of: "This")).allSatisfy { $0.title != MDStrings.localize("Ignore Spelling") }, "not on a right word")
+        // Typing: the word at the caret is left alone, the others stay marked.
+        v.select(NSRange(location: NSMaxRange(bad), length: 0))
+        for _ in 0..<5 { await SelfTest.settle() }
+        check(!v.speller.marks.contains(bad) && v.speller.marks.count == 2, "not the word being typed (\(v.speller.marks.count))")
+        v.speller.ignore("sentense")
+        v.select(NSRange(location: 0, length: 0))
+        for _ in 0..<8 { await SelfTest.settle() }
+        check(v.speller.marks.count == 2 && !v.speller.marks.contains((text as NSString).range(of: "sentense")), "an ignored word is right")
+        v.spellCheck = false
+        check(v.speller.marks.isEmpty, "spellCheck = false")
+        v.spellCheck = true
+        for _ in 0..<5 { await SelfTest.settle() }
+        v.spellCheckingType = .no
+        check(v.speller.marks.isEmpty, "spellCheckingType = .no")
+        // How long the checker holds the main thread.
+        let s = String(repeating: "The quick brown fox jumps over teh lazy dog and runs away from everything. ", count: 10) as NSString
+        _ = v.speller.misspelled(in: s)
+        let t0 = CACurrentMediaTime()
+        let n = v.speller.misspelled(in: s).count
+        SelfTest.note(String(format: "checking %d characters: %.1f ms, %d marked", s.length, (CACurrentMediaTime() - t0) * 1000, n))
+    }
+
+    // MARK: Drag and drop, Apple Pencil
+
+    private static func dragging(_ root: UIView) async {
+        let text = "甲乙丙丁\n\n第二段 **粗** 字\n"
+        let (scroll, v) = make(root, text)
+        defer { scroll.removeFromSuperview() }
+        let ns = text as NSString
+        func mid(_ s: String) -> CGPoint {
+            let r = v.engine.rangeRects((v.text as NSString).range(of: s)).first ?? .zero
+            return CGPoint(x: r.midX, y: r.midY)
+        }
+        func put(_ providers: [NSItemProvider], at p: CGPoint) async {
+            await withCheckedContinuation { c in v.drop(providers, at: p) { c.resume() } }
+        }
+        let drags = v.interactions.compactMap { $0 as? UIDragInteraction }
+        SelfTest.note("drag interactions: \(drags.map(\.isEnabled)), on by default: \(UIDragInteraction.isEnabledByDefault)")
+        check(v.dragItems(at: mid("乙")).isEmpty, "nothing selected: nothing to drag")
+        v.select(ns.range(of: "**粗**"))
+        check(v.dragItems(at: mid("甲")).isEmpty, "a long press beside the selection drags nothing")
+        let items = v.dragItems(at: mid("粗"))
+        check(items.count == 1 && items[0].itemProvider.canLoadObject(ofClass: NSString.self) && (items[0].localObject as? MDDraggedText)?.range == ns.range(of: "**粗**"), "on it: the selection")
+
+        // Within the document it moves, as one step.
+        v.move(ns.range(of: "乙丙"), to: ns.range(of: "丁").location + 1)
+        check(v.text.hasPrefix("甲丁乙丙\n") && v.selectedText == "乙丙", "text moves down the line (\(v.text.prefix(5)), \(v.selectedText))")
+        v.undo(nil)
+        check(v.text == text, "in one undo step")
+        v.move(ns.range(of: "第二段"), to: 0)
+        check(v.text.hasPrefix("第二段甲乙丙丁\n\n **粗**") && v.selectedText == "第二段", "and up (\(v.text.prefix(8)))")
+        v.undo(nil)
+        v.move(NSRange(location: 0, length: 4), to: 2)
+        check(v.text == text, "onto itself: nothing")
+
+        // From elsewhere.
+        await put([NSItemProvider(object: "新" as NSString)], at: mid("甲"))
+        check(v.text.contains("新") && v.text.count == text.count + 1, "plain text goes in where it is dropped (\(v.text.prefix(6)))")
+        v.setText("")
+        let html = NSItemProvider()
+        html.registerDataRepresentation(forTypeIdentifier: "public.html", visibility: .all) { $0(Data("<p>一个 <b>重点</b></p>".utf8), nil); return nil }
+        html.registerObject("一个 重点" as NSString, visibility: .all)
+        await put([html], at: .zero)
+        check(v.text == "一个 **重点**", "HTML as Markdown (\(v.text))")
+        v.setText("")
+        await put([items[0].itemProvider], at: .zero)
+        check(v.text == "**粗**", "another editor's text as its Markdown (\(v.text))")
+        v.setText("")
+        await put([NSItemProvider(object: URL(string: "https://e.com/a")! as NSURL)], at: .zero)
+        check(v.text == "https://e.com/a", "an address (\(v.text))")
+        let picture = NSItemProvider()
+        picture.registerDataRepresentation(forTypeIdentifier: "public.jpeg", visibility: .all) { $0(Data([1, 2, 3]), nil); return nil }
+        check(!v.canDrop([picture]), "no picture without onPasteImage")
+        var got: [MDPastedImage] = []
+        v.onPasteImage = { got.append($0); return "img/\(got.count).jpg" }
+        check(v.canDrop([picture]), "with it: yes")
+        v.setText("")
+        await put([picture, picture], at: .zero)
+        check(v.text == "![](img/1.jpg)\n![](img/2.jpg)" && got.first?.fileExtension == "jpg" && got.first?.data?.count == 3, "pictures as the host stored them (\(v.text.debugDescription))")
+        v.setText("```\n\n```\n")
+        v.select(NSRange(location: 4, length: 0))
+        await put([html], at: CGPoint(x: v.engine.caretRect!.midX, y: v.engine.caretRect!.midY))
+        check(v.text.contains("一个 重点") && !v.text.contains("**"), "into code: the plain text (\(v.text.debugDescription))")
+
+        // The caret shows where it goes, the text does not move under the finger.
+        v.setText(text)
+        v.select(NSRange(location: 0, length: 0))
+        func width() -> CGFloat { v.engine.firstRect(NSRange(location: ns.range(of: "字").location, length: 0))!.minX }
+        let still = width()
+        v.dropping(true)
+        v.dropCaret(at: mid("粗"))
+        check(abs(width() - still) < 0.5 && NSLocationInRange(v.selectedRange().location, ns.range(of: "**粗**")), "dragging over hidden markers shows none (\(still) → \(width()), \(v.selectedRange()))")
+        let display = v.interactions.compactMap { $0 as? UITextSelectionDisplayInteraction }.first
+        check(!v.isFirstResponder && display?.isActivated == true, "the caret shows without the focus")
+        v.dropping(false)
+        check(display?.isActivated == false, "and goes")
+        v.engine.setEditable(false)
+        check(!v.canDrop([NSItemProvider(object: "新" as NSString)]), "nothing drops into a read-only document")
+        v.engine.setEditable(true)
+
+        // Writing with Apple Pencil hides the placeholder.
+        v.setText("")
+        v.placeholder = "写点什么"
+        let area = CGRect(x: 0, y: 0, width: 200, height: 80)
+        let shown = SelfTest.picture(v, area)
+        v.writing(true)
+        let written = SelfTest.picture(v, area)
+        v.writing(false)
+        check(SelfTest.difference(shown, written) > 0.005 && SelfTest.difference(shown, SelfTest.picture(v, area)) == 0, "no placeholder under the pencil")
     }
 
     // MARK: Keyboard on screen, pasteboard, menus, read-only

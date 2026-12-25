@@ -191,6 +191,7 @@ final class EditorPage: UIViewController {
         let (scroll, editor) = Samples.editor(text, dark: traitCollection.userInterfaceStyle == .dark)
         self.editor = editor
         editor.placeholder = L("Write something")
+        editor.usesFindBar = true
         scroll.frame = view.bounds
         scroll.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(scroll)
@@ -198,6 +199,7 @@ final class EditorPage: UIViewController {
             UIBarButtonItem(systemItem: .done, primaryAction: UIAction { [weak editor] _ in editor?.resignFirstResponder() }),
             UIBarButtonItem(systemItem: .redo, primaryAction: UIAction { [weak editor] _ in editor?.redo(nil) }),
             UIBarButtonItem(systemItem: .undo, primaryAction: UIAction { [weak editor] _ in editor?.undo(nil) }),
+            UIBarButtonItem(systemItem: .search, primaryAction: UIAction { [weak editor] _ in editor?.showFindBar(replace: true) }),
         ]
     }
 }

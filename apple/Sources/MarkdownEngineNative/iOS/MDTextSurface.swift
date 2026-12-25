@@ -73,7 +73,10 @@ private final class MDStripLayer: CALayer {
         let r = frame
         MainActor.assumeIsolated {
             ctx.translateBy(x: -r.minX, y: -r.minY)
-            withPlatformContext(ctx) { surface.drawContent(in: ctx, rect: r) }
+            withPlatformContext(ctx) {
+                surface.drawContent(in: ctx, rect: r)
+                surface.drawMarks(in: ctx, rect: r)
+            }
         }
     }
 }
@@ -346,13 +349,13 @@ public class MDTextSurface: UIView, UITextInput, UITextInteractionDelegate, UIGe
 
     // MARK: Edit menu
 
-    /// What the view adds to the system's edit menu.
-    func menuItems() -> [UIMenuElement] { [] }
+    /// What the view adds to the system's edit menu: in front of it and after it.
+    func menuItems() -> (first: [UIMenuElement], last: [UIMenuElement]) { ([], []) }
 
     public func editMenu(for textRange: UITextRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
         let own = menuItems()
-        guard menuCustomizer != nil || !own.isEmpty else { return nil }
-        let menu = UIMenu(children: suggestedActions + own)
+        guard menuCustomizer != nil || !own.first.isEmpty || !own.last.isEmpty else { return nil }
+        let menu = UIMenu(children: own.first + suggestedActions + own.last)
         guard let menuCustomizer else { return menu }
         let r = firstRect(for: textRange)
         return menuCustomizer(menu, engine.menuContext(at: CGPoint(x: r.midX, y: r.midY)))
@@ -367,6 +370,9 @@ public class MDTextSurface: UIView, UITextInput, UITextInteractionDelegate, UIGe
     /// Draws the document's rows in `rect` (view coordinates; `ctx` with y pointing down): the page
     /// colour, the text, the custom blocks' pictures. Also for a picture of the document (an export).
     public func drawContent(in ctx: CGContext, rect: CGRect) {}
+
+    /// Over the text on screen only (underlined misspellings, the find bar's match).
+    func drawMarks(in ctx: CGContext, rect: CGRect) {}
 
     /// How tall the strips' document is.
     var contentHeight: CGFloat { bounds.height }
@@ -650,12 +656,17 @@ public class MDTextSurface: UIView, UITextInput, UITextInteractionDelegate, UIGe
     /// The system's highlight and handles (part of its text interaction). It shows them by itself for
     /// a selection made with a finger; for one made by the program, or text that moved, it is told.
     func showSelection() {
-        let some = window != nil && (engine.selectedRange.length > 0 || (engine.isEditable && isFirstResponder))
+        let some = window != nil && !hidesSelection && (engine.selectedRange.length > 0 || (engine.isEditable && (isFirstResponder || showsDropCaret)))
         for case let display as UITextSelectionDisplayInteraction in interactions {
             if display.isActivated != some { display.isActivated = some }
             if some { display.setNeedsSelectionUpdate() }
         }
     }
+
+    /// The find bar marks its match itself.
+    var hidesSelection: Bool { false }
+    /// Something is dragged over the view: the caret shows where it goes, also without the focus.
+    var showsDropCaret: Bool { false }
 
     /// The selected text moved on screen (laid out again, a table scrolled): its highlight and handles
     /// follow.

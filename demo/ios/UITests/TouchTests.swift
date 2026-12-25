@@ -12,9 +12,9 @@ final class TouchTests: XCTestCase {
     }
 
     /// Opens the test page: `kind` "editor" or "reader", showing `text`.
-    private func open(_ kind: String, _ text: String, cards: Bool = false) {
+    private func open(_ kind: String, _ text: String, cards: Bool = false, spelling: Bool = false) {
         app = XCUIApplication()
-        app.launchEnvironment = ["MDDEMO_UITEST": kind, "MDDEMO_TEXT": text, "MDDEMO_CARDS": cards ? "1" : "0"]
+        app.launchEnvironment = ["MDDEMO_UITEST": kind, "MDDEMO_TEXT": text, "MDDEMO_CARDS": cards ? "1" : "0", "MDDEMO_SPELLING": spelling ? "1" : "0"]
         app.launch()
         XCTAssertTrue(state.waitForExistence(timeout: 10))
     }
@@ -208,6 +208,81 @@ final class TouchTests: XCTestCase {
         }
         shot("keyboards")
         if !board.keys["n"].exists { throw XCTSkip("no Pinyin QWERTY keyboard on this device") }
+    }
+
+    func testTheFindBar() {
+        let text = "开头 hello\n\n" + (1...60).map { "第 \($0) 行" }.joined(separator: "\n\n") + "\n\n看 [链接](https://e.com/hello) 吧\n"
+        open("editor", text)
+        app.buttons["find"].tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5), "the find bar brings the keyboard")
+        _ = now(1.0)
+        app.typeText("hello")
+        let a = now(1.5)
+        shot("find bar")
+        let ns = text as NSString
+        XCTAssertEqual(NSRange(location: a.start, length: a.length), ns.range(of: "hello"), "at the first match")
+        let next = app.buttons.matching(NSPredicate(format: "identifier CONTAINS[c] 'next' OR label IN {'下一个', '下一处', '查找下一个', '向下', 'Next', 'Find Next', '后一个'}")).firstMatch
+        guard next.waitForExistence(timeout: 2) else { return XCTFail("no next button: \(app.buttons.allElementsBoundByIndex.map { "\($0.identifier)/\($0.label)" })") }
+        XCTAssertTrue(next.isEnabled, "the next button works")
+        next.tap()
+        let b = now(1.5)
+        shot("find bar, next match")
+        XCTAssertEqual(NSRange(location: b.start, length: b.length), ns.range(of: "hello", options: .backwards), "on to the next one, in a link's hidden address")
+        XCTAssertGreaterThan(b.scroll, 500, "scrolled to it")
+        XCTAssertEqual(b.text, text, "nothing was typed into the document")
+        let keys = app.keyboards.firstMatch.frame
+        let caret = app.staticTexts["caret"].label.split(separator: ",").compactMap { Double($0) }
+        if caret.count == 2 { XCTAssertLessThan(caret[1], keys.minY, "above the bar and the keyboard") }
+    }
+
+    func testAMisspelledWordIsCorrected() {
+        open("editor", "This is wrnog here\n", spelling: true)
+        point("wrnog").tap()
+        _ = now(1.5)
+        // Away from the word: it is underlined.
+        app.typeText(" ")
+        app.typeText(XCUIKeyboardKey.delete.rawValue)
+        point("wrnog").doubleTap()
+        _ = now(1.2)
+        shot("misspelled word's menu")
+        let right = app.menuItems["wrong"]
+        XCTAssertTrue(right.waitForExistence(timeout: 3), "the menu offers the right word: \(app.menuItems.allElementsBoundByIndex.map(\.label))")
+        right.tap()
+        XCTAssertEqual(now().text, "This is wrong here\n")
+    }
+
+    /// `word` selected by a double tap (and a handle dragged to the end of `to`), then held and dragged
+    /// behind 末尾.
+    private func drag(_ text: String, _ word: String, to end: String? = nil) -> State {
+        open("editor", text)
+        point(word).tap()
+        _ = now(1.0)
+        point(word).doubleTap()
+        _ = now(1.0)
+        if let end {
+            point(word + ">").press(forDuration: 0.3, thenDragTo: point(end + ">"))
+            _ = now(1.0)
+        }
+        shot("to drag")
+        point(end == nil ? word : "middle").press(forDuration: 1.0, thenDragTo: point("末尾").withOffset(CGVector(dx: 60, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.5)
+        let e = now(1.5)
+        shot("dragged")
+        return e
+    }
+
+    func testDraggingTheSelectionMovesIt() {
+        let e = drag("hello middle world\n\n中间\n\n末尾\n", "hello", to: "world")
+        XCTAssertEqual(e.text, "\n\n中间\n\n末尾hello middle world\n", "the text went where it was dropped")
+        XCTAssertEqual((e.text as NSString).substring(with: NSRange(location: e.start, length: e.length)), "hello middle world", "and is selected there")
+    }
+
+    /// Two characters are all within reach of the handles: a drag moves one of them, as in the
+    /// system's own text views.
+    func testDraggingAShortSelectionMovesAHandle() {
+        let text = "搬走 这一段\n\n中间\n\n末尾\n"
+        let e = drag(text, "搬走")
+        XCTAssertEqual(e.text, text, "the text stays")
+        XCTAssertGreaterThan(e.length, 2, "the selection grew")
     }
 
     // MARK: Reader

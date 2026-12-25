@@ -85,8 +85,33 @@ public final class MarkdownEditorView: MDTextSurface {
     public var onTextChange: ((String) -> Void)?
     public var onSelectionChange: (() -> Void)?
     public var onLayout: (() -> Void)?
-    /// ⌘F / ⌘G on a hardware keyboard (the find interface is the host's).
+    /// ⌘F / ⌘G / ⌘E on a hardware keyboard, when the find interface is the host's (see `usesFindBar`).
     public var onFind: ((MDFindAction) -> Void)?
+    /// The system's find bar (above the keyboard; on iPad with a hardware keyboard at the bottom):
+    /// `showFindBar()` opens it, ⌘F, ⌥⌘F, ⌘G, ⇧⌘G and ⌘E work it. Off by default: `onFind` gets those keys.
+    public var usesFindBar = false {
+        didSet {
+            guard usesFindBar != oldValue else { return }
+            if usesFindBar {
+                let f = UIFindInteraction(sessionDelegate: self)
+                addInteraction(f)
+                findInteraction = f
+            } else if let f = findInteraction {
+                f.dismissFindNavigator()
+                removeInteraction(f)
+                findInteraction = nil
+            }
+        }
+    }
+    /// The find bar's interaction while `usesFindBar` is on.
+    public private(set) var findInteraction: UIFindInteraction?
+    var finds = MDFindMarks()
+    /// Underlines misspelled words in the prose on screen (not in code, formulas or link addresses);
+    /// the edit menu on one offers corrections. On by default; `spellCheckingType = .no` turns it
+    /// off too.
+    public var spellCheck = true { didSet { speller.changed() } }
+    private(set) lazy var speller = MDSpeller(self)
+    var checksSpelling: Bool { spellCheck && spellCheckingType != .no && engine.isEditable }
     /// Sees arrows, Return, Tab and Esc first; return true to keep one from the editor (a completion
     /// list open).
     public var keyInterceptor: ((MDKeyPress) -> Bool)?
@@ -124,7 +149,7 @@ public final class MarkdownEditorView: MDTextSurface {
     // The keyboard. Curly quotes and long dashes would change Markdown (`---`, `"title"`): off.
     public var autocapitalizationType: UITextAutocapitalizationType = .sentences
     public var autocorrectionType: UITextAutocorrectionType = .default
-    public var spellCheckingType: UITextSpellCheckingType = .default
+    public var spellCheckingType: UITextSpellCheckingType = .default { didSet { speller.changed() } }
     public var smartQuotesType: UITextSmartQuotesType = .no
     public var smartDashesType: UITextSmartDashesType = .no
     public var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
@@ -156,6 +181,9 @@ public final class MarkdownEditorView: MDTextSurface {
         addGestureRecognizer(MDFingerWatch { [weak self] down in self?.fingers(down: down) })
         focusTap.delegate = self
         addGestureRecognizer(focusTap)
+        addInteraction(UIDragInteraction(delegate: self))
+        addInteraction(UIDropInteraction(delegate: self))
+        addInteraction(UIScribbleInteraction(delegate: self))
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitAccessibilityContrast.self]) { (view: MarkdownEditorView, _: UITraitCollection) in
             view.onAppearanceChange?(view)
         }
@@ -208,6 +236,7 @@ public final class MarkdownEditorView: MDTextSurface {
         relayout(force: true)
         scrollView?.scroll(toY: 0)
         showSelection()
+        findTextChanged()
     }
 
     /// The selected Markdown.
@@ -264,6 +293,7 @@ public final class MarkdownEditorView: MDTextSurface {
         placed()
         setNeedsDisplay()
         selectionMoved()
+        speller.changed()
         onLayout?()
     }
 
@@ -333,6 +363,8 @@ public final class MarkdownEditorView: MDTextSurface {
         placed()
         setNeedsDisplay()
         showSelection()
+        if textChanged { findTextChanged() }
+        speller.changed()
         if scroll { revealCaret() }
         onLayout?()
         if textChanged {
@@ -355,7 +387,24 @@ public final class MarkdownEditorView: MDTextSurface {
     func revealCaret(animated: Bool = false) {
         let s = engine.selectedRange
         guard let r = engine.caretRect ?? engine.firstRect(NSRange(location: NSMaxRange(s), length: 0)) else { return }
-        scrollView?.reveal(r.insetBy(dx: 0, dy: -12), animated: animated)
+        revealRect(r.insetBy(dx: 0, dy: -12), animated: animated)
+    }
+
+    /// Scrolls just enough that `r` is seen.
+    func revealRect(_ r: CGRect, animated: Bool = false) {
+        scrollView?.reveal(r, animated: animated)
+    }
+
+    override var hidesSelection: Bool { isFinding && !isFirstResponder }
+    override var showsDropCaret: Bool { isDropTarget }
+    private var isDropTarget = false
+
+    /// Something is dragged over the view: the text does not move under the finger, as when selecting.
+    func dropping(_ on: Bool) {
+        guard isDropTarget != on else { return }
+        isDropTarget = on
+        engine.holdReveal(on)
+        if !on { changed(scroll: false, tell: .selection) }
     }
 
     override func customBlocksChanged() {
@@ -384,13 +433,26 @@ public final class MarkdownEditorView: MDTextSurface {
             onDrawBackground(ctx, rect)
             ctx.restoreGState()
         }
+        drawMatches(in: ctx, rect: rect)
         MDPainter.draw(engine.paint(y0: rect.minY, y1: rect.maxY), in: ctx, fonts: fonts, images: images, icons: linkIcons)
-        if let placeholder, !placeholder.isEmpty, engine.lengthU16 == 0 {
+        if let placeholder, !placeholder.isEmpty, engine.lengthU16 == 0, !isWriting {
             let origin = engine.caretRect.map { CGPoint(x: $0.minX, y: $0.minY) } ?? CGPoint(x: engine.contentX, y: 16)
             let color = placeholderColor.resolvedColor(with: traitCollection)
             (placeholder as NSString).draw(at: origin, withAttributes: [.font: UIFont.systemFont(ofSize: CGFloat(engine.baseSize)), .foregroundColor: color])
         }
     }
+
+    override func drawMarks(in ctx: CGContext, rect: CGRect) {
+        speller.draw(in: ctx, rect: rect)
+        drawCurrentMatch(in: ctx, rect: rect)
+    }
+
+    /// Something is being written with Apple Pencil: no placeholder under it.
+    private(set) var isWriting = false {
+        didSet { if isWriting != oldValue { setNeedsDisplay() } }
+    }
+
+    func writing(_ on: Bool) { isWriting = on }
 
     // MARK: Typing (what the keyboard and its input methods call)
 
@@ -520,7 +582,7 @@ public final class MarkdownEditorView: MDTextSurface {
         DispatchQueue.main.async { [weak self] in
             guard let self, !self.fingerDown, self.holding else { return }
             self.holding = false
-            func ends() -> [CGRect?] {
+            @MainActor func ends() -> [CGRect?] {
                 let r = self.engine.selectedRange
                 return [r.location, NSMaxRange(r)].map { self.engine.firstRect(NSRange(location: $0, length: 0)) }
             }
@@ -651,8 +713,12 @@ public final class MarkdownEditorView: MDTextSurface {
             if keyInterceptor != nil { out.append(make(UIKeyCommand.inputEscape, [], #selector(pressed(_:)))) }
         }
         out += [make("[", [.command, .alternate], #selector(foldHere(_:))), make("]", [.command, .alternate], #selector(unfoldHere(_:)))]
-        if onFind != nil {
-            out += [make("f", .command, #selector(findKey(_:))), make("g", .command, #selector(findKey(_:))), make("g", [.command, .shift], #selector(findKey(_:)))]
+        if usesFindBar || onFind != nil {
+            out += [
+                make("f", .command, #selector(find(_:))), make("f", [.command, .alternate], #selector(findAndReplace(_:))),
+                make("g", .command, #selector(findNext(_:))), make("g", [.command, .shift], #selector(findPrevious(_:))),
+                make("e", .command, #selector(useSelectionForFind(_:))),
+            ]
         }
         return out
     }
@@ -696,9 +762,6 @@ public final class MarkdownEditorView: MDTextSurface {
 
     @objc func foldHere(_ sender: Any?) { if engine.foldAtCaret(true) { engineDidChange() } }
     @objc func unfoldHere(_ sender: Any?) { if engine.foldAtCaret(false) { engineDidChange() } }
-    @objc private func findKey(_ c: UIKeyCommand) {
-        onFind?(c.input == "f" ? .show : c.modifierFlags.contains(.shift) ? .previous : .next)
-    }
 
     // MARK: Undo
 
@@ -728,6 +791,9 @@ public final class MarkdownEditorView: MDTextSurface {
         case #selector(selectAll(_:)): return hasText && engine.selectedRange.length < sourceText.length
         case #selector(undo(_:)): return editable && engine.canUndo
         case #selector(redo(_:)): return editable && engine.canRedo
+        case #selector(find(_:)), #selector(findNext(_:)), #selector(findPrevious(_:)): return usesFindBar || onFind != nil
+        case #selector(findAndReplace(_:)): return editable && (usesFindBar || onFind != nil)
+        case #selector(useSelectionForFind(_:)): return some && (usesFindBar || onFind != nil)
         default: return super.canPerformAction(action, withSender: sender)
         }
     }
@@ -796,24 +862,26 @@ public final class MarkdownEditorView: MDTextSurface {
     /// `![](…)` for a picture on the pasteboard, as the host stored it; nil when there is none (or
     /// no `onPasteImage`). A picture next to text (Word, Pages): the text wins.
     private func pastedImages(_ pb: UIPasteboard) -> String? {
-        let wrapped = onPasteImage.map { handler in
-            { (image: MDPastedImage) -> String? in
-                handler(image).map { path in "![](\(path.contains(where: { " ()".contains($0) }) ? "<\(path)>" : path))" }
-            }
-        }
-        guard let store = onPasteImageMarkdown ?? wrapped, !pb.hasStrings, !pb.contains(pasteboardTypes: [UTType.html.identifier]) else { return nil }
-        let kinds: [(UTType, String)] = [(.png, "png"), (.jpeg, "jpg"), (.gif, "gif"), (.heic, "heic"), (.webP, "webp")]
+        guard onPasteImage != nil || onPasteImageMarkdown != nil, !pb.hasStrings, !pb.contains(pasteboardTypes: [UTType.html.identifier]) else { return nil }
         var parts: [String] = []
         for k in 0..<pb.numberOfItems {
             let item = IndexSet(integer: k)
-            for (type, ext) in kinds {
+            for (type, ext) in Self.imageKinds {
                 guard let data = pb.data(forPasteboardType: type.identifier, inItemSet: item)?.first, !data.isEmpty else { continue }
-                if let s = store(MDPastedImage(data: data, fileURL: nil, fileExtension: ext)) { parts.append(s) }
+                if let s = stored(MDPastedImage(data: data, fileURL: nil, fileExtension: ext)) { parts.append(s) }
                 break
             }
         }
-        if parts.isEmpty, let png = pb.image?.pngData(), let s = store(MDPastedImage(data: png, fileURL: nil, fileExtension: "png")) { parts = [s] }
+        if parts.isEmpty, let png = pb.image?.pngData(), let s = stored(MDPastedImage(data: png, fileURL: nil, fileExtension: "png")) { parts = [s] }
         return parts.isEmpty ? nil : parts.joined(separator: "\n")
+    }
+
+    static let imageKinds: [(UTType, String)] = [(.png, "png"), (.jpeg, "jpg"), (.gif, "gif"), (.heic, "heic"), (.webP, "webp")]
+
+    /// The Markdown for a picture as the host stored it (`onPasteImageMarkdown`, `onPasteImage`).
+    func stored(_ image: MDPastedImage) -> String? {
+        if let onPasteImageMarkdown { return onPasteImageMarkdown(image) }
+        return onPasteImage?(image).map { path in "![](\(path.contains(where: { " ()".contains($0) }) ? "<\(path)>" : path))" }
     }
 
     /// Hides the selection (`||…||`) or unhides the hidden text at it (the menu's Hide / Unhide;
@@ -832,15 +900,28 @@ public final class MarkdownEditorView: MDTextSurface {
         engineDidChange(scroll: false)
     }
 
-    /// Hide / Unhide, and the table's rows and columns when the caret is in one.
-    override func menuItems() -> [UIMenuElement] {
-        guard engine.isEditable else { return [] }
+    /// In front: corrections for a misspelled word. After the system's: Learn / Ignore Spelling, Hide /
+    /// Unhide, and the table's rows and columns when the caret is in one.
+    override func menuItems() -> (first: [UIMenuElement], last: [UIMenuElement]) {
+        guard engine.isEditable else { return ([], []) }
+        var first: [UIMenuElement] = []
         var out: [UIMenuElement] = []
+        if let bad = speller.word(at: engine.selectedRange) {
+            first = bad.guesses.prefix(4).map { g in
+                UIAction(title: g) { [weak self] _ in
+                    guard let self, self.sourceText.substring(with: self.clamp(bad.range)) == bad.word else { return }
+                    self.replace(bad.range, with: g)
+                }
+            }
+            if first.isEmpty { first = [UIAction(title: MDL("No Guesses Found"), attributes: .disabled) { _ in }] }
+            out.append(UIAction(title: MDL("Learn Spelling")) { [weak self] _ in self?.speller.learn(bad.word) })
+            out.append(UIAction(title: MDL("Ignore Spelling")) { [weak self] _ in self?.speller.ignore(bad.word) })
+        }
         if let a = engine.spoilerAction {
             out.append(UIAction(title: MDL(a == .hide ? "Hide" : "Unhide")) { [weak self] _ in self?.toggleSpoiler(nil) })
         }
         if let table = tableMenu() { out.append(table) }
-        return out
+        return (first, out)
     }
 
     private func tableMenu() -> UIMenu? {
@@ -874,6 +955,13 @@ public final class MarkdownEditorView: MDTextSurface {
     }
 }
 
+/// Apple Pencil: the system writes into every editable text view by itself (`UITextInput`); the
+/// placeholder makes way for it.
+extension MarkdownEditorView: UIScribbleInteractionDelegate {
+    public func scribbleInteractionWillBeginWriting(_ interaction: UIScribbleInteraction) { writing(true) }
+    public func scribbleInteractionDidFinishWriting(_ interaction: UIScribbleInteraction) { writing(false) }
+}
+
 /// The scroll view around an editor (`MarkdownEditorView.makeScrollView()`).
 final class MDEditorScrollView: UIScrollView {
     private let editor: MarkdownEditorView
@@ -903,8 +991,15 @@ final class MDEditorScrollView: UIScrollView {
     /// The height the text is seen in: less the bars and the keyboard.
     var shownHeight: CGFloat { max(0, bounds.height - adjustedContentInset.top - adjustedContentInset.bottom) }
 
+    /// Scrolled (tests see it too): what came into view is checked for spelling.
+    private var checkedAt: CGFloat = 0
+
     override func layoutSubviews() {
         super.layoutSubviews()
+        if abs(contentOffset.y - checkedAt) > 100 {
+            checkedAt = contentOffset.y
+            editor.speller.changed()
+        }
         let size = CGSize(width: textWidth, height: shownHeight)
         guard size != laidFor, size.width > 0 else { return }
         let resized = laidFor != .zero
